@@ -213,7 +213,7 @@ impl LspServerConfig {
     }
 }
 
-pub(crate) fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
+pub fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     if !path.is_absolute() {
         return Err(anyhow::anyhow!("Path must be absolute: {}", path.display()));
     }
@@ -310,6 +310,25 @@ fn default_client_capabilities() -> ClientCapabilities {
                 // Request Markdown content from the LSP for hover responses.
                 // This enables proper syntax highlighting in hover tooltips.
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+            }),
+            code_action: Some(lsp_types::CodeActionClientCapabilities {
+                code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+                    code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                        value_set: [
+                            "quickfix",
+                            "refactor",
+                            "refactor.extract",
+                            "refactor.inline",
+                            "refactor.rewrite",
+                            "source",
+                            "source.organizeImports",
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                    },
+                }),
+                disabled_support: Some(true),
+                ..Default::default()
             }),
             signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
                 signature_information: Some(lsp_types::SignatureInformationSettings {

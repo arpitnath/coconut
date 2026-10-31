@@ -731,6 +731,24 @@ impl LspServerModel {
         })
     }
 
+    /// Code actions available at `position`, given the diagnostics there.
+    pub fn code_actions(
+        &self,
+        path: PathBuf,
+        position: Location,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CodeActionOrCommand>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let position = position.into_lsp();
+            let range = lsp_types::Range::new(position, position);
+            service
+                .text_document()
+                .code_actions(&path, range, diagnostics)
+                .await
+        })
+    }
+
     /// Signature help at `position`. `trigger_character` is the character just typed when it is
     /// one the server asked to be triggered on; `is_retrigger` when help was already showing.
     pub fn signature_help(

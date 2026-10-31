@@ -3207,7 +3207,8 @@ impl CodeReviewView {
             }
             LocalCodeEditorEvent::FailedToSave { .. }
             | LocalCodeEditorEvent::FormatFailed { .. }
-            | LocalCodeEditorEvent::LintFailed { .. } => {}
+            | LocalCodeEditorEvent::LintFailed { .. }
+            | LocalCodeEditorEvent::ActionNotApplied { .. } => {}
             LocalCodeEditorEvent::DelayedRenderingFlushed
             | LocalCodeEditorEvent::FailedToLoad { .. } => {
                 // Mark the editor as loaded so we can render it.

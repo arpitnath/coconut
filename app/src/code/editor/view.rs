@@ -12,6 +12,7 @@ use pathfinder_geometry::vector::vec2f;
 use settings::Setting as _;
 use string_offset::CharOffset;
 
+use crate::code::editor::code_actions::{self, CodeActionsMenu, CodeActionsRequest};
 use crate::code::editor::completion::{self, CompletionMenu, CompletionRequest, RequestId};
 use crate::code::editor::signature_help::{self, SignatureHelpRequest, SignatureHelpState};
 use vec1::{Vec1, vec1};
@@ -100,6 +101,8 @@ lazy_static! {
 
 /// Keymap context set while the completion menu is showing, so its keys win over editing.
 pub const COMPLETIONS_OPEN_KEYMAP_CONTEXT: &str = "CompletionsOpen";
+/// Keymap context set while the code actions menu is showing.
+pub const CODE_ACTIONS_OPEN_KEYMAP_CONTEXT: &str = "CodeActionsOpen";
 
 pub enum CodeEditorEvent {
     Focused,
@@ -111,6 +114,12 @@ pub enum CodeEditorEvent {
     SignatureHelpRequested(SignatureHelpRequest),
     /// The signature help card appeared, changed or closed.
     SignatureHelpChanged,
+    /// The editor wants the code actions at the cursor; the owner answers through
+    /// `show_code_actions`.
+    CodeActionsRequested(CodeActionsRequest),
+    CodeActionsMenuChanged,
+    /// The user picked a code action; the owner applies its workspace edit.
+    CodeActionChosen(lsp_types::CodeAction),
     ContentChanged {
         origin: EditOrigin,
     },
@@ -302,6 +311,7 @@ pub struct CodeEditorView {
     /// for completions.
     last_typed_char: Option<char>,
     signature_help: SignatureHelpState,
+    code_actions: CodeActionsMenu,
 }
 
 impl CodeEditorView {
@@ -409,6 +419,7 @@ impl CodeEditorView {
             completion: CompletionMenu::default(),
             last_typed_char: None,
             signature_help: SignatureHelpState::default(),
+            code_actions: CodeActionsMenu::default(),
             nav_bar,
             comment_locations: Vec::new(),
             display_options: CodeEditorViewDisplayOptions {
@@ -731,6 +742,10 @@ impl CodeEditorView {
         }
         if self.signature_help.is_active() {
             self.close_signature_help(ctx);
+            return;
+        }
+        if self.code_actions.is_active() {
+            self.close_code_actions(ctx);
             return;
         }
 
@@ -1320,6 +1335,7 @@ impl CodeEditorView {
                 self.vim_maybe_enforce_cursor_line_cap(ctx);
                 self.close_completions_if_cursor_left(ctx);
                 self.close_signature_help_if_cursor_left(ctx);
+                self.close_code_actions(ctx);
                 ctx.emit(CodeEditorEvent::SelectionChanged);
                 if *AppEditorSettings::as_ref(ctx)
                     .code_editor_line_number_mode
@@ -2153,6 +2169,68 @@ impl CodeEditorView {
         }
     }
 
+    pub fn code_actions(&self) -> &CodeActionsMenu {
+        &self.code_actions
+    }
+
+    fn request_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+        let cursor = self.cursor_head_offset(ctx);
+        let request = self.code_actions.begin_request(cursor);
+        ctx.emit(CodeEditorEvent::CodeActionsRequested(request));
+    }
+
+    /// Delivers the server's answer to a code actions request this editor emitted.
+    pub fn show_code_actions(
+        &mut self,
+        id: code_actions::RequestId,
+        actions: Vec<lsp_types::CodeActionOrCommand>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.code_actions.receive(id, actions) {
+            ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.code_actions.is_active() {
+            self.code_actions.close();
+            ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    fn accept_code_action(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(action) = self.code_actions.selected_action().cloned() else {
+            return;
+        };
+        self.code_actions.close();
+        ctx.emit(CodeEditorEvent::CodeActionChosen(action));
+        ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+        ctx.notify();
+    }
+
+    /// Applies server text edits to this buffer as one undoable step.
+    pub fn apply_lsp_text_edits(
+        &mut self,
+        edits: &[lsp_types::TextEdit],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let mut edits: Vec<(String, Range<CharOffset>)> = edits
+            .iter()
+            .map(|edit| {
+                (
+                    edit.new_text.clone(),
+                    self.lsp_range_to_offsets(edit.range, ctx),
+                )
+            })
+            .collect();
+        edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
+        if let Ok(edits) = Vec1::try_from_vec(edits) {
+            self.apply_edits(edits, ctx);
+        }
+    }
+
     pub fn signature_help(&self) -> &SignatureHelpState {
         &self.signature_help
     }
@@ -2285,6 +2363,7 @@ impl CodeEditorView {
     /// After a user edit: keep an active menu in step with the text, or ask for completions when
     /// the typed character warrants it.
     fn update_completions_after_edit(&mut self, typed: Option<char>, ctx: &mut ViewContext<Self>) {
+        self.close_code_actions(ctx);
         self.update_signature_help_after_edit(typed, ctx);
         let cursor = self.cursor_head_offset(ctx);
         if let Some(anchor) = self.completion.anchor() {
@@ -2741,6 +2820,9 @@ impl View for CodeEditorView {
         }
         if self.completion.is_open() {
             context.set.insert(COMPLETIONS_OPEN_KEYMAP_CONTEXT);
+        }
+        if self.code_actions.is_open() {
+            context.set.insert(CODE_ACTIONS_OPEN_KEYMAP_CONTEXT);
         }
         context
     }

@@ -1,5 +1,6 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 
+pub mod code_actions;
 pub(crate) mod comment_editor;
 mod comments;
 pub mod completion;

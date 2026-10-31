@@ -63,6 +63,7 @@ use crate::ai::persisted_workspace::{
 };
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
+use crate::code::editor::code_actions::{self, CodeActionsRequest};
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::HoverableLink;
 use crate::code::editor::signature_help::SignatureHelpRequest;
@@ -96,6 +97,10 @@ const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
 const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
+const CODE_ACTIONS_MENU_WIDTH: f32 = 420.;
+const CODE_ACTIONS_MENU_MAX_HEIGHT: f32 = 240.;
+/// Rows the code actions menu can draw; servers rarely offer more at one spot.
+const CODE_ACTION_ROWS: usize = 12;
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -137,6 +142,10 @@ pub enum LocalCodeEditorEvent {
     },
     /// A project linter could not run; findings from the others still show.
     LintFailed {
+        message: String,
+    },
+    /// Part of a code action could not be applied here.
+    ActionNotApplied {
         message: String,
     },
     DiffAccepted,
@@ -345,6 +354,8 @@ pub struct LocalCodeEditorView {
     completion_row_mouse_states: Vec<MouseStateHandle>,
     /// The in-flight signature help request, aborted when a newer one supersedes it.
     signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_actions_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_action_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -403,6 +414,11 @@ impl LocalCodeEditorView {
                 me.request_signature_help(request.clone(), ctx);
             }
             CodeEditorEvent::SignatureHelpChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionsRequested(request) => {
+                me.request_code_actions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CodeActionsMenuChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionChosen(action) => me.apply_code_action(action, ctx),
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
                     ctx.notify();
@@ -589,6 +605,10 @@ impl LocalCodeEditorView {
             lint_failure_shown: None,
             completion_request: None,
             signature_help_request: None,
+            code_actions_request: None,
+            code_action_row_mouse_states: (0..CODE_ACTION_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
             completion_row_mouse_states: (0..completion::VISIBLE_ROWS)
                 .map(|_| MouseStateHandle::default())
                 .collect(),
@@ -1090,6 +1110,162 @@ impl LocalCodeEditorView {
             )
             .with_horizontal_padding(8.)
             .with_vertical_padding(6.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
+    /// Asks the server for the actions at the cursor, passing the diagnostics that cover it so
+    /// quick fixes come back first.
+    fn request_code_actions(&mut self, request: CodeActionsRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.code_actions_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() {
+            return;
+        }
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let lsp_position = position.clone().into_lsp();
+        let diagnostics = server
+            .diagnostics_for_path(&file_path)
+            .ok()
+            .flatten()
+            .map(|document| {
+                document
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| {
+                        diagnostic.range.start <= lsp_position
+                            && lsp_position <= diagnostic.range.end
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let future = match server.code_actions(file_path, position, diagnostics) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Code actions not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.code_actions_request = None;
+            let actions = match result {
+                Ok(actions) => actions,
+                Err(error) => {
+                    log::warn!("textDocument/codeAction failed: {error}");
+                    Vec::new()
+                }
+            };
+            me.editor.update(ctx, |editor, ctx| {
+                editor.show_code_actions(id, actions, ctx)
+            });
+        });
+        self.code_actions_request = Some(handle);
+    }
+
+    /// Applies the action's edits to this file. Edits to other files are reported, not applied,
+    /// until the editor can open and save buffers it does not show.
+    fn apply_code_action(&mut self, action: &lsp_types::CodeAction, ctx: &mut ViewContext<Self>) {
+        let Some(edit) = &action.edit else {
+            return;
+        };
+        let this_file = self
+            .file_path()
+            .and_then(|path| lsp::path_to_lsp_uri(path).ok());
+        let mut skipped = 0;
+        for (uri, edits) in code_actions::edits_per_file(edit) {
+            if Some(&uri) == this_file.as_ref() {
+                self.editor
+                    .update(ctx, |editor, ctx| editor.apply_lsp_text_edits(&edits, ctx));
+            } else {
+                skipped += 1;
+            }
+        }
+        if skipped > 0 {
+            ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!(
+                    "\"{}\" also changes {skipped} other file{}, which were left untouched",
+                    action.title,
+                    if skipped == 1 { "" } else { "s" }
+                ),
+            });
+        }
+    }
+
+    fn code_actions_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let anchor = self.editor.as_ref(app).code_actions().anchor()?;
+        let bounds = self
+            .editor
+            .as_ref(app)
+            .character_bounds_in_viewport(anchor, app)?;
+        Some(OffsetPositioning::offset_from_parent(
+            Vector2F::new(bounds.origin_x(), bounds.max_y()),
+            ParentOffsetBounds::ParentByPosition,
+            ParentAnchor::TopLeft,
+            ChildAnchor::TopLeft,
+        ))
+    }
+
+    fn render_code_actions_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let menu = self.editor.as_ref(app).code_actions();
+        if !menu.is_open() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, action, selected), mouse_state) in
+            menu.rows().zip(&self.code_action_row_mouse_states)
+        {
+            let mut container = Container::new(
+                Text::new_inline(
+                    action.title.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(4.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::CodeActionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(rows.finish())
+                    .with_width(CODE_ACTIONS_MENU_WIDTH)
+                    .with_max_height(CODE_ACTIONS_MENU_MAX_HEIGHT)
+                    .finish(),
+            )
+            .with_vertical_padding(4.)
             .with_background(theme.background())
             .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
             .with_border(Border::all(1.).with_border_fill(theme.outline()))
@@ -2869,6 +3045,13 @@ impl View for LocalCodeEditorView {
             self.signature_help_positioning(app),
         ) {
             stack.add_positioned_overlay_child(card, positioning);
+        }
+
+        if let (Some(menu), Some(positioning)) = (
+            self.render_code_actions_menu(app),
+            self.code_actions_menu_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(menu, positioning);
         }
 
         if let Some(footer) = &self.footer {

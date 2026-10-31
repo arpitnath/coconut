@@ -19,7 +19,7 @@ pub mod supported_servers;
 mod transport;
 pub mod types;
 
-pub use config::{LanguageId, LspServerConfig, default_init_params};
+pub use config::{LanguageId, LspServerConfig, default_init_params, path_to_lsp_uri};
 pub use jsonrpc::{JsonRpcService, ServerNotificationEvent, Transport};
 pub use lsp_types::notification::{self};
 pub use lsp_types::{Position, Range};

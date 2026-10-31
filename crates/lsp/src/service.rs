@@ -698,6 +698,42 @@ impl<'a> TextDocumentService<'a> {
         Ok(result?.map(Into::into))
     }
 
+    /// Code actions for `range`, given the diagnostics that overlap it.
+    pub async fn code_actions(
+        &self,
+        path: &Path,
+        range: lsp_types::Range,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+    ) -> anyhow::Result<Vec<lsp_types::CodeActionOrCommand>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::CodeActionParams {
+            text_document: TextDocumentIdentifier { uri },
+            range,
+            context: lsp_types::CodeActionContext {
+                diagnostics,
+                only: None,
+                trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+
+        let result = self
+            .service
+            .send_request::<request::CodeActionRequest>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/codeAction failed: {e}"),
+            );
+        }
+
+        Ok(result?.unwrap_or_default())
+    }
+
     /// Signature help at `position`. `None` when the cursor is not inside a call.
     pub async fn signature_help(
         &self,
