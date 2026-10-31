@@ -4,29 +4,35 @@
 //! empty list disables formatting or linting for it.
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::tool::OutputFormat;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ToolsSettings {
     pub languages: BTreeMap<String, LanguageTools>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LanguageTools {
     pub formatters: Vec<ToolSpec>,
     pub linters: Vec<ToolSpec>,
 }
 
-/// Either the name of a built-in tool, or an arbitrary command. `{file}` in `args` is replaced
-/// with the document path.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A built-in tool by name, a built-in tool with extra environment, or an arbitrary command.
+/// `{file}` in `args` is replaced with the document path; `env` is added to the child process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ToolSpec {
-    Builtin(String),
+    Name(String),
+    Builtin {
+        tool: String,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
     Command {
         command: String,
         #[serde(default)]
@@ -35,6 +41,8 @@ pub enum ToolSpec {
         stdin: bool,
         #[serde(default)]
         output: OutputFormat,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
     },
 }
 

@@ -103,7 +103,7 @@ fn settings_replace_detection_for_that_language() {
     settings.languages.insert(
         "typescript".to_string(),
         LanguageTools {
-            formatters: vec![ToolSpec::Builtin("eslint-fix".to_string())],
+            formatters: vec![ToolSpec::Name("eslint-fix".to_string())],
             linters: vec![],
         },
     );
@@ -123,7 +123,7 @@ fn unknown_builtin_in_settings_is_a_warning() {
     settings.languages.insert(
         "javascript".to_string(),
         LanguageTools {
-            formatters: vec![ToolSpec::Builtin("biome".to_string())],
+            formatters: vec![ToolSpec::Name("biome".to_string())],
             linters: vec![],
         },
     );
@@ -146,6 +146,7 @@ fn custom_command_with_explicit_path() {
                 args: vec!["--path".to_string(), "{file}".to_string()],
                 stdin: true,
                 output: OutputFormat::Text,
+                env: Default::default(),
             }],
             linters: vec![],
         },
@@ -157,6 +158,30 @@ fn custom_command_with_explicit_path() {
     assert_eq!(invocation.args, ["--path", "/p/data.json"]);
     assert!(invocation.stdin);
     assert_eq!(invocation.cwd, root.path());
+}
+
+#[test]
+fn builtin_with_env_reaches_the_invocation() {
+    let root = project(&["eslint.config.js"], &["eslint"]);
+    let mut settings = ToolsSettings::default();
+    settings.languages.insert(
+        "typescript".to_string(),
+        LanguageTools {
+            formatters: vec![ToolSpec::Builtin {
+                tool: "eslint-fix".to_string(),
+                env: std::collections::BTreeMap::from([("LINT_ALL".to_string(), "1".to_string())]),
+            }],
+            linters: vec![],
+        },
+    );
+    let set = resolve(Path::new("a.ts"), root.path(), &settings);
+    let invocation = set.formatters[0].invocation(Path::new("/repo/a.ts"), root.path());
+    assert_eq!(invocation.tool_name, "eslint-fix");
+    assert_eq!(
+        invocation.env.get("LINT_ALL").map(String::as_str),
+        Some("1")
+    );
+    assert!(invocation.args.contains(&"--fix-dry-run".to_string()));
 }
 
 #[test]

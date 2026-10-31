@@ -1,4 +1,5 @@
 //! Answers "which tools apply to this file, and how are they invoked?"
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::detect::{detects, find_on_path, resolve_binary};
@@ -14,10 +15,11 @@ pub struct ResolvedTool {
     pub stdin: bool,
     pub output: OutputFormat,
     pub ok_exit_codes: Vec<i32>,
+    pub env: BTreeMap<String, String>,
 }
 
 impl ResolvedTool {
-    fn from_builtin(tool: &Tool, program: PathBuf) -> Self {
+    fn from_builtin(tool: &Tool, program: PathBuf, env: BTreeMap<String, String>) -> Self {
         Self {
             name: tool.name.to_string(),
             program,
@@ -25,6 +27,7 @@ impl ResolvedTool {
             stdin: true,
             output: tool.output,
             ok_exit_codes: tool.ok_exit_codes.to_vec(),
+            env,
         }
     }
 
@@ -42,6 +45,7 @@ impl ResolvedTool {
             stdin: self.stdin,
             output: self.output,
             ok_exit_codes: self.ok_exit_codes.clone(),
+            env: self.env.clone(),
         }
     }
 }
@@ -80,7 +84,7 @@ fn detected(language: Language, project_root: &Path) -> ToolSet {
         }
         match resolve_binary(tool, project_root) {
             Some(program) => {
-                let resolved = ResolvedTool::from_builtin(tool, program);
+                let resolved = ResolvedTool::from_builtin(tool, program, BTreeMap::new());
                 match tool.kind {
                     ToolKind::Formatter => set.formatters.push(resolved),
                     ToolKind::Linter => set.linters.push(resolved),
@@ -114,18 +118,14 @@ fn from_settings(configured: &LanguageTools, project_root: &Path) -> ToolSet {
 
 fn from_spec(spec: &ToolSpec, kind: ToolKind, project_root: &Path) -> Result<ResolvedTool, String> {
     match spec {
-        ToolSpec::Builtin(name) => {
-            let tool = tool::builtin(name, kind)
-                .ok_or_else(|| format!("unknown built-in {kind:?}: {name}").to_lowercase())?;
-            let program = resolve_binary(tool, project_root)
-                .ok_or_else(|| format!("{name}: binary not found in node_modules/.bin or PATH"))?;
-            Ok(ResolvedTool::from_builtin(tool, program))
-        }
+        ToolSpec::Name(name) => builtin_with_env(name, kind, project_root, BTreeMap::new()),
+        ToolSpec::Builtin { tool, env } => builtin_with_env(tool, kind, project_root, env.clone()),
         ToolSpec::Command {
             command,
             args,
             stdin,
             output,
+            env,
         } => {
             let program = if command.contains(std::path::MAIN_SEPARATOR) {
                 PathBuf::from(command)
@@ -139,9 +139,27 @@ fn from_spec(spec: &ToolSpec, kind: ToolKind, project_root: &Path) -> Result<Res
                 stdin: *stdin,
                 output: *output,
                 ok_exit_codes: vec![0],
+                env: env.clone(),
             })
         }
     }
+}
+
+fn builtin_with_env(
+    name: &str,
+    kind: ToolKind,
+    project_root: &Path,
+    env: BTreeMap<String, String>,
+) -> Result<ResolvedTool, String> {
+    let kind_label = match kind {
+        ToolKind::Formatter => "formatter",
+        ToolKind::Linter => "linter",
+    };
+    let tool = tool::builtin(name, kind)
+        .ok_or_else(|| format!("unknown built-in {kind_label}: {name}"))?;
+    let program = resolve_binary(tool, project_root)
+        .ok_or_else(|| format!("{name}: binary not found in node_modules/.bin or PATH"))?;
+    Ok(ResolvedTool::from_builtin(tool, program, env))
 }
 
 #[cfg(test)]

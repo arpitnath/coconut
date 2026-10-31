@@ -1,31 +1,46 @@
+use std::collections::BTreeMap;
+
 use super::{LanguageTools, ToolSpec, ToolsSettings};
 use crate::tool::OutputFormat;
 
 #[test]
-fn parses_builtin_names_and_commands() {
+fn parses_names_builtins_with_env_and_commands() {
     let json = r#"{
         "languages": {
             "typescript": {
-                "formatters": ["prettier", {"command": "biome", "args": ["format", "--stdin-file-path", "{file}"]}],
+                "formatters": [
+                    "prettier",
+                    {"tool": "eslint-fix", "env": {"LINT_ALL": "1"}},
+                    {"command": "biome", "args": ["format", "--stdin-file-path", "{file}"]}
+                ],
                 "linters": []
             }
         }
     }"#;
     let settings: ToolsSettings = serde_json::from_str(json).unwrap();
     let ts = &settings.languages["typescript"];
-    assert_eq!(ts.formatters.len(), 2);
-    assert_eq!(ts.formatters[0], ToolSpec::Builtin("prettier".to_string()));
-    match &ts.formatters[1] {
+    assert_eq!(ts.formatters.len(), 3);
+    assert_eq!(ts.formatters[0], ToolSpec::Name("prettier".to_string()));
+    assert_eq!(
+        ts.formatters[1],
+        ToolSpec::Builtin {
+            tool: "eslint-fix".to_string(),
+            env: BTreeMap::from([("LINT_ALL".to_string(), "1".to_string())]),
+        }
+    );
+    match &ts.formatters[2] {
         ToolSpec::Command {
             command,
             args,
             stdin,
             output,
+            env,
         } => {
             assert_eq!(command, "biome");
             assert_eq!(args.len(), 3);
             assert!(*stdin, "stdin defaults to true");
             assert_eq!(*output, OutputFormat::Text, "output defaults to text");
+            assert!(env.is_empty());
         }
         other => panic!("expected command, got {other:?}"),
     }
@@ -46,7 +61,13 @@ fn round_trips() {
     settings.languages.insert(
         "json".to_string(),
         LanguageTools {
-            formatters: vec![ToolSpec::Builtin("prettier".to_string())],
+            formatters: vec![
+                ToolSpec::Name("prettier".to_string()),
+                ToolSpec::Builtin {
+                    tool: "eslint-fix".to_string(),
+                    env: BTreeMap::from([("LINT_ALL".to_string(), "1".to_string())]),
+                },
+            ],
             linters: vec![],
         },
     );

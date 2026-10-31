@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Languages the registry knows how to route. Settings refer to them by [`Language::id`].
@@ -54,7 +56,7 @@ pub enum ToolKind {
 }
 
 /// How a tool reports its result on stdout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputFormat {
     /// Stdout is the whole formatted document.
@@ -196,6 +198,8 @@ pub struct Invocation {
     pub stdin: bool,
     pub output: OutputFormat,
     pub ok_exit_codes: Vec<i32>,
+    /// Extra environment for the child process, on top of the app's own.
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

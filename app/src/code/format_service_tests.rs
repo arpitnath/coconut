@@ -52,6 +52,7 @@ fn shell(script: &str, output: OutputFormat, ok_exit_codes: &[i32]) -> Invocatio
         stdin: true,
         output,
         ok_exit_codes: ok_exit_codes.to_vec(),
+        env: Default::default(),
     }
 }
 

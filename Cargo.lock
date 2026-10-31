@@ -3135,6 +3135,7 @@ dependencies = [
 name = "coconut_tools"
 version = "0.1.0"
 dependencies = [
+ "schemars 1.0.4",
  "serde",
  "serde_json",
  "tempfile",

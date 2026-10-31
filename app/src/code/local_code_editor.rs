@@ -24,6 +24,7 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use remote_server::manager::RemoteServerManager;
+use settings::Setting as _;
 #[cfg(feature = "local_fs")]
 use string_offset::CharOffset;
 use vec1::Vec1;
@@ -1051,7 +1052,9 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let Some((project_root, tools)) = format_service::tools_for(file_path, ctx) else {
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
+        else {
             self.format_with_lsp_and_save(file_id, ctx);
             return;
         };

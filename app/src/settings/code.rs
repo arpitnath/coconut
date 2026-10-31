@@ -1,5 +1,27 @@
+use std::collections::BTreeMap;
+
+use coconut_tools::{LanguageTools, ToolsSettings};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use settings::macros::define_settings_group;
 use settings::{RespectUserSyncSetting, SupportedPlatforms, SyncToCloud};
+
+/// Per-language override of the formatters and linters detected from a project, keyed by
+/// language id (`typescript`, `javascript`, `json`, ...). A language listed here uses exactly
+/// these tools; languages not listed keep detection.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ToolsOverride(pub BTreeMap<String, LanguageTools>);
+
+impl settings_value::SettingsValue for ToolsOverride {}
+
+impl ToolsOverride {
+    pub fn to_tools_settings(&self) -> ToolsSettings {
+        ToolsSettings {
+            languages: self.0.clone(),
+        }
+    }
+}
 
 define_settings_group!(CodeSettings, settings: [
     code_as_default_editor: CodeAsDefaultEditor {
@@ -100,5 +122,16 @@ define_settings_group!(CodeSettings, settings: [
         private: false,
         toml_path: "code.editor.auto_save",
         description: "Whether the Warp text editor automatically saves changes as you type and when the editor loses focus.",
+    },
+    tools: Tools {
+        type: ToolsOverride,
+        default: ToolsOverride::default(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.tools",
+        max_table_depth: 2,
+        description: "Formatters and linters per language, overriding what is detected from the project. Entries are built-in tool names (\"prettier\", \"eslint\", \"eslint-fix\"), a built-in with environment ({ tool = \"eslint-fix\", env = { LINT_ALL = \"1\" } }), or a command ({ command = \"rustfmt\", args = [\"--edition\", \"2024\"] }).",
     },
 ]);

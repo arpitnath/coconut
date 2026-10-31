@@ -37,11 +37,14 @@ pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
-/// The tools that apply to `path`, with the root they were resolved against.
-pub fn tools_for(path: &Path, ctx: &AppContext) -> Option<(PathBuf, ToolSet)> {
+/// The tools that apply to `path` under `settings`, with the root they were resolved against.
+pub fn tools_for(
+    path: &Path,
+    settings: &ToolsSettings,
+    ctx: &AppContext,
+) -> Option<(PathBuf, ToolSet)> {
     let root = project_root_for(path, ctx)?;
-    // ponytail: settings override lands with the ESLint build; detection only until then.
-    let set = coconut_tools::resolve(path, &root, &ToolsSettings::default());
+    let set = coconut_tools::resolve(path, &root, settings);
     Some((root, set))
 }
 
@@ -104,6 +107,7 @@ async fn run_one(invocation: &Invocation, input: &str) -> Result<Option<String>,
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .envs(&invocation.env)
         .kill_on_drop(true);
 
     let mut child = command
