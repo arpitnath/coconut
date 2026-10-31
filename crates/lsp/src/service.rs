@@ -698,6 +698,46 @@ impl<'a> TextDocumentService<'a> {
         Ok(result?.map(Into::into))
     }
 
+    /// Completion items at `position`. `None` when the server offers no completion there.
+    pub async fn completion(
+        &self,
+        path: &Path,
+        position: Position,
+        context: Option<lsp_types::CompletionContext>,
+    ) -> anyhow::Result<Option<lsp_types::CompletionList>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context,
+        };
+
+        let result = self
+            .service
+            .send_request::<request::Completion>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/completion failed: {e}"),
+            );
+        }
+
+        Ok(result?.map(|response| match response {
+            lsp_types::CompletionResponse::Array(items) => lsp_types::CompletionList {
+                is_incomplete: false,
+                items,
+            },
+            lsp_types::CompletionResponse::List(list) => list,
+        }))
+    }
+
     pub async fn references(
         &self,
         path: &Path,

@@ -11,6 +11,8 @@ use num_traits::SaturatingSub;
 use pathfinder_geometry::vector::vec2f;
 use settings::Setting as _;
 use string_offset::CharOffset;
+
+use crate::code::editor::completion::{self, CompletionMenu, CompletionRequest, RequestId};
 use vec1::{Vec1, vec1};
 use vim::vim::{Direction, InsertPosition, VimMode, VimModel, VimState, VimSubscriber};
 use warp_core::platform::SessionPlatform;
@@ -81,7 +83,7 @@ use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, FontSettings}
 use crate::view_components::find::FindDirection;
 
 mod actions;
-pub(super) use actions::CodeEditorViewAction;
+pub use actions::CodeEditorViewAction;
 pub use actions::init;
 
 mod vim_handler;
@@ -95,8 +97,15 @@ lazy_static! {
     static ref CLOSING_SYMBOLS: HashSet<char> = AUTOCOMPLETE_SYMBOLS.values().cloned().collect();
 }
 
+/// Keymap context set while the completion menu is showing, so its keys win over editing.
+pub const COMPLETIONS_OPEN_KEYMAP_CONTEXT: &str = "CompletionsOpen";
+
 pub enum CodeEditorEvent {
     Focused,
+    /// The editor wants completion items; the owner answers through `show_completions`.
+    CompletionsRequested(CompletionRequest),
+    /// The completion menu opened, moved or closed; owners that draw it should repaint.
+    CompletionMenuChanged,
     ContentChanged {
         origin: EditOrigin,
     },
@@ -283,6 +292,10 @@ pub struct CodeEditorView {
     /// The offset where find references card is anchored (if showing).
     find_references_anchor_offset: Option<CharOffset>,
     window_id: WindowId,
+    completion: CompletionMenu,
+    /// The character just typed, consumed by the next content change to decide whether to ask
+    /// for completions.
+    last_typed_char: Option<char>,
 }
 
 impl CodeEditorView {
@@ -387,6 +400,8 @@ impl CodeEditorView {
             display_states: Default::default(),
             is_selecting: false,
             self_handle: ctx.handle(),
+            completion: CompletionMenu::default(),
+            last_typed_char: None,
             nav_bar,
             comment_locations: Vec::new(),
             display_options: CodeEditorViewDisplayOptions {
@@ -703,6 +718,11 @@ impl CodeEditorView {
     }
 
     fn escape(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.completion.is_active() {
+            self.close_completions(ctx);
+            return;
+        }
+
         if self.goto_line_dialog.as_ref(ctx).is_open() {
             self.close_goto_line_dialog(ctx);
             return;
@@ -1287,6 +1307,7 @@ impl CodeEditorView {
             CodeEditorModelEvent::SelectionChanged => {
                 self.reset_for_editing_change();
                 self.vim_maybe_enforce_cursor_line_cap(ctx);
+                self.close_completions_if_cursor_left(ctx);
                 ctx.emit(CodeEditorEvent::SelectionChanged);
                 if *AppEditorSettings::as_ref(ctx)
                     .code_editor_line_number_mode
@@ -1298,9 +1319,11 @@ impl CodeEditorView {
                 }
             }
             CodeEditorModelEvent::ContentChanged { origin } => {
+                let typed = self.last_typed_char.take();
                 if origin.from_user() {
                     self.reset_for_editing_change();
                     self.vim_maybe_enforce_cursor_line_cap(ctx);
+                    self.update_completions_after_edit(typed, ctx);
                 }
                 ctx.emit(CodeEditorEvent::ContentChanged { origin: *origin });
             }
@@ -2109,10 +2132,184 @@ impl CodeEditorView {
                 }
             }
 
+            self.last_typed_char = (typed.chars().count() == 1)
+                .then(|| typed.chars().next())
+                .flatten();
             self.model.update(ctx, |model, ctx| {
                 model.user_insert(typed, ctx);
             });
         }
+    }
+
+    pub fn completion_menu(&self) -> &CompletionMenu {
+        &self.completion
+    }
+
+    pub fn set_completion_triggers(&mut self, triggers: Vec<String>) {
+        self.completion.set_triggers(triggers);
+    }
+
+    /// Delivers the server's answer to a request this editor emitted. A complete answer with no
+    /// match closes the menu; typing on will ask again.
+    pub fn show_completions(
+        &mut self,
+        id: RequestId,
+        items: Vec<lsp_types::CompletionItem>,
+        is_incomplete: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.completion.receive(id, items, is_incomplete) {
+            return;
+        }
+        if self.completion.match_count() == 0 {
+            self.completion.close();
+        }
+        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+        ctx.notify();
+    }
+
+    fn text_between(&self, range: Range<CharOffset>, ctx: &AppContext) -> String {
+        (range.start.as_usize()..range.end.as_usize())
+            .filter_map(|offset| self.char_at(CharOffset::from(offset), ctx))
+            .collect()
+    }
+
+    /// Start of the identifier that ends at `cursor`.
+    fn word_start_before(&self, cursor: CharOffset, ctx: &AppContext) -> CharOffset {
+        let mut start = cursor.as_usize();
+        while start > 0
+            && self
+                .char_at(CharOffset::from(start - 1), ctx)
+                .is_some_and(CompletionMenu::is_word_char)
+        {
+            start -= 1;
+        }
+        CharOffset::from(start)
+    }
+
+    fn request_completions(
+        &mut self,
+        anchor: CharOffset,
+        cursor: CharOffset,
+        trigger_character: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let query = self.text_between(anchor..cursor, ctx);
+        let request = self
+            .completion
+            .begin_request(anchor, cursor, query, trigger_character);
+        ctx.emit(CodeEditorEvent::CompletionsRequested(request));
+    }
+
+    /// After a user edit: keep an active menu in step with the text, or ask for completions when
+    /// the typed character warrants it.
+    fn update_completions_after_edit(&mut self, typed: Option<char>, ctx: &mut ViewContext<Self>) {
+        let cursor = self.cursor_head_offset(ctx);
+        if let Some(anchor) = self.completion.anchor() {
+            let query = (cursor >= anchor).then(|| self.text_between(anchor..cursor, ctx));
+            match query {
+                Some(query) if query.chars().all(CompletionMenu::is_word_char) => {
+                    let requery = self.completion.update_query(query);
+                    if requery {
+                        self.request_completions(anchor, cursor, None, ctx);
+                    }
+                    let exhausted = !requery
+                        && self.completion.is_loaded()
+                        && self.completion.match_count() == 0;
+                    if !exhausted {
+                        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+                        ctx.notify();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.close_completions(ctx);
+        }
+
+        let Some(ch) = typed else {
+            return;
+        };
+        if CompletionMenu::is_word_char(ch) {
+            let anchor = self.word_start_before(cursor, ctx);
+            self.request_completions(anchor, cursor, None, ctx);
+        } else if self.completion.is_trigger_char(ch) {
+            self.request_completions(cursor, cursor, Some(ch.to_string()), ctx);
+        }
+    }
+
+    fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.completion.is_active() {
+            self.completion.close();
+            ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    /// Mouse clicks and cursor keys that leave the word being completed close the menu. One
+    /// position past the query is allowed, since a typed character moves the cursor before the
+    /// content change is processed.
+    fn close_completions_if_cursor_left(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(anchor) = self.completion.anchor() else {
+            return;
+        };
+        let cursor = self.cursor_head_offset(ctx).as_usize();
+        let end = anchor.as_usize() + self.completion.query().chars().count() + 1;
+        if cursor < anchor.as_usize() || cursor > end {
+            self.close_completions(ctx);
+        }
+    }
+
+    fn lsp_range_to_offsets(&self, range: lsp_types::Range, ctx: &AppContext) -> Range<CharOffset> {
+        let location = |position: lsp_types::Position| lsp::types::Location {
+            line: position.line as usize,
+            column: position.character as usize,
+        };
+        self.lsp_location_to_offset(&location(range.start), ctx)
+            ..self.lsp_location_to_offset(&location(range.end), ctx)
+    }
+
+    /// Inserts the selected item, applying any additional edits (such as imports) in the same
+    /// undoable step, and leaves the cursor after the inserted text.
+    fn accept_completion(&mut self, ctx: &mut ViewContext<Self>) {
+        let (Some(item), Some(anchor)) = (
+            self.completion.selected_item().cloned(),
+            self.completion.anchor(),
+        ) else {
+            return;
+        };
+        self.completion.close();
+
+        let cursor = self.cursor_head_offset(ctx);
+        let text = completion::insertion_text(&item);
+        let range = match completion::edit_range(&item) {
+            Some(range) => self.lsp_range_to_offsets(range, ctx),
+            None => anchor..cursor,
+        };
+        let mut edits: Vec<(String, Range<CharOffset>)> = item
+            .additional_text_edits
+            .iter()
+            .flatten()
+            .map(|edit| {
+                (
+                    edit.new_text.clone(),
+                    self.lsp_range_to_offsets(edit.range, ctx),
+                )
+            })
+            .collect();
+        let cursor_after = completion::cursor_after_insertion(range.start, &text, &edits);
+        edits.push((text, range));
+        edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
+        if let Ok(edits) = Vec1::try_from_vec(edits) {
+            self.apply_edits(edits, ctx);
+        }
+        self.model.update(ctx, |model, ctx| {
+            model.selection().update(ctx, |selection_model, ctx| {
+                selection_model.set_cursor(cursor_after, ctx);
+            });
+        });
+        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+        ctx.notify();
     }
 
     pub fn undo(&mut self, ctx: &mut ViewContext<Self>) {
@@ -2454,6 +2651,9 @@ impl View for CodeEditorView {
         }
         if self.find_bar.is_some() {
             context.set.insert("FindBarAvailable");
+        }
+        if self.completion.is_open() {
+            context.set.insert(COMPLETIONS_OPEN_KEYMAP_CONTEXT);
         }
         context
     }

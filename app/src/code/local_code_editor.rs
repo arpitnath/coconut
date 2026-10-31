@@ -63,7 +63,9 @@ use crate::ai::persisted_workspace::{
 };
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
+use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::HoverableLink;
+use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
@@ -88,6 +90,8 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 /// Typing pause before the project's linters run over the buffer.
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
+const COMPLETION_MENU_WIDTH: f32 = 420.;
+const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -332,6 +336,9 @@ pub struct LocalCodeEditorView {
     lint_debounce_tx: async_channel::Sender<()>,
     /// Last linter failure surfaced to the user, so a persistent failure toasts once.
     lint_failure_shown: Option<String>,
+    /// The in-flight completion request, aborted when a newer one supersedes it.
+    completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    completion_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -382,6 +389,10 @@ impl LocalCodeEditorView {
                     }
                 }
             }
+            CodeEditorEvent::CompletionsRequested(request) => {
+                me.request_completions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CompletionMenuChanged => ctx.notify(),
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
                     ctx.notify();
@@ -566,6 +577,10 @@ impl LocalCodeEditorView {
             lint_diagnostics: Vec::new(),
             lint_debounce_tx,
             lint_failure_shown: None,
+            completion_request: None,
+            completion_row_mouse_states: (0..completion::VISIBLE_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
             find_references_view: None,
         };
 
@@ -877,6 +892,153 @@ impl LocalCodeEditorView {
         self.lsp_server.is_some()
     }
 
+    /// Sends the editor's completion request to the language server, cancelling any request still
+    /// in flight, and hands the answer back to the editor under the same id.
+    fn request_completions(&mut self, request: CompletionRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.completion_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+            return;
+        }
+        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
+
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let future = match lsp_server.as_ref(ctx).completion(
+            file_path,
+            position,
+            request.trigger_character.clone(),
+        ) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Completion not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.completion_request = None;
+            let (items, is_incomplete) = match result {
+                Ok(Some(list)) => (list.items, list.is_incomplete),
+                Ok(None) => (Vec::new(), false),
+                Err(error) => {
+                    log::warn!("textDocument/completion failed: {error}");
+                    (Vec::new(), false)
+                }
+            };
+            me.editor.update(ctx, |editor, ctx| {
+                editor.show_completions(id, items, is_incomplete, ctx)
+            });
+        });
+        self.completion_request = Some(handle);
+    }
+
+    /// Below the word being completed when it fits, else above it.
+    fn completion_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let editor = self.editor.as_ref(app);
+        let anchor = editor.completion_menu().anchor()?;
+        let bounds = editor.character_bounds_in_viewport(anchor, app)?;
+        let viewport_height = editor.viewport_height(app)?;
+        let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
+            || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
+        Some(if fits_below {
+            OffsetPositioning::offset_from_parent(
+                Vector2F::new(bounds.origin_x(), bounds.max_y()),
+                ParentOffsetBounds::ParentByPosition,
+                ParentAnchor::TopLeft,
+                ChildAnchor::TopLeft,
+            )
+        } else {
+            OffsetPositioning::offset_from_parent(
+                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
+                ParentOffsetBounds::ParentByPosition,
+                ParentAnchor::TopLeft,
+                ChildAnchor::BottomLeft,
+            )
+        })
+    }
+
+    fn render_completion_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let editor = self.editor.as_ref(app);
+        let menu = editor.completion_menu();
+        if !menu.is_open() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, item, selected), mouse_state) in
+            menu.visible_rows().zip(&self.completion_row_mouse_states)
+        {
+            let mut line = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(
+                        item.label.clone(),
+                        appearance.monospace_font_family(),
+                        appearance.monospace_font_size(),
+                    )
+                    .with_color(theme.active_ui_text_color().into())
+                    .finish(),
+                );
+            if let Some(detail) = &item.detail {
+                line.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            detail.clone(),
+                            appearance.ui_font_family(),
+                            appearance.ui_font_size() - 1.,
+                        )
+                        .with_color(theme.disabled_ui_text_color().into())
+                        .with_clip(warpui::text_layout::ClipConfig::end())
+                        .finish(),
+                    )
+                    .with_margin_left(12.)
+                    .finish(),
+                );
+            }
+            let mut container = Container::new(line.finish())
+                .with_horizontal_padding(8.)
+                .with_vertical_padding(3.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::CompletionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(rows.finish())
+                    .with_width(COMPLETION_MENU_WIDTH)
+                    .finish(),
+            )
+            .with_vertical_padding(4.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
     /// Helper function to compute card positioning for overlays at a given offset.
     /// Positions the card above the offset if there's space, otherwise below.
     fn compute_card_positioning(
@@ -1003,6 +1165,9 @@ impl LocalCodeEditorView {
 
         // Store the server reference.
         self.lsp_server = Some(lsp_server.clone());
+        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
 
         // Load initial diagnostics. The document open (didOpen) is handled by
         // GlobalBufferModel, which owns the full LSP document lifecycle.
@@ -2534,6 +2699,13 @@ impl View for LocalCodeEditorView {
             self.hover_tooltip_positioning(app),
         ) {
             stack.add_positioned_overlay_child(hover_tooltip, positioning);
+        }
+
+        if let (Some(menu), Some(positioning)) = (
+            self.render_completion_menu(app),
+            self.completion_menu_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(menu, positioning);
         }
 
         if let Some(footer) = &self.footer {

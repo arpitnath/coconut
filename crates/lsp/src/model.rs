@@ -705,6 +705,49 @@ impl LspServerModel {
         Ok(async move { service.text_document().format(&path, options).await })
     }
 
+    /// Completion at `position`; `trigger_character` is the character just typed when it is one
+    /// the server asked to be triggered on.
+    pub fn completion(
+        &self,
+        path: PathBuf,
+        position: Location,
+        trigger_character: Option<String>,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::CompletionList>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let trigger_kind = if trigger_character.is_some() {
+                lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER
+            } else {
+                lsp_types::CompletionTriggerKind::INVOKED
+            };
+            let context = Some(lsp_types::CompletionContext {
+                trigger_kind,
+                trigger_character,
+            });
+            service
+                .text_document()
+                .completion(&path, position.into_lsp(), context)
+                .await
+        })
+    }
+
+    /// Characters the server wants completion requested on, beyond word characters. Empty until
+    /// the server is available.
+    pub fn completion_trigger_characters(&self) -> Vec<String> {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                service
+                    .server_capabilities()
+                    .as_ref()?
+                    .completion_provider
+                    .as_ref()?
+                    .trigger_characters
+                    .clone()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn hover(
         &self,
         path: PathBuf,

@@ -2,6 +2,7 @@
 
 pub(crate) mod comment_editor;
 mod comments;
+pub mod completion;
 pub(super) mod diff;
 mod element;
 pub mod embedded_comment;
