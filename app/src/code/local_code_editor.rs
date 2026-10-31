@@ -63,7 +63,7 @@ use crate::ai::persisted_workspace::{
 };
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
-use crate::code::editor::code_actions::{self, CodeActionsRequest};
+use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::HoverableLink;
 use crate::code::editor::signature_help::SignatureHelpRequest;
@@ -72,6 +72,7 @@ use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
+use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -419,6 +420,9 @@ impl LocalCodeEditorView {
             }
             CodeEditorEvent::CodeActionsMenuChanged => ctx.notify(),
             CodeEditorEvent::CodeActionChosen(action) => me.apply_code_action(action, ctx),
+            CodeEditorEvent::RenameRequested { offset, new_name } => {
+                me.request_rename(*offset, new_name.clone(), ctx)
+            }
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
                     ctx.notify();
@@ -1182,30 +1186,75 @@ impl LocalCodeEditorView {
     /// Applies the action's edits to this file. Edits to other files are reported, not applied,
     /// until the editor can open and save buffers it does not show.
     fn apply_code_action(&mut self, action: &lsp_types::CodeAction, ctx: &mut ViewContext<Self>) {
-        let Some(edit) = &action.edit else {
-            return;
-        };
-        let this_file = self
-            .file_path()
-            .and_then(|path| lsp::path_to_lsp_uri(path).ok());
-        let mut skipped = 0;
-        for (uri, edits) in code_actions::edits_per_file(edit) {
-            if Some(&uri) == this_file.as_ref() {
-                self.editor
-                    .update(ctx, |editor, ctx| editor.apply_lsp_text_edits(&edits, ctx));
-            } else {
-                skipped += 1;
-            }
+        if let Some(edit) = &action.edit {
+            self.apply_workspace_edit(edit, &action.title, ctx);
         }
-        if skipped > 0 {
+    }
+
+    /// Applies a server edit everywhere it reaches: this file as one undoable step, other open
+    /// files in their buffers, files that are not open directly on disk.
+    fn apply_workspace_edit(
+        &mut self,
+        edit: &lsp_types::WorkspaceEdit,
+        title: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let own_file = self.file_path().map(Path::to_path_buf);
+        let (own_edits, outcome) = workspace_edit::apply_except_own(edit, own_file.as_deref(), ctx);
+        if !own_edits.is_empty() {
+            self.editor.update(ctx, |editor, ctx| {
+                editor.apply_lsp_text_edits(&own_edits, ctx)
+            });
+        }
+        if !outcome.failures.is_empty() {
             ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
                 message: format!(
-                    "\"{}\" also changes {skipped} other file{}, which were left untouched",
-                    action.title,
-                    if skipped == 1 { "" } else { "s" }
+                    "\"{title}\" could not change {}: {}",
+                    if outcome.failures.len() == 1 {
+                        "one file"
+                    } else {
+                        "some files"
+                    },
+                    outcome.failures.join("; ")
                 ),
             });
         }
+    }
+
+    fn request_rename(
+        &mut self,
+        offset: CharOffset,
+        new_name: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() {
+            return;
+        }
+        let position = self.editor.as_ref(ctx).offset_to_lsp_position(offset, ctx);
+        let future = match server.rename(file_path, position, new_name.clone()) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Rename not requested: {error}");
+                return;
+            }
+        };
+        // Dropping the handle leaves the request running; a rename is never superseded.
+        let _ = ctx.spawn(future, move |me, result, ctx| match result {
+            Ok(Some(edit)) => me.apply_workspace_edit(&edit, "Rename", ctx),
+            Ok(None) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: "Nothing to rename here".to_string(),
+            }),
+            Err(error) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!("Rename to \"{new_name}\" failed: {error}"),
+            }),
+        });
     }
 
     fn code_actions_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {

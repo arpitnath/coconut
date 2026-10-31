@@ -72,6 +72,7 @@ use crate::code::editor::model::{
     CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
+use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
 use crate::code::editor::scroll::{ScrollPosition, ScrollTrigger, ScrollWheelBehavior};
 use crate::code::{
     NoopCommentEditorProvider, NoopFindReferencesCardProvider, ShowCommentEditorProvider,
@@ -120,6 +121,11 @@ pub enum CodeEditorEvent {
     CodeActionsMenuChanged,
     /// The user picked a code action; the owner applies its workspace edit.
     CodeActionChosen(lsp_types::CodeAction),
+    /// The user confirmed a new name for the symbol at `offset`; the owner asks the server.
+    RenameRequested {
+        offset: CharOffset,
+        new_name: String,
+    },
     ContentChanged {
         origin: EditOrigin,
     },
@@ -284,6 +290,8 @@ pub struct CodeEditorView {
     pub searcher: ModelHandle<Searcher>,
     find_bar: Option<ViewHandle<Find>>,
     goto_line_dialog: ViewHandle<GoToLineView>,
+    rename_dialog: ViewHandle<RenameView>,
+    rename_offset: Option<CharOffset>,
     nav_bar: ViewHandle<NavBar>,
     display_states: DisplayHandles,
     is_selecting: bool,
@@ -373,6 +381,10 @@ impl CodeEditorView {
         ctx.subscribe_to_view(&goto_line_dialog, |me, _, event, ctx| {
             me.handle_goto_line_event(event, ctx);
         });
+        let rename_dialog = ctx.add_typed_action_view(RenameView::new);
+        ctx.subscribe_to_view(&rename_dialog, |me, _, event, ctx| {
+            me.handle_rename_event(event, ctx);
+        });
 
         let nav_bar = ctx.add_typed_action_view(|ctx| NavBar::new(model.clone(), ctx));
         ctx.subscribe_to_view(&nav_bar, |me, _, event, ctx| match event {
@@ -412,6 +424,8 @@ impl CodeEditorView {
             searcher,
             find_bar: Some(find_bar),
             goto_line_dialog,
+            rename_dialog,
+            rename_offset: None,
             model,
             display_states: Default::default(),
             is_selecting: false,
@@ -684,6 +698,57 @@ impl CodeEditorView {
         ctx.notify();
     }
 
+    /// Opens the rename prompt over the word at the cursor.
+    fn show_rename(&mut self, ctx: &mut ViewContext<Self>) {
+        let offset = self.cursor_head_offset(ctx);
+        let Some(range) = self.word_range_at_offset(offset, ctx) else {
+            return;
+        };
+        let current_name: String = (range.start.as_usize()..range.end.as_usize())
+            .filter_map(|index| {
+                self.model
+                    .as_ref(ctx)
+                    .content()
+                    .as_ref(ctx)
+                    .char_at(CharOffset::from(index))
+            })
+            .collect();
+        if current_name.is_empty() {
+            return;
+        }
+        self.close_completions(ctx);
+        self.close_signature_help(ctx);
+        self.close_code_actions(ctx);
+        self.rename_offset = Some(offset);
+        self.rename_dialog
+            .update(ctx, |dialog, ctx| dialog.open(&current_name, ctx));
+        ctx.focus(&self.rename_dialog);
+        ctx.notify();
+    }
+
+    fn close_rename_dialog(&mut self, ctx: &mut ViewContext<Self>) {
+        self.rename_offset = None;
+        self.rename_dialog
+            .update(ctx, |dialog, ctx| dialog.close(ctx));
+        self.focus(ctx);
+        ctx.notify();
+    }
+
+    fn handle_rename_event(&mut self, event: &RenameEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            RenameEvent::Close => self.close_rename_dialog(ctx),
+            RenameEvent::Confirm { new_name } => {
+                let new_name = new_name.trim().to_string();
+                if let Some(offset) = self.rename_offset
+                    && !new_name.is_empty()
+                {
+                    ctx.emit(CodeEditorEvent::RenameRequested { offset, new_name });
+                }
+                self.close_rename_dialog(ctx);
+            }
+        }
+    }
+
     fn handle_goto_line_event(&mut self, event: &GoToLineEvent, ctx: &mut ViewContext<Self>) {
         match event {
             GoToLineEvent::Close => {
@@ -751,6 +816,10 @@ impl CodeEditorView {
 
         if self.goto_line_dialog.as_ref(ctx).is_open() {
             self.close_goto_line_dialog(ctx);
+            return;
+        }
+        if self.rename_dialog.as_ref(ctx).is_open() {
+            self.close_rename_dialog(ctx);
             return;
         }
 
@@ -2745,6 +2814,14 @@ impl View for CodeEditorView {
                 .finish();
             stack.add_overlay_child(dialog);
         }
+        if self.rename_dialog.as_ref(app).is_open() {
+            let dialog = Dismiss::new(ChildView::new(&self.rename_dialog).finish())
+                .on_dismiss(|ctx, _app| {
+                    ctx.dispatch_typed_action(CodeEditorViewAction::Escape);
+                })
+                .finish();
+            stack.add_overlay_child(dialog);
+        }
 
         if !FeatureFlag::EmbeddedCodeReviewComments.is_enabled() {
             // Render the open comment editor.
@@ -2786,6 +2863,9 @@ impl View for CodeEditorView {
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
         if focus_ctx.is_self_focused() && self.goto_line_dialog.as_ref(ctx).is_open() {
             ctx.focus(&self.goto_line_dialog);
+        }
+        if focus_ctx.is_self_focused() && self.rename_dialog.as_ref(ctx).is_open() {
+            ctx.focus(&self.rename_dialog);
         }
     }
 

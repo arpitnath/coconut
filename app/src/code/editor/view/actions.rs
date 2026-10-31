@@ -57,6 +57,11 @@ pub fn init(app: &mut AppContext) {
             editable_state.clone(),
         ),
         FixedBinding::new(
+            "f2",
+            CodeEditorViewAction::ShowRename,
+            editable_state.clone(),
+        ),
+        FixedBinding::new(
             "down",
             CodeEditorViewAction::CodeActionNext,
             editable_state.clone() & code_actions_open.clone(),
@@ -703,6 +708,7 @@ pub enum CodeEditorViewAction {
     CompletionAccept,
     CompletionAcceptRow(usize),
     ShowCodeActions,
+    ShowRename,
     CodeActionNext,
     CodeActionPrev,
     CodeActionAccept,
@@ -828,6 +834,7 @@ impl CodeEditorViewAction {
             | Self::CompletionAccept
             | Self::CompletionAcceptRow(_)
             | Self::ShowCodeActions
+            | Self::ShowRename
             | Self::CodeActionNext
             | Self::CodeActionPrev
             | Self::CodeActionAccept
@@ -1169,6 +1176,7 @@ impl TypedActionView for CodeEditorView {
 
             ShowFindBar => self.show_find_bar(ctx),
             ShowGoToLine => self.show_goto_line(ctx),
+            ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {
                 line_range,
