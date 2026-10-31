@@ -23,6 +23,15 @@ impl ToolsOverride {
     }
 }
 
+/// Settings sent to each language server, keyed by server binary name (`rust-analyzer`,
+/// `typescript-language-server`, ...). Served through `workspace/configuration` and
+/// `workspace/didChangeConfiguration`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct LspSettings(pub BTreeMap<String, serde_json::Value>);
+
+impl settings_value::SettingsValue for LspSettings {}
+
 define_settings_group!(CodeSettings, settings: [
     code_as_default_editor: CodeAsDefaultEditor {
         type: bool,
@@ -145,5 +154,16 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.tools",
         max_table_depth: 2,
         description: "Formatters and linters per language, overriding what is detected from the project. Entries are built-in tool names (\"prettier\", \"eslint\", \"eslint-fix\"), a built-in with environment ({ tool = \"eslint-fix\", env = { LINT_ALL = \"1\" } }), or a command ({ command = \"rustfmt\", args = [\"--edition\", \"2024\"] }).",
+    },
+    lsp: LanguageServerSettings {
+        type: LspSettings,
+        default: LspSettings::default(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.lsp",
+        max_table_depth: 2,
+        description: "Settings for each language server, keyed by server binary name (\"typescript-language-server\", \"rust-analyzer\", \"gopls\", \"pyright\", \"clangd\"). Sent to the server on start and returned when it asks for its configuration.",
     },
 ]);
