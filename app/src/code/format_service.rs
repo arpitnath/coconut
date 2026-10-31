@@ -23,7 +23,7 @@ use crate::ai::persisted_workspace::PersistedWorkspace;
 
 /// Generous enough for ESLint's cold start on a large project; anything slower is treated as a
 /// failure so a save is never held hostage.
-const FORMAT_TIMEOUT: Duration = Duration::from_secs(15);
+const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The project root a file belongs to: the persisted workspace root, else the detected
 /// repository root, else the file's own directory.
@@ -96,6 +96,18 @@ pub async fn run_formatters(invocations: Vec<Invocation>, text: String) -> Forma
 
 /// `Ok(None)` means the tool ran but reported no change.
 async fn run_one(invocation: &Invocation, input: &str) -> Result<Option<String>, String> {
+    let stdout = run_tool(invocation, input).await?;
+    match invocation.output {
+        OutputFormat::Text => Ok(Some(stdout)),
+        OutputFormat::EslintJson => {
+            coconut_tools::eslint::parse_fixed_output(&stdout).map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// Spawns the tool with `input` on stdin and returns its stdout, failing on timeout or an
+/// unexpected exit code (with stderr in the message).
+pub(crate) async fn run_tool(invocation: &Invocation, input: &str) -> Result<String, String> {
     let mut command = Command::new(&invocation.program);
     command
         .args(&invocation.args)
@@ -126,12 +138,12 @@ async fn run_one(invocation: &Invocation, input: &str) -> Result<Option<String>,
         // Dropping stdin closes the pipe so the tool sees end of input.
     }
 
-    let output = match select(child.output().boxed(), Timer::after(FORMAT_TIMEOUT)).await {
+    let output = match select(child.output().boxed(), Timer::after(TOOL_TIMEOUT)).await {
         Either::Left((output, _)) => {
             output.map_err(|error| format!("could not read output: {error}"))?
         }
         Either::Right(_) => {
-            return Err(format!("timed out after {}s", FORMAT_TIMEOUT.as_secs()));
+            return Err(format!("timed out after {}s", TOOL_TIMEOUT.as_secs()));
         }
     };
 
@@ -146,13 +158,7 @@ async fn run_one(invocation: &Invocation, input: &str) -> Result<Option<String>,
         });
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    match invocation.output {
-        OutputFormat::Text => Ok(Some(stdout)),
-        OutputFormat::EslintJson => {
-            coconut_tools::eslint::parse_fixed_output(&stdout).map_err(|error| error.to_string())
-        }
-    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Line-granular edits that turn `old` into `new`, as char-offset ranges into `old`, ordered

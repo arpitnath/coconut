@@ -67,6 +67,7 @@ use crate::code::editor::model::HoverableLink;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
+use crate::code::lint_service;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -85,6 +86,8 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
+/// Typing pause before the project's linters run over the buffer.
+const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -122,6 +125,10 @@ pub enum LocalCodeEditorEvent {
     },
     /// A project formatter could not run or rejected the file; the save still went ahead.
     FormatFailed {
+        message: String,
+    },
+    /// A project linter could not run; findings from the others still show.
+    LintFailed {
         message: String,
     },
     DiffAccepted,
@@ -320,6 +327,11 @@ pub struct LocalCodeEditorView {
     pub(super) processed_diagnostics: Vec<ProcessedDiagnostic>,
     /// Decorations for LSP diagnostics (errors and warnings).
     pub(super) diagnostic_decorations: Vec<Decoration>,
+    /// Findings from the project's linters, merged into `processed_diagnostics` on refresh.
+    pub(super) lint_diagnostics: Vec<ProcessedDiagnostic>,
+    lint_debounce_tx: async_channel::Sender<()>,
+    /// Last linter failure surfaced to the user, so a persistent failure toasts once.
+    lint_failure_shown: Option<String>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -352,6 +364,7 @@ impl LocalCodeEditorView {
                 if !me.processed_diagnostics.is_empty() || !me.diagnostic_decorations.is_empty() {
                     me.clear_diagnostics(ctx);
                 }
+                let _ = me.lint_debounce_tx.try_send(());
 
                 if origin.from_user() {
                     me.was_edited = true;
@@ -511,6 +524,14 @@ impl LocalCodeEditorView {
             |_, _| {},
         );
 
+        // Re-lint after a typing pause.
+        let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(LINT_DEBOUNCE_PERIOD, lint_debounce_rx),
+            |me, (), ctx| me.run_lint(ctx),
+            |_, _| {},
+        );
+
         // Auto-save when the editor's window is navigated away from (mirrors VS
         // Code's `files.autoSave: onWindowChange`).
         ctx.subscribe_to_model(
@@ -542,6 +563,9 @@ impl LocalCodeEditorView {
             pending_scroll_on_load: None,
             processed_diagnostics: Vec::new(),
             diagnostic_decorations: Vec::new(),
+            lint_diagnostics: Vec::new(),
+            lint_debounce_tx,
+            lint_failure_shown: None,
             find_references_view: None,
         };
 
@@ -1109,6 +1133,59 @@ impl LocalCodeEditorView {
         );
     }
 
+    /// Runs the project's linters over the current buffer and merges their findings into the
+    /// diagnostics. A result for a buffer that has changed since is dropped; the change already
+    /// queued a newer run.
+    fn run_lint(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file_path) = self.file_path() else {
+            return;
+        };
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
+        else {
+            return;
+        };
+        if tools.linters.is_empty() {
+            if !self.lint_diagnostics.is_empty() {
+                self.lint_diagnostics.clear();
+                self.refresh_diagnostics(ctx);
+            }
+            return;
+        }
+
+        let invocations: Vec<_> = tools
+            .linters
+            .iter()
+            .map(|tool| tool.invocation(file_path, &project_root))
+            .collect();
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            lint_service::run_linters(invocations, text),
+            move |me, outcome, ctx| {
+                if me.editor.as_ref(ctx).version(ctx) != version {
+                    return;
+                }
+                let diagnostics: Vec<_> = outcome
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| me.processed_from_lint(diagnostic, ctx))
+                    .collect();
+                me.lint_diagnostics = diagnostics;
+                me.refresh_diagnostics(ctx);
+                for failure in outcome.failures {
+                    log::warn!("{failure}");
+                    if me.lint_failure_shown.as_deref() != Some(failure.as_str()) {
+                        me.lint_failure_shown = Some(failure.clone());
+                        ctx.emit(LocalCodeEditorEvent::LintFailed { message: failure });
+                    }
+                }
+            },
+        );
+    }
+
     fn format_with_lsp_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
         let Some(lsp_server) = &self.lsp_server else {
             self.perform_save(file_id, ctx);
@@ -1449,6 +1526,7 @@ impl LocalCodeEditorView {
     fn on_file_loaded(&mut self, ctx: &mut ViewContext<Self>) {
         self.apply_diffs_if_any(ctx);
         self.file_loaded.set();
+        self.run_lint(ctx);
 
         // Apply any pending scroll position that was set before the file finished loading.
         if let Some(position) = self.pending_scroll_on_load.take() {
