@@ -858,6 +858,32 @@ impl<'a> TextDocumentService<'a> {
         }))
     }
 
+    /// Asks the server for the edits that rename the symbol at `position` to `new_name`.
+    pub async fn rename(
+        &self,
+        path: &Path,
+        position: Position,
+        new_name: String,
+    ) -> anyhow::Result<Option<lsp_types::WorkspaceEdit>> {
+        let uri = path_to_lsp_uri(path)?;
+        let params = lsp_types::RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            new_name,
+            work_done_progress_params: Default::default(),
+        };
+        let result = self.service.send_request::<request::Rename>(params).await;
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/rename failed: {e}"),
+            );
+        }
+        result
+    }
+
     pub async fn references(
         &self,
         path: &Path,

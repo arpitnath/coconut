@@ -918,6 +918,21 @@ impl LspServerModel {
         Ok(self.diagnostics_by_path.get(path))
     }
 
+    pub fn rename(
+        &self,
+        path: PathBuf,
+        position: Location,
+        new_name: String,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::WorkspaceEdit>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            service
+                .text_document()
+                .rename(&path, position.into_lsp(), new_name)
+                .await
+        })
+    }
+
     pub fn find_references(
         &self,
         path: PathBuf,

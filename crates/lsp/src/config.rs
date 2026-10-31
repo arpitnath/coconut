@@ -198,7 +198,7 @@ pub fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     }
 }
 
-pub(crate) fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
+pub fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
     // Validate this is a file URI
     let scheme = uri.scheme().map(|s| s.as_str());
     if scheme != Some("file") {
@@ -266,6 +266,12 @@ fn default_client_capabilities() -> ClientCapabilities {
                 // Request Markdown content from the LSP for hover responses.
                 // This enables proper syntax highlighting in hover tooltips.
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+            }),
+            rename: Some(lsp_types::RenameClientCapabilities {
+                dynamic_registration: Some(false),
+                prepare_support: Some(false),
+                prepare_support_default_behavior: None,
+                honors_change_annotations: Some(false),
             }),
             code_action: Some(lsp_types::CodeActionClientCapabilities {
                 code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {

@@ -22,7 +22,8 @@ pub mod types;
 pub mod encoding;
 
 pub use config::{
-    LanguageId, LspServerConfig, default_init_params, path_to_lsp_uri, server_type_for,
+    LanguageId, LspServerConfig, default_init_params, lsp_uri_to_path, path_to_lsp_uri,
+    server_type_for,
 };
 pub use jsonrpc::{JsonRpcService, ServerNotificationEvent, Transport};
 pub use lsp_types::notification::{self};
