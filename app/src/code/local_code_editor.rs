@@ -24,8 +24,8 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use remote_server::manager::RemoteServerManager;
+use settings::Setting as _;
 #[cfg(feature = "local_fs")]
-use repo_metadata::repositories::DetectedRepositories;
 use string_offset::CharOffset;
 use vec1::Vec1;
 use vim::vim::{MotionType, VimMode};
@@ -39,7 +39,6 @@ use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
 #[cfg(feature = "local_fs")]
-use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
 use warpui::elements::{
@@ -59,12 +58,16 @@ use warpui::{
     ViewHandle, WindowId,
 };
 
-use crate::ai::persisted_workspace::{PersistedWorkspace, PersistedWorkspaceEvent};
+use crate::ai::persisted_workspace::{
+    LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
+};
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::model::HoverableLink;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
+use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
+use crate::code::lint_service;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -83,6 +86,8 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
+/// Typing pause before the project's linters run over the buffer.
+const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -117,6 +122,14 @@ pub enum LocalCodeEditorEvent {
     },
     FailedToSave {
         error: Arc<FileSaveError>,
+    },
+    /// A project formatter could not run or rejected the file; the save still went ahead.
+    FormatFailed {
+        message: String,
+    },
+    /// A project linter could not run; findings from the others still show.
+    LintFailed {
+        message: String,
     },
     DiffAccepted,
     DiffRejected,
@@ -314,6 +327,11 @@ pub struct LocalCodeEditorView {
     pub(super) processed_diagnostics: Vec<ProcessedDiagnostic>,
     /// Decorations for LSP diagnostics (errors and warnings).
     pub(super) diagnostic_decorations: Vec<Decoration>,
+    /// Findings from the project's linters, merged into `processed_diagnostics` on refresh.
+    pub(super) lint_diagnostics: Vec<ProcessedDiagnostic>,
+    lint_debounce_tx: async_channel::Sender<()>,
+    /// Last linter failure surfaced to the user, so a persistent failure toasts once.
+    lint_failure_shown: Option<String>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -346,6 +364,7 @@ impl LocalCodeEditorView {
                 if !me.processed_diagnostics.is_empty() || !me.diagnostic_decorations.is_empty() {
                     me.clear_diagnostics(ctx);
                 }
+                let _ = me.lint_debounce_tx.try_send(());
 
                 if origin.from_user() {
                     me.was_edited = true;
@@ -505,6 +524,14 @@ impl LocalCodeEditorView {
             |_, _| {},
         );
 
+        // Re-lint after a typing pause.
+        let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(LINT_DEBOUNCE_PERIOD, lint_debounce_rx),
+            |me, (), ctx| me.run_lint(ctx),
+            |_, _| {},
+        );
+
         // Auto-save when the editor's window is navigated away from (mirrors VS
         // Code's `files.autoSave: onWindowChange`).
         ctx.subscribe_to_model(
@@ -536,6 +563,9 @@ impl LocalCodeEditorView {
             pending_scroll_on_load: None,
             processed_diagnostics: Vec::new(),
             diagnostic_decorations: Vec::new(),
+            lint_diagnostics: Vec::new(),
+            lint_debounce_tx,
+            lint_failure_shown: None,
             find_references_view: None,
         };
 
@@ -947,14 +977,8 @@ impl LocalCodeEditorView {
         };
 
         let Some(lsp_server) = lsp_manager.as_ref(ctx).server_for_path(&path, ctx) else {
-            // If the LSP is not registered, try to start it via PersistedWorkspace.
             #[cfg(feature = "local_fs")]
-            {
-                use crate::ai::persisted_workspace::LspTask;
-                PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
-                    workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
-                });
-            }
+            Self::start_lsp_for_path(path, ctx);
             return;
         };
 
@@ -1034,15 +1058,135 @@ impl LocalCodeEditorView {
             .unwrap_or(false)
     }
 
+    /// Formats with the project's own tools when it has any, otherwise with the language server,
+    /// then saves. Formatting never blocks the save: any failure is reported and the buffer is
+    /// written as is.
     fn format_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
-        // Respect the user's format-on-save setting. When disabled, save without
-        // requesting LSP document formatting; all other LSP features (hover,
-        // go-to-definition, references, diagnostics) are unaffected.
         if !*CodeSettings::as_ref(ctx).format_on_save {
             self.perform_save(file_id, ctx);
             return;
         }
 
+        let Some(file_path) = self.file_path() else {
+            self.perform_save(file_id, ctx);
+            return;
+        };
+
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
+        else {
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        };
+        for warning in &tools.warnings {
+            ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                message: warning.clone(),
+            });
+        }
+        if tools.formatters.is_empty() {
+            log::info!(
+                "No project formatter for {}; falling back to the language server",
+                file_path.display()
+            );
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        }
+
+        let invocations: Vec<_> = tools
+            .formatters
+            .iter()
+            .map(|tool| tool.invocation(file_path, &project_root))
+            .collect();
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            format_service::run_formatters(invocations, text.clone()),
+            move |me, outcome, ctx| {
+                match outcome {
+                    FormatOutcome::Unchanged => {}
+                    FormatOutcome::Formatted {
+                        text: formatted,
+                        tools,
+                    } => {
+                        if me.editor.as_ref(ctx).version(ctx) == version {
+                            let edits = format_service::edits_between(&text, &formatted);
+                            if let Ok(edits) = Vec1::try_from_vec(edits) {
+                                me.editor
+                                    .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
+                            }
+                            log::info!("Formatted with {}", tools.join(", "));
+                        } else {
+                            log::info!("Buffer changed while formatting; saving unformatted");
+                        }
+                    }
+                    FormatOutcome::Failed { tool, message } => {
+                        log::warn!("{tool} failed: {message}");
+                        ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                            message: format!("{tool}: {message}"),
+                        });
+                    }
+                }
+                me.perform_save(file_id, ctx);
+            },
+        );
+    }
+
+    /// Runs the project's linters over the current buffer and merges their findings into the
+    /// diagnostics. A result for a buffer that has changed since is dropped; the change already
+    /// queued a newer run.
+    fn run_lint(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file_path) = self.file_path() else {
+            return;
+        };
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
+        else {
+            return;
+        };
+        if tools.linters.is_empty() {
+            if !self.lint_diagnostics.is_empty() {
+                self.lint_diagnostics.clear();
+                self.refresh_diagnostics(ctx);
+            }
+            return;
+        }
+
+        let invocations: Vec<_> = tools
+            .linters
+            .iter()
+            .map(|tool| tool.invocation(file_path, &project_root))
+            .collect();
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            lint_service::run_linters(invocations, text),
+            move |me, outcome, ctx| {
+                if me.editor.as_ref(ctx).version(ctx) != version {
+                    return;
+                }
+                let diagnostics: Vec<_> = outcome
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| me.processed_from_lint(diagnostic, ctx))
+                    .collect();
+                me.lint_diagnostics = diagnostics;
+                me.refresh_diagnostics(ctx);
+                for failure in outcome.failures {
+                    log::warn!("{failure}");
+                    if me.lint_failure_shown.as_deref() != Some(failure.as_str()) {
+                        me.lint_failure_shown = Some(failure.clone());
+                        ctx.emit(LocalCodeEditorEvent::LintFailed { message: failure });
+                    }
+                }
+            },
+        );
+    }
+
+    fn format_with_lsp_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
         let Some(lsp_server) = &self.lsp_server else {
             self.perform_save(file_id, ctx);
             return;
@@ -1239,14 +1383,18 @@ impl LocalCodeEditorView {
             return;
         }
 
-        // Mark this as an auto-save so the "File saved." toast is suppressed.
-        // If the save never starts (untitled file with no `file_id`, or a
-        // disconnected remote), clear the marker so the next manual save still
-        // shows its "File saved." toast.
-        self.auto_save_in_flight = true;
-        if self.save_local(ctx).is_err() {
-            self.auto_save_in_flight = false;
+        // Auto-save never formats: formatting is reserved for an explicit save so the buffer does
+        // not change under the user's cursor. Skip (rather than fail) when the save cannot start
+        // so the next manual save still shows its "File saved." toast.
+        if self.is_remote_disconnected(ctx) {
+            return;
         }
+        let Some(file_id) = self.file_id() else {
+            return;
+        };
+
+        self.auto_save_in_flight = true;
+        self.perform_save(file_id, ctx);
     }
 
     /// Handles application window focus changes. When the window containing this
@@ -1378,6 +1526,7 @@ impl LocalCodeEditorView {
     fn on_file_loaded(&mut self, ctx: &mut ViewContext<Self>) {
         self.apply_diffs_if_any(ctx);
         self.file_loaded.set();
+        self.run_lint(ctx);
 
         // Apply any pending scroll position that was set before the file finished loading.
         if let Some(position) = self.pending_scroll_on_load.take() {
@@ -1508,6 +1657,14 @@ impl LocalCodeEditorView {
                     });
                 }
             }
+            PersistedWorkspaceEvent::InstallStatusUpdate {
+                status: LSPInstallationStatus::Installed,
+                ..
+            } => {
+                if me.lsp_server.is_none() && me.base_content_version.is_some() {
+                    me.try_connect_lsp_server(ctx);
+                }
+            }
             _ => {}
         }
     }
@@ -1531,24 +1688,7 @@ impl LocalCodeEditorView {
         // Find the appropriate LSP server type for this language
         let lsp_server_type = language_id.server_type();
 
-        // Get the repository root from PersistedWorkspace.
-        // If it doesn't exist, try to get it from DetectedRepositories.
-        // If it also doesn't exist in DetectedRepositories, use the parent path.
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()), // If we can't find root, treat the parent as the root.
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::project_root_for(path, ctx) else {
             return;
         };
 
@@ -1556,6 +1696,36 @@ impl LocalCodeEditorView {
         let path = path.to_path_buf();
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
             workspace.enable_lsp_server_for_path(&repo_root, lsp_server_type);
+            workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
+        });
+    }
+
+    /// Starts the language server for the file's project, enabling it first when it is installed
+    /// and the user has not disabled it for that project. Servers that are not installed, or whose
+    /// installation check is still running, are left to the footer; the check's completion retries.
+    #[cfg(feature = "local_fs")]
+    fn start_lsp_for_path(path: PathBuf, ctx: &mut ViewContext<Self>) {
+        use crate::ai::persisted_workspace::{EnablementState, LspRepoStatus, LspTask};
+
+        let Some(language_id) = LanguageId::from_path(&path) else {
+            return;
+        };
+        let server_type = language_id.server_type();
+        let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
+        let project_root = format_service::project_root_for(&path, ctx);
+
+        PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
+            if auto_start && let Some(root) = project_root {
+                let disabled_by_user = workspace.lsp_server_enablement(&root, server_type)
+                    == Some(EnablementState::No);
+                if !disabled_by_user
+                    && let LspRepoStatus::DisabledAndInstalled { .. } =
+                        workspace.detect_lsp_workspace_status(root.clone(), server_type, ctx)
+                {
+                    log::info!("Starting {server_type:?} for {}", root.display());
+                    workspace.enable_lsp_server_for_path(&root, server_type);
+                }
+            }
             workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
         });
     }
@@ -1575,21 +1745,7 @@ impl LocalCodeEditorView {
         let lsp_server_type = language_id.server_type();
         let path = path.to_path_buf();
 
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(&path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()),
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::project_root_for(&path, ctx) else {
             return;
         };
 

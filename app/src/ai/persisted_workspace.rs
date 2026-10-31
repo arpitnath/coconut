@@ -465,6 +465,20 @@ impl PersistedWorkspace {
             .find(|&path| self.workspaces.contains_key(path))
     }
 
+    /// The recorded enablement of `server_type` for the workspace containing `path`, if any.
+    pub fn lsp_server_enablement(
+        &self,
+        path: &Path,
+        server_type: LSPServerType,
+    ) -> Option<EnablementState> {
+        let root = self.root_for_workspace(path)?;
+        self.workspaces
+            .get(root)?
+            .language_servers
+            .get(&server_type)
+            .copied()
+    }
+
     /// Returns the enabled lsp servers for a given repo path.
     pub fn enabled_lsp_servers(
         &self,

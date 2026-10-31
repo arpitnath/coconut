@@ -11,7 +11,11 @@ use warpui::elements::DropTargetData;
 #[cfg(not(target_family = "wasm"))]
 pub mod find_references_view;
 #[cfg(not(target_family = "wasm"))]
+pub mod format_service;
+#[cfg(not(target_family = "wasm"))]
 pub mod language_server_extension;
+#[cfg(not(target_family = "wasm"))]
+pub mod lint_service;
 #[cfg_attr(not(target_family = "wasm"), path = "local_code_editor.rs")]
 #[cfg_attr(target_family = "wasm", path = "local_code_editor_wasm.rs")]
 pub mod local_code_editor;

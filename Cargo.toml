@@ -36,6 +36,7 @@ asset_cache = { path = "crates/asset_cache" }
 asset_macro = { path = "crates/asset_macro" }
 build_cache = { path = "crates/build_cache" }
 channel_versions = { path = "crates/channel_versions", default-features = false }
+coconut_tools = { path = "crates/coconut_tools" }
 command = { path = "crates/command" }
 cloud_objects = { path = "crates/cloud_objects" }
 cloud_object_client = { path = "crates/cloud_object_client" }
@@ -292,6 +293,7 @@ tempfile = "3.8.0"
 thiserror = "2.0.17"
 tokio = "1.47.1"
 tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.9.6"
 toml_edit = "0.25.5"
 tower = "0.5.2"
 tower-http = "0.6.6"

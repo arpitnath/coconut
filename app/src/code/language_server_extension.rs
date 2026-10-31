@@ -135,6 +135,8 @@ impl LocalCodeEditorView {
     pub(super) fn refresh_diagnostics(&mut self, ctx: &mut ViewContext<Self>) {
         // Update cached processed diagnostics.
         self.processed_diagnostics = self.compute_processed_diagnostics(ctx);
+        self.processed_diagnostics
+            .extend(self.lint_diagnostics.iter().cloned());
 
         // Convert processed diagnostics to decorations.
         let appearance = Appearance::as_ref(ctx);
@@ -160,6 +162,7 @@ impl LocalCodeEditorView {
 
     pub(super) fn clear_diagnostics(&mut self, ctx: &mut ViewContext<Self>) {
         self.processed_diagnostics.clear();
+        self.lint_diagnostics.clear();
         self.diagnostic_decorations.clear();
         self.update_editor_decorations(ctx);
     }
@@ -171,6 +174,27 @@ impl LocalCodeEditorView {
         self.editor.update(ctx, |editor, ctx| {
             editor.set_diagnostic_decorations(decorations, ctx);
         });
+    }
+
+    /// A linter finding as a decoration-ready diagnostic, positioned the same way LSP ones are.
+    pub(super) fn processed_from_lint(
+        &self,
+        diagnostic: &coconut_tools::Diagnostic,
+        ctx: &ViewContext<Self>,
+    ) -> ProcessedDiagnostic {
+        let (start, end) = super::lint_service::range_of(diagnostic);
+        let editor = self.editor.as_ref(ctx);
+        let start_offset = editor.lsp_location_to_offset(&start, ctx);
+        let mut end_offset = editor.lsp_location_to_offset(&end, ctx);
+        if start_offset >= end_offset {
+            end_offset = start_offset + CharOffset::from(1);
+        }
+        ProcessedDiagnostic {
+            message: super::lint_service::message_of(diagnostic),
+            severity: super::lint_service::severity_of(diagnostic),
+            start: start_offset.saturating_sub(&CharOffset::from(1)),
+            end: end_offset.saturating_sub(&CharOffset::from(1)),
+        }
     }
 
     /// Compute processed diagnostics (errors and warnings) with their converted offset ranges.

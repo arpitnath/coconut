@@ -3132,6 +3132,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "coconut_tools"
+version = "0.1.0"
+dependencies = [
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.17",
+ "toml 0.9.6",
+]
+
+[[package]]
 name = "codesnake"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15292,6 +15304,7 @@ dependencies = [
  "cloud_object_persistence",
  "cloud_objects",
  "cocoa 0.26.0",
+ "coconut_tools",
  "comfy-table",
  "command",
  "command-corrections",

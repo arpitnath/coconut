@@ -1,5 +1,27 @@
+use std::collections::BTreeMap;
+
+use coconut_tools::{LanguageTools, ToolsSettings};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use settings::macros::define_settings_group;
 use settings::{RespectUserSyncSetting, SupportedPlatforms, SyncToCloud};
+
+/// Per-language override of the formatters and linters detected from a project, keyed by
+/// language id (`typescript`, `javascript`, `json`, ...). A language listed here uses exactly
+/// these tools; languages not listed keep detection.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ToolsOverride(pub BTreeMap<String, LanguageTools>);
+
+impl settings_value::SettingsValue for ToolsOverride {}
+
+impl ToolsOverride {
+    pub fn to_tools_settings(&self) -> ToolsSettings {
+        ToolsSettings {
+            languages: self.0.clone(),
+        }
+    }
+}
 
 define_settings_group!(CodeSettings, settings: [
     code_as_default_editor: CodeAsDefaultEditor {
@@ -76,7 +98,8 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.show_hidden_files",
         description: "Whether hidden files (dotfiles) are shown in the project explorer.",
     },
-    // Controls whether the language server reformats the file on save.
+    // Controls whether the file is reformatted on an explicit save, by the project's own
+    // formatters when it has any, otherwise by the language server.
     format_on_save: FormatOnSave {
         type: bool,
         default: true,
@@ -85,7 +108,7 @@ define_settings_group!(CodeSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "code.editor.format_on_save",
-        description: "Whether the language server automatically formats the file on save. Other LSP features (hover, go-to-definition, references, diagnostics) are unaffected.",
+        description: "Whether saving with Cmd+S formats the file first, using the project's own formatters (such as Prettier or ESLint) when configured, otherwise the language server. Auto-save never formats.",
     },
     // Controls whether the Warp text editor automatically saves file changes as the
     // user types (debounced) and when the editor loses focus. Only applies to the
@@ -99,5 +122,28 @@ define_settings_group!(CodeSettings, settings: [
         private: false,
         toml_path: "code.editor.auto_save",
         description: "Whether the Warp text editor automatically saves changes as you type and when the editor loses focus.",
+    },
+    // Starts a language server for a file's project when the file opens, if the server is
+    // installed and the user has not disabled it for that project.
+    auto_start_language_servers: AutoStartLanguageServers {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.auto_start_language_servers",
+        description: "Whether opening a file starts an installed language server for its project automatically. Servers you have disabled for a project stay disabled.",
+    },
+    tools: Tools {
+        type: ToolsOverride,
+        default: ToolsOverride::default(),
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Never,
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.tools",
+        max_table_depth: 2,
+        description: "Formatters and linters per language, overriding what is detected from the project. Entries are built-in tool names (\"prettier\", \"eslint\", \"eslint-fix\"), a built-in with environment ({ tool = \"eslint-fix\", env = { LINT_ALL = \"1\" } }), or a command ({ command = \"rustfmt\", args = [\"--edition\", \"2024\"] }).",
     },
 ]);
