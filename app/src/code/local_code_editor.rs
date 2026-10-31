@@ -1061,6 +1061,10 @@ impl LocalCodeEditorView {
             });
         }
         if tools.formatters.is_empty() {
+            log::info!(
+                "No project formatter for {}; falling back to the language server",
+                file_path.display()
+            );
             self.format_with_lsp_and_save(file_id, ctx);
             return;
         }
@@ -1089,9 +1093,9 @@ impl LocalCodeEditorView {
                                 me.editor
                                     .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
                             }
-                            log::debug!("Formatted with {}", tools.join(", "));
+                            log::info!("Formatted with {}", tools.join(", "));
                         } else {
-                            log::debug!("Buffer changed while formatting; saving unformatted");
+                            log::info!("Buffer changed while formatting; saving unformatted");
                         }
                     }
                     FormatOutcome::Failed { tool, message } => {
