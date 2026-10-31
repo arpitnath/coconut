@@ -6,6 +6,11 @@ cfg_if::cfg_if! {
     }
 }
 
+pub mod process_monitor_view;
+pub mod process_panel_manager;
+pub mod process_panel_view;
+pub mod process_table;
+
 use warpui::{Entity, ModelContext, SingletonEntity};
 
 #[derive(Clone, Copy, Default, PartialEq)]

@@ -2160,6 +2160,12 @@ pub fn init(app: &mut AppContext) {
     .with_enabled(|| ContextFlag::NetworkLogConsole.is_enabled())]);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:open_process_panel",
+        "Show processes",
+        WorkspaceAction::OpenProcessPanel,
+    )]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "input:clear_screen",
         "Clear screen",
         InputAction::ClearScreen,

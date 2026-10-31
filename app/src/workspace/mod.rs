@@ -1525,6 +1525,13 @@ pub fn init(app: &mut AppContext) {
     add_overflow_menu_items_as_editable_binding(app);
 
     app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_process_monitor",
+        "Toggle the process monitor",
+        WorkspaceAction::ToggleProcessMonitor,
+    )
+    .with_context_predicate(id!("Workspace"))]);
+
+    app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_agent_management_view",
         "Toggle the agent management view",
         WorkspaceAction::ToggleAgentManagementView,

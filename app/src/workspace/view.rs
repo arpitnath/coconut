@@ -304,7 +304,7 @@ use crate::pane_group::{
     self, AIFactPane, AnyPaneContent, ChildAgentOrigin, CodeDiffPane, CodePane, CodeReviewPanelArg,
     CustomRouterEditorPane, Direction as PaneGroupDirection, Direction, EnvironmentManagementPane,
     ExecutionProfileEditorPane, NetworkLogPane, NewTerminalOptions, PaneGroup, PaneId, PanesLayout,
-    TabBarHoverIndex, TerminalPaneId,
+    ProcessPanelPane, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
 use crate::projects::ProjectManagementModel;
@@ -365,6 +365,8 @@ use crate::settings_view::pane_manager::SettingsPaneManager;
 use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, flags};
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
+use crate::system::process_monitor_view::ProcessMonitorView;
+use crate::system::process_panel_manager::ProcessPanelManager;
 use crate::tab::{
     COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, MOVE_TO_GROUP_LABEL, NewSessionMenuItem,
     PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
@@ -1202,6 +1204,7 @@ pub struct Workspace {
     right_panel_view: ViewHandle<RightPanelView>,
     working_directories_model: ModelHandle<pane_group::WorkingDirectoriesModel>,
     agent_management_view: ViewHandle<AgentManagementView>,
+    process_monitor_view: ViewHandle<ProcessMonitorView>,
     notification_mailbox_view: Option<ViewHandle<NotificationMailboxView>>,
     notification_toast_stack: Option<ViewHandle<AgentNotificationToastStack>>,
     lightbox_view: Option<ViewHandle<LightboxView>>,
@@ -3157,6 +3160,7 @@ impl Workspace {
         ctx.subscribe_to_view(&agent_management_view, |me, _, event, ctx| {
             me.handle_agent_management_view_event(event, ctx);
         });
+        let process_monitor_view = ctx.add_typed_action_view(ProcessMonitorView::new);
 
         let notification_mailbox_view = if FeatureFlag::HOANotifications.is_enabled() {
             let view = ctx.add_typed_action_view(NotificationMailboxView::new);
@@ -3576,6 +3580,7 @@ impl Workspace {
             chatgpt_plan_modal: chatgpt_plan_view,
             enable_auto_reload_modal,
             agent_management_view,
+            process_monitor_view,
             notification_mailbox_view,
             notification_toast_stack,
             codex_modal,
@@ -5517,6 +5522,7 @@ impl Workspace {
             if FeatureFlag::AgentManagementView.is_enabled() {
                 self.set_is_agent_management_view_open(false, ctx);
             }
+            self.set_is_process_monitor_open(false, ctx);
 
             self.set_active_tab_index(index, ctx);
             self.focus_active_tab(ctx);
@@ -5683,6 +5689,7 @@ impl Workspace {
         if FeatureFlag::AgentManagementView.is_enabled() {
             self.set_is_agent_management_view_open(false, ctx);
         }
+        self.set_is_process_monitor_open(false, ctx);
 
         self.set_active_tab_index(index, ctx);
 
@@ -9650,6 +9657,15 @@ impl Workspace {
         self.right_panel_view.update(ctx, |panel, ctx| {
             panel.set_agent_management_view_open(is_open, ctx);
         });
+    }
+
+    fn set_is_process_monitor_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.current_workspace_state.is_process_monitor_open == is_open {
+            return;
+        }
+        self.current_workspace_state.is_process_monitor_open = is_open;
+        self.process_monitor_view
+            .update(ctx, |view, ctx| view.set_open(is_open, ctx));
     }
 
     fn toggle_left_panel(&mut self, ctx: &mut ViewContext<Self>) {
@@ -15590,6 +15606,25 @@ impl Workspace {
         });
     }
 
+    /// Opens the live process panel as a right-split of the active pane group, or focuses the one
+    /// already open in this window.
+    pub(crate) fn open_process_panel(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(locator) = ProcessPanelManager::as_ref(ctx).find_pane(ctx.window_id()) {
+            self.focus_pane(locator, ctx);
+            return;
+        }
+
+        let pane = ProcessPanelPane::new(ctx);
+        self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+            pane_group.add_pane_with_direction(
+                Direction::Right,
+                pane,
+                true, /* focus_new_pane */
+                ctx,
+            );
+        });
+    }
+
     fn show_handoff_environment_creation_modal(&mut self, ctx: &mut ViewContext<Self>) {
         // Capture the initiating source view now, before async creation begins.
         // If we waited until the Created callback, the user may have switched panes.
@@ -20256,6 +20291,7 @@ impl Workspace {
 
         let member_range = first_index..first_index + run_len;
         let any_member_active = !self.current_workspace_state.is_agent_management_view_open
+            && !self.current_workspace_state.is_process_monitor_open
             && member_range.contains(&self.active_tab_index);
 
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
@@ -21352,8 +21388,9 @@ impl Workspace {
             .finish();
         } else {
             // Copy from our saved tab_bar_state to ensure all tabs get rendered with the same state
-            let active_tab_index = if FeatureFlag::AgentManagementView.is_enabled()
-                && self.current_workspace_state.is_agent_management_view_open
+            let active_tab_index = if (FeatureFlag::AgentManagementView.is_enabled()
+                && self.current_workspace_state.is_agent_management_view_open)
+                || self.current_workspace_state.is_process_monitor_open
             {
                 None
             } else {
@@ -21532,6 +21569,9 @@ impl Workspace {
             HeaderToolbarItemKind::NotificationsMailbox => {
                 self.render_notifications_mailbox_button(appearance, ctx)
             }
+            HeaderToolbarItemKind::ProcessMonitor => {
+                self.render_process_monitor_button(appearance, ctx)
+            }
         };
         Some(
             Container::new(
@@ -21547,6 +21587,25 @@ impl Workspace {
             .with_margin_left(TAB_BAR_ICON_PADDING)
             .finish(),
         )
+    }
+
+    fn render_process_monitor_button(
+        &self,
+        appearance: &Appearance,
+        ctx: &AppContext,
+    ) -> Box<dyn Element> {
+        let is_active = self.current_workspace_state.is_process_monitor_open;
+        self.render_tab_bar_icon_button(
+            appearance,
+            icons::Icon::Dataflow,
+            &self.mouse_states.process_monitor_button,
+            WorkspaceAction::ToggleProcessMonitor,
+            "Processes".to_string(),
+            keybinding_name_to_display_string("workspace:toggle_process_monitor", ctx),
+            is_active,
+            false,
+        )
+        .finish()
     }
 
     /// Renders the notifications mailbox button (extracted for reuse from
@@ -22331,6 +22390,8 @@ impl Workspace {
             && self.current_workspace_state.is_agent_management_view_open
         {
             ChildView::new(&self.agent_management_view).finish()
+        } else if self.current_workspace_state.is_process_monitor_open {
+            ChildView::new(&self.process_monitor_view).finish()
         } else {
             ChildView::new(&active_tab_data.pane_group).finish()
         };
@@ -23146,7 +23207,8 @@ impl Workspace {
                 Some(ChildView::new(&self.right_panel_view).finish())
             }
             HeaderToolbarItemKind::AgentManagement
-            | HeaderToolbarItemKind::NotificationsMailbox => None,
+            | HeaderToolbarItemKind::NotificationsMailbox
+            | HeaderToolbarItemKind::ProcessMonitor => None,
         }
     }
 
@@ -24612,6 +24674,22 @@ impl TypedActionView for Workspace {
             OpenNetworkLogPane => {
                 self.open_network_log_pane(ctx);
             }
+            OpenProcessPanel => {
+                self.open_process_panel(ctx);
+            }
+            ToggleProcessMonitor => {
+                let is_open = !self.current_workspace_state.is_process_monitor_open;
+                if is_open {
+                    self.set_is_agent_management_view_open(false, ctx);
+                }
+                self.set_is_process_monitor_open(is_open, ctx);
+                if is_open {
+                    ctx.focus(&self.process_monitor_view);
+                } else {
+                    self.focus_active_tab(ctx);
+                }
+                ctx.notify();
+            }
             FixSettingsWithOz { error_description } => {
                 use crate::ai::skills::SkillManager;
                 let modify_settings_skill = SkillManager::as_ref(ctx)
@@ -25204,6 +25282,9 @@ impl TypedActionView for Workspace {
                     && FeatureFlag::AgentManagementView.is_enabled()
                 {
                     let is_open = !self.current_workspace_state.is_agent_management_view_open;
+                    if is_open {
+                        self.set_is_process_monitor_open(false, ctx);
+                    }
                     self.set_is_agent_management_view_open(is_open, ctx);
 
                     send_telemetry_from_ctx!(

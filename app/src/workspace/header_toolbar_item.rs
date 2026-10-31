@@ -31,6 +31,7 @@ pub enum HeaderToolbarItemKind {
     AgentManagement,
     CodeReview,
     NotificationsMailbox,
+    ProcessMonitor,
 }
 
 impl HeaderToolbarItemKind {
@@ -41,6 +42,7 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement => "Agent Management",
             Self::CodeReview => "Code Review",
             Self::NotificationsMailbox => "Notifications",
+            Self::ProcessMonitor => "Processes",
         }
     }
 
@@ -51,6 +53,7 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement => Icon::Grid,
             Self::CodeReview => Icon::Diff,
             Self::NotificationsMailbox => Icon::Inbox,
+            Self::ProcessMonitor => Icon::Dataflow,
         }
     }
 
@@ -75,6 +78,7 @@ impl HeaderToolbarItemKind {
             }
             Self::CodeReview => cfg!(feature = "local_fs"),
             Self::NotificationsMailbox => FeatureFlag::HOANotifications.is_enabled(),
+            Self::ProcessMonitor => true,
         }
     }
 
@@ -102,7 +106,11 @@ impl HeaderToolbarItemKind {
     }
 
     pub fn default_right() -> Vec<Self> {
-        vec![Self::CodeReview, Self::NotificationsMailbox]
+        vec![
+            Self::CodeReview,
+            Self::ProcessMonitor,
+            Self::NotificationsMailbox,
+        ]
     }
 
     /// All toolbar item variants (availability filtering is done at the call site).
@@ -113,6 +121,7 @@ impl HeaderToolbarItemKind {
             Self::AgentManagement,
             Self::CodeReview,
             Self::NotificationsMailbox,
+            Self::ProcessMonitor,
         ]
     }
 }
