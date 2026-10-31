@@ -76,6 +76,9 @@ type Subscription = async_channel::Sender<ServerNotificationEvent>;
 
 type ServerRequestHandler = Arc<dyn Fn(String, Value, RequestId) -> Result<()> + Send + Sync>;
 
+/// Answers a server -> client request; `None` leaves the request to the default ack/error reply.
+type ServerRequestResponder = Arc<dyn Fn(&str, Value) -> Option<Result<Value>> + Send + Sync>;
+
 /// Called once when the transport closes (the server exited or hung up).
 type TransportClosedHandler = Arc<dyn Fn() + Send + Sync>;
 
@@ -85,6 +88,7 @@ pub struct JsonRpcService {
     pending_requests: Arc<AsyncMutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>>,
     notification_subscriptions: Arc<AsyncMutex<HashMap<String, Subscription>>>,
     server_request_handler: Arc<Mutex<Option<ServerRequestHandler>>>,
+    server_request_responder: Arc<Mutex<Option<ServerRequestResponder>>>,
     transport_closed_handler: Arc<Mutex<Option<TransportClosedHandler>>>,
     executor: Arc<Background>,
 }
@@ -101,6 +105,7 @@ impl JsonRpcService {
         let pending_requests = Arc::new(AsyncMutex::new(HashMap::new()));
         let notification_subscriptions = Arc::new(AsyncMutex::new(HashMap::new()));
         let server_request_handler = Arc::new(Mutex::new(None));
+        let server_request_responder = Arc::new(Mutex::new(None));
         let transport_closed_handler: Arc<Mutex<Option<TransportClosedHandler>>> =
             Arc::new(Mutex::new(None));
 
@@ -108,6 +113,7 @@ impl JsonRpcService {
         let pending_requests_clone = pending_requests.clone();
         let notification_subscriptions_clone = notification_subscriptions.clone();
         let server_request_handler_clone = server_request_handler.clone();
+        let server_request_responder_clone = server_request_responder.clone();
         let transport_closed_handler_clone = transport_closed_handler.clone();
 
         executor
@@ -117,6 +123,7 @@ impl JsonRpcService {
                     pending_requests_clone.clone(),
                     notification_subscriptions_clone,
                     server_request_handler_clone,
+                    server_request_responder_clone,
                     request_error_code,
                 )
                 .await
@@ -137,6 +144,7 @@ impl JsonRpcService {
             pending_requests,
             notification_subscriptions,
             server_request_handler,
+            server_request_responder,
             transport_closed_handler,
             executor,
         }
@@ -178,12 +186,26 @@ impl JsonRpcService {
         *guard = Some(Arc::new(handler));
     }
 
+    /// Installs a responder whose answer, when it gives one, is sent as the reply to a
+    /// server -> client request.
+    pub fn set_server_request_responder(
+        &self,
+        responder: impl Fn(&str, Value) -> Option<Result<Value>> + Send + Sync + 'static,
+    ) {
+        let mut guard = self
+            .server_request_responder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Arc::new(responder));
+    }
+
     /// Background loop that reads complete messages from the transport and dispatches them.
     async fn read_loop(
         transport: Arc<dyn Transport>,
         pending_requests: Arc<AsyncMutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>>,
         notification_subscriptions: Arc<AsyncMutex<HashMap<String, Subscription>>>,
         server_request_handler: Arc<Mutex<Option<ServerRequestHandler>>>,
+        server_request_responder: Arc<Mutex<Option<ServerRequestResponder>>>,
         request_error_code: i64,
     ) -> Result<()> {
         loop {
@@ -200,6 +222,7 @@ impl JsonRpcService {
                 &pending_requests,
                 &notification_subscriptions,
                 &server_request_handler,
+                &server_request_responder,
                 request_error_code,
             )
             .await
@@ -218,9 +241,40 @@ impl JsonRpcService {
         pending_requests: &AsyncMutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>,
         notification_subscriptions: &AsyncMutex<HashMap<String, Subscription>>,
         server_request_handler: &Mutex<Option<ServerRequestHandler>>,
+        server_request_responder: &Mutex<Option<ServerRequestResponder>>,
         request_error_code: i64,
     ) -> Result<()> {
         if let Ok(request) = serde_json::from_str::<AnyRequest>(message) {
+            let responder = server_request_responder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(responder) = responder {
+                let params = request
+                    .params
+                    .and_then(|params| serde_json::from_str(params.get()).ok())
+                    .unwrap_or(Value::Null);
+                if let Some(answer) = responder(request.method, params) {
+                    let response = match answer {
+                        Ok(result) => serde_json::json!({
+                            "jsonrpc": JSON_RPC_VERSION,
+                            "id": request.id,
+                            "result": result,
+                        }),
+                        Err(e) => serde_json::json!({
+                            "jsonrpc": JSON_RPC_VERSION,
+                            "id": request.id,
+                            "error": {
+                                "code": request_error_code,
+                                "message": e.to_string(),
+                            }
+                        }),
+                    };
+                    transport.write(&serde_json::to_string(&response)?).await?;
+                    return Ok(());
+                }
+            }
+
             let should_ack = matches!(
                 request.method,
                 "window/workDoneProgress/create"

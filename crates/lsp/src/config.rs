@@ -6,11 +6,13 @@ use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use command::r#async::Command;
 use lsp_types::{
-    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities, GotoCapability,
-    HoverClientCapabilities, InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
+    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities,
+    DynamicRegistrationClientCapabilities, GotoCapability, HoverClientCapabilities,
+    InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
     TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, Uri,
     WindowClientCapabilities, WorkDoneProgressParams, WorkspaceClientCapabilities, WorkspaceFolder,
 };
+use serde_json::Value;
 
 use crate::supported_servers::LSPServerType;
 
@@ -55,6 +57,8 @@ pub struct LspServerConfig {
     client: Arc<http_client::Client>,
     /// Optional path relative to the LSP log namespace for server stderr output.
     log_relative_path: Option<PathBuf>,
+    /// User settings for this server, served through `workspace/configuration`.
+    settings: Value,
 }
 
 impl fmt::Debug for LspServerConfig {
@@ -65,6 +69,7 @@ impl fmt::Debug for LspServerConfig {
             .field("path_env_var", &self.path_env_var)
             .field("client_name", &self.client_name)
             .field("log_relative_path", &self.log_relative_path)
+            .field("settings", &self.settings)
             .finish()
     }
 }
@@ -84,7 +89,18 @@ impl LspServerConfig {
             client_name,
             client,
             log_relative_path: None,
+            settings: Value::Null,
         }
+    }
+
+    /// Sets the user settings sent to the server.
+    pub fn with_settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub(crate) fn settings(&self) -> &Value {
+        &self.settings
     }
 
     /// Sets the relative log path for this server's stderr output.
@@ -169,6 +185,19 @@ impl LspServerConfig {
     }
 }
 
+/// The value at a dotted `section` of `settings`; the whole object without a section, `Null`
+/// when the path is missing.
+pub(crate) fn configuration_section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    section
+        .split('.')
+        .try_fold(settings, |value, key| value.get(key))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
 pub fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     if !path.is_absolute() {
         return Err(anyhow::anyhow!("Path must be absolute: {}", path.display()));
@@ -240,6 +269,10 @@ fn path_to_workspace_folder(path: &Path) -> Result<WorkspaceFolder> {
 fn default_client_capabilities() -> ClientCapabilities {
     ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
+            configuration: Some(true),
+            did_change_configuration: Some(DynamicRegistrationClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
             did_change_watched_files: Option::from(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),

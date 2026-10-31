@@ -16,13 +16,14 @@ pub const TRANSPORT_CLOSED_METHOD: &str = "coconut/transportClosed";
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 use lsp_types::{
-    CancelParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentFormattingParams, FileChangeType, FileSystemWatcher,
-    FormattingOptions, GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, HoverParams,
-    InitializeParams, InitializedParams, NumberOrString, OneOf, Position, ReferenceParams,
-    RegistrationParams, RelativePattern, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, UnregistrationParams, VersionedTextDocumentIdentifier, WatchKind,
+    CancelParams, ConfigurationParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
+    FileChangeType, FileSystemWatcher, FormattingOptions, GlobPattern, GotoDefinitionParams,
+    GotoDefinitionResponse, HoverParams, InitializeParams, InitializedParams, NumberOrString,
+    OneOf, Position, ReferenceParams, RegistrationParams, RelativePattern, TextDocumentIdentifier,
+    TextDocumentItem, TextDocumentPositionParams, UnregistrationParams,
+    VersionedTextDocumentIdentifier, WatchKind,
 };
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,7 +32,7 @@ use warp_errors::report_error;
 use warp_util::on_cancel::OnCancelFutureExt;
 
 use crate::LspServerLogLevel;
-use crate::config::{LanguageId, lsp_uri_to_path, path_to_lsp_uri};
+use crate::config::{LanguageId, configuration_section, lsp_uri_to_path, path_to_lsp_uri};
 use crate::types::{
     HoverResult, LspDefinitionLocation, ReferenceLocation, TextDocumentContentChangeEvent,
     TextEdit, WatchedFileChangeEvent,
@@ -52,6 +53,7 @@ pub struct LspService {
     open_documents: Arc<Mutex<HashMap<PathBuf, DocumentSyncState>>>,
     watched_files_registry: Arc<Mutex<WatchedFilesRegistry>>,
     notify_tx: async_channel::Sender<ServerNotificationEvent>,
+    settings: Arc<Value>,
     #[cfg(not(target_arch = "wasm32"))]
     logger: Option<SimpleLogger>,
 }
@@ -144,6 +146,7 @@ impl LspService {
         jsonrpc_service: JsonRpcService,
         notify_tx: async_channel::Sender<ServerNotificationEvent>,
         workspace_root: PathBuf,
+        settings: Value,
         #[cfg(not(target_arch = "wasm32"))] logger: Option<SimpleLogger>,
     ) -> Result<Self> {
         let watched_files_registry =
@@ -156,6 +159,31 @@ impl LspService {
         let server_request_handler_for_closure = server_request_handler.clone();
         jsonrpc_service.set_server_request_handler(move |method, params, id| {
             server_request_handler_for_closure.handle_request(&method, params, id)
+        });
+        let settings = Arc::new(settings);
+        let settings_for_responder = settings.clone();
+        jsonrpc_service.set_server_request_responder(move |method, params| {
+            if method != request::WorkspaceConfiguration::METHOD {
+                return None;
+            }
+            Some(
+                serde_json::from_value::<ConfigurationParams>(params)
+                    .map(|params| {
+                        Value::Array(
+                            params
+                                .items
+                                .iter()
+                                .map(|item| {
+                                    configuration_section(
+                                        &settings_for_responder,
+                                        item.section.as_deref(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                    .map_err(Into::into),
+            )
         });
         let notify_closed = notify_tx.clone();
         jsonrpc_service.set_transport_closed_handler(move || {
@@ -171,6 +199,7 @@ impl LspService {
             open_documents: Arc::new(Mutex::new(HashMap::new())),
             watched_files_registry,
             notify_tx,
+            settings,
             #[cfg(not(target_arch = "wasm32"))]
             logger,
         };
@@ -184,6 +213,13 @@ impl LspService {
         self.server_capabilities = Some(response.capabilities);
 
         self.send_notification::<notification::Initialized>(InitializedParams {})?;
+        if !self.settings.is_null() {
+            self.send_notification::<notification::DidChangeConfiguration>(
+                DidChangeConfigurationParams {
+                    settings: (*self.settings).clone(),
+                },
+            )?;
+        }
         self.subscribe::<notification::Progress>().await;
         self.subscribe::<notification::PublishDiagnostics>().await;
 
