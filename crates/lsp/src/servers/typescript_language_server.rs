@@ -102,6 +102,31 @@ impl TypeScriptLanguageServerCandidate {
             prepend_args: vec![server_js.to_string_lossy().to_string()],
         })
     }
+
+    /// The TypeScript that ships with our server install, for workspaces that have none of
+    /// their own. Returned as the `lib` directory `tsserver.path` accepts.
+    #[cfg(feature = "local_fs")]
+    pub fn bundled_typescript_lib() -> Option<std::path::PathBuf> {
+        let lib = warp_core::paths::data_dir()
+            .join("typescript-language-server")
+            .join("node_modules/typescript/lib");
+        lib.join("tsserver.js").is_file().then_some(lib)
+    }
+
+    /// Initialization options for a workspace: point the server at the bundled TypeScript when
+    /// the workspace does not bring its own, so a PATH-installed server with a global
+    /// TypeScript 7 still works.
+    #[cfg(feature = "local_fs")]
+    pub fn initialization_options(workspace: &Path) -> Option<serde_json::Value> {
+        if workspace
+            .join("node_modules/typescript/lib/tsserver.js")
+            .is_file()
+        {
+            return None;
+        }
+        let lib = Self::bundled_typescript_lib()?;
+        Some(serde_json::json!({ "tsserver": { "path": lib } }))
+    }
 }
 
 #[async_trait]
@@ -165,8 +190,8 @@ impl LanguageServerCandidate for TypeScriptLanguageServerCandidate {
             ))
         };
 
-        // Install typescript-language-server and typescript using npm
-        // typescript is a peer dependency required for the language server to work
+        // typescript is a peer dependency of the server; pinned to 5 because the server
+        // cannot drive TypeScript 6+/7 as a tsserver library.
         log::info!(
             "Installing typescript-language-server@{} using npm",
             metadata.version
@@ -186,7 +211,7 @@ impl LanguageServerCandidate for TypeScriptLanguageServerCandidate {
         cmd.arg("install")
             .arg("--ignore-scripts")
             .arg(format!("typescript-language-server@{}", metadata.version))
-            .arg("typescript")
+            .arg("typescript@5")
             .current_dir(&install_dir);
 
         let output = cmd.output().await.context("Failed to run npm install")?;

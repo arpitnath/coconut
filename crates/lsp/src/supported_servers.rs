@@ -1,5 +1,5 @@
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,6 +69,18 @@ impl LSPServerType {
             let mut command = executor.command(self.binary_name());
             command.args(self.args());
             command
+        }
+    }
+
+    /// Server-specific `initializationOptions` for a workspace, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn initialization_options(&self, workspace: &Path) -> Option<serde_json::Value> {
+        match self {
+            #[cfg(feature = "local_fs")]
+            LSPServerType::TypeScriptLanguageServer => {
+                TypeScriptLanguageServerCandidate::initialization_options(workspace)
+            }
+            _ => None,
         }
     }
 
