@@ -15302,6 +15302,7 @@ dependencies = [
  "cloud_object_persistence",
  "cloud_objects",
  "cocoa 0.26.0",
+ "coconut_tools",
  "comfy-table",
  "command",
  "command-corrections",

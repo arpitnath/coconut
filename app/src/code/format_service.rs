@@ -1,0 +1,200 @@
+//! Runs a project's external formatters over a document and turns the result into editor edits.
+//!
+//! Resolution comes from [`coconut_tools`]; this module adds the parts that need the app: finding
+//! the project root, running child processes off the UI thread, and diffing the output back into
+//! buffer edits so cursor position and undo history survive a reformat.
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use coconut_tools::{Invocation, OutputFormat, ToolSet, ToolsSettings};
+use command::r#async::Command;
+use futures::future::{Either, select};
+use futures::{AsyncWriteExt, FutureExt};
+use repo_metadata::repositories::DetectedRepositories;
+use similar::{DiffOp, TextDiff};
+use string_offset::CharOffset;
+use warp_util::local_or_remote_path::LocalOrRemotePath;
+use warpui::r#async::Timer;
+use warpui::{AppContext, SingletonEntity};
+
+use crate::ai::persisted_workspace::PersistedWorkspace;
+
+/// Generous enough for ESLint's cold start on a large project; anything slower is treated as a
+/// failure so a save is never held hostage.
+const FORMAT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The project root a file belongs to: the persisted workspace root, else the detected
+/// repository root, else the file's own directory.
+pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
+    if let Some(root) = PersistedWorkspace::as_ref(ctx).root_for_workspace(path) {
+        return Some(root.to_path_buf());
+    }
+    DetectedRepositories::as_ref(ctx)
+        .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
+        .and_then(|root| PathBuf::try_from(root).ok())
+        .or_else(|| path.parent().map(Path::to_path_buf))
+}
+
+/// The tools that apply to `path`, with the root they were resolved against.
+pub fn tools_for(path: &Path, ctx: &AppContext) -> Option<(PathBuf, ToolSet)> {
+    let root = project_root_for(path, ctx)?;
+    // ponytail: settings override lands with the ESLint build; detection only until then.
+    let set = coconut_tools::resolve(path, &root, &ToolsSettings::default());
+    Some((root, set))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatOutcome {
+    Unchanged,
+    Formatted {
+        text: String,
+        /// Names of the tools whose output differed from their input, in run order.
+        tools: Vec<String>,
+    },
+    Failed {
+        tool: String,
+        message: String,
+    },
+}
+
+/// Runs each formatter over the previous one's output. Stops at the first failure so a broken
+/// tool never half-applies.
+pub async fn run_formatters(invocations: Vec<Invocation>, text: String) -> FormatOutcome {
+    let mut current = text.clone();
+    let mut tools = Vec::new();
+    for invocation in invocations {
+        match run_one(&invocation, &current).await {
+            Ok(Some(output)) => {
+                if output != current {
+                    tools.push(invocation.tool_name);
+                    current = output;
+                }
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return FormatOutcome::Failed {
+                    tool: invocation.tool_name,
+                    message,
+                };
+            }
+        }
+    }
+    if current == text {
+        FormatOutcome::Unchanged
+    } else {
+        FormatOutcome::Formatted {
+            text: current,
+            tools,
+        }
+    }
+}
+
+/// `Ok(None)` means the tool ran but reported no change.
+async fn run_one(invocation: &Invocation, input: &str) -> Result<Option<String>, String> {
+    let mut command = Command::new(&invocation.program);
+    command
+        .args(&invocation.args)
+        .current_dir(&invocation.cwd)
+        .stdin(if invocation.stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start {}: {error}", invocation.program.display()))?;
+
+    if invocation.stdin {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "stdin was not piped".to_string())?;
+        stdin
+            .write_all(input.as_bytes())
+            .await
+            .map_err(|error| format!("could not write to stdin: {error}"))?;
+        // Dropping stdin closes the pipe so the tool sees end of input.
+    }
+
+    let output = match select(child.output().boxed(), Timer::after(FORMAT_TIMEOUT)).await {
+        Either::Left((output, _)) => {
+            output.map_err(|error| format!("could not read output: {error}"))?
+        }
+        Either::Right(_) => {
+            return Err(format!("timed out after {}s", FORMAT_TIMEOUT.as_secs()));
+        }
+    };
+
+    let code = output.status.code().unwrap_or(-1);
+    if !invocation.ok_exit_codes.contains(&code) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("exited with status {code}")
+        } else {
+            format!("exited with status {code}: {detail}")
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    match invocation.output {
+        OutputFormat::Text => Ok(Some(stdout)),
+        OutputFormat::EslintJson => {
+            coconut_tools::eslint::parse_fixed_output(&stdout).map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// Line-granular edits that turn `old` into `new`, as char-offset ranges into `old`, ordered
+/// last-to-first so applying them in sequence never shifts a pending range.
+pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
+    let diff = TextDiff::from_lines(old, new);
+    let old_lines = diff.old_slices();
+    let new_lines = diff.new_slices();
+
+    // Char offset at which each old line starts, plus the end of the text.
+    let mut line_starts = Vec::with_capacity(old_lines.len() + 1);
+    let mut offset = 0;
+    for line in old_lines {
+        line_starts.push(offset);
+        offset += line.chars().count();
+    }
+    line_starts.push(offset);
+
+    let mut edits: Vec<(String, Range<CharOffset>)> = Vec::new();
+    for op in diff.ops() {
+        let (old_index, old_len, new_index, new_len) = match *op {
+            DiffOp::Equal { .. } => continue,
+            DiffOp::Delete {
+                old_index, old_len, ..
+            } => (old_index, old_len, 0, 0),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => (old_index, 0, new_index, new_len),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => (old_index, old_len, new_index, new_len),
+        };
+        let start = CharOffset::from(line_starts[old_index]);
+        let end = CharOffset::from(line_starts[old_index + old_len]);
+        let text = new_lines[new_index..new_index + new_len].concat();
+        edits.push((text, start..end));
+    }
+    edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
+    edits
+}
+
+#[cfg(test)]
+#[path = "format_service_tests.rs"]
+mod tests;

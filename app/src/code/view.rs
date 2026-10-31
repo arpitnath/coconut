@@ -557,6 +557,9 @@ impl CodeView {
                 log::warn!("Failed to load file. {err:?}");
                 CodeView::display_save_failure(ctx.window_id(), ctx);
             }
+            LocalCodeEditorEvent::FormatFailed { message } => {
+                CodeView::display_format_failure(message.clone(), ctx.window_id(), ctx);
+            }
             LocalCodeEditorEvent::DiffAccepted => {
                 CodeManager::handle(ctx).update(ctx, |code_manager, ctx| {
                     code_manager.complete_pending_diffs(me.source.clone(), ctx);
@@ -959,6 +962,14 @@ impl CodeView {
         ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
             let toast = DismissibleToast::error(String::from("Failed to load file."))
                 .with_object_id("failed_to_load_file".to_string());
+            toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+        });
+    }
+
+    fn display_format_failure(message: String, window_id: WindowId, ctx: &mut ViewContext<Self>) {
+        ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+            let toast = DismissibleToast::error(format!("Saved without formatting. {message}"))
+                .with_object_id("format_on_save_failed".to_string());
             toast_stack.add_ephemeral_toast(toast, window_id, ctx);
         });
     }

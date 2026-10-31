@@ -76,7 +76,8 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.show_hidden_files",
         description: "Whether hidden files (dotfiles) are shown in the project explorer.",
     },
-    // Controls whether the language server reformats the file on save.
+    // Controls whether the file is reformatted on an explicit save, by the project's own
+    // formatters when it has any, otherwise by the language server.
     format_on_save: FormatOnSave {
         type: bool,
         default: true,
@@ -85,7 +86,7 @@ define_settings_group!(CodeSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "code.editor.format_on_save",
-        description: "Whether the language server automatically formats the file on save. Other LSP features (hover, go-to-definition, references, diagnostics) are unaffected.",
+        description: "Whether saving with Cmd+S formats the file first, using the project's own formatters (such as Prettier or ESLint) when configured, otherwise the language server. Auto-save never formats.",
     },
     // Controls whether the Warp text editor automatically saves file changes as the
     // user types (debounced) and when the editor loses focus. Only applies to the

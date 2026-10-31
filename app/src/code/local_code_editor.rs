@@ -25,7 +25,6 @@ use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use remote_server::manager::RemoteServerManager;
 #[cfg(feature = "local_fs")]
-use repo_metadata::repositories::DetectedRepositories;
 use string_offset::CharOffset;
 use vec1::Vec1;
 use vim::vim::{MotionType, VimMode};
@@ -39,7 +38,6 @@ use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
 #[cfg(feature = "local_fs")]
-use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
 use warpui::elements::{
@@ -64,6 +62,7 @@ use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::model::HoverableLink;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
+use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
@@ -117,6 +116,10 @@ pub enum LocalCodeEditorEvent {
     },
     FailedToSave {
         error: Arc<FileSaveError>,
+    },
+    /// A project formatter could not run or rejected the file; the save still went ahead.
+    FormatFailed {
+        message: String,
     },
     DiffAccepted,
     DiffRejected,
@@ -1034,15 +1037,76 @@ impl LocalCodeEditorView {
             .unwrap_or(false)
     }
 
+    /// Formats with the project's own tools when it has any, otherwise with the language server,
+    /// then saves. Formatting never blocks the save: any failure is reported and the buffer is
+    /// written as is.
     fn format_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
-        // Respect the user's format-on-save setting. When disabled, save without
-        // requesting LSP document formatting; all other LSP features (hover,
-        // go-to-definition, references, diagnostics) are unaffected.
         if !*CodeSettings::as_ref(ctx).format_on_save {
             self.perform_save(file_id, ctx);
             return;
         }
 
+        let Some(file_path) = self.file_path() else {
+            self.perform_save(file_id, ctx);
+            return;
+        };
+
+        let Some((project_root, tools)) = format_service::tools_for(file_path, ctx) else {
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        };
+        for warning in &tools.warnings {
+            ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                message: warning.clone(),
+            });
+        }
+        if tools.formatters.is_empty() {
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        }
+
+        let invocations: Vec<_> = tools
+            .formatters
+            .iter()
+            .map(|tool| tool.invocation(file_path, &project_root))
+            .collect();
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            format_service::run_formatters(invocations, text.clone()),
+            move |me, outcome, ctx| {
+                match outcome {
+                    FormatOutcome::Unchanged => {}
+                    FormatOutcome::Formatted {
+                        text: formatted,
+                        tools,
+                    } => {
+                        if me.editor.as_ref(ctx).version(ctx) == version {
+                            let edits = format_service::edits_between(&text, &formatted);
+                            if let Ok(edits) = Vec1::try_from_vec(edits) {
+                                me.editor
+                                    .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
+                            }
+                            log::debug!("Formatted with {}", tools.join(", "));
+                        } else {
+                            log::debug!("Buffer changed while formatting; saving unformatted");
+                        }
+                    }
+                    FormatOutcome::Failed { tool, message } => {
+                        log::warn!("{tool} failed: {message}");
+                        ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                            message: format!("{tool}: {message}"),
+                        });
+                    }
+                }
+                me.perform_save(file_id, ctx);
+            },
+        );
+    }
+
+    fn format_with_lsp_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
         let Some(lsp_server) = &self.lsp_server else {
             self.perform_save(file_id, ctx);
             return;
@@ -1535,24 +1599,7 @@ impl LocalCodeEditorView {
         // Find the appropriate LSP server type for this language
         let lsp_server_type = language_id.server_type();
 
-        // Get the repository root from PersistedWorkspace.
-        // If it doesn't exist, try to get it from DetectedRepositories.
-        // If it also doesn't exist in DetectedRepositories, use the parent path.
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()), // If we can't find root, treat the parent as the root.
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::project_root_for(path, ctx) else {
             return;
         };
 
@@ -1579,21 +1626,7 @@ impl LocalCodeEditorView {
         let lsp_server_type = language_id.server_type();
         let path = path.to_path_buf();
 
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(&path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()),
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::project_root_for(&path, ctx) else {
             return;
         };
 
