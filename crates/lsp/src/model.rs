@@ -159,14 +159,6 @@ pub enum LspEvent {
     DiagnosticsUpdated { path: PathBuf },
 }
 
-// Determines whether to accept an incoming diagnostic update based on version.
-//
-// An incoming version of None means the server is sending diagnostics not tied to a
-// specific document version (e.g. transitive workspace updates from gopls). We accept
-// these so that stale diagnostics do not persist indefinitely. The caller is responsible
-// for preserving the existing version when the incoming version is None, so the
-// render-side version check can still filter out diagnostics that don't match the
-// current buffer.
 /// Returns the consecutive crash count after a crash `since_last_crash` after the previous one,
 /// and the delay before the next automatic restart, or `None` once the limit is reached.
 fn next_crash(previous_count: u32, since_last_crash: Option<Duration>) -> (u32, Option<Duration>) {
@@ -178,6 +170,14 @@ fn next_crash(previous_count: u32, since_last_crash: Option<Duration>) -> (u32, 
     (count, backoff)
 }
 
+// Determines whether to accept an incoming diagnostic update based on version.
+//
+// An incoming version of None means the server is sending diagnostics not tied to a
+// specific document version (e.g. transitive workspace updates from gopls). We accept
+// these so that stale diagnostics do not persist indefinitely. The caller is responsible
+// for preserving the existing version when the incoming version is None, so the
+// render-side version check can still filter out diagnostics that don't match the
+// current buffer.
 fn should_accept_publish_diagnostics_version(existing: Option<i32>, incoming: Option<i32>) -> bool {
     match (existing, incoming) {
         (Some(_), None) => true,
