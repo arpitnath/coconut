@@ -698,6 +698,39 @@ impl<'a> TextDocumentService<'a> {
         Ok(result?.map(Into::into))
     }
 
+    /// Signature help at `position`. `None` when the cursor is not inside a call.
+    pub async fn signature_help(
+        &self,
+        path: &Path,
+        position: Position,
+        context: Option<lsp_types::SignatureHelpContext>,
+    ) -> anyhow::Result<Option<lsp_types::SignatureHelp>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+            context,
+        };
+
+        let result = self
+            .service
+            .send_request::<request::SignatureHelpRequest>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/signatureHelp failed: {e}"),
+            );
+        }
+
+        result
+    }
+
     /// Completion items at `position`. `None` when the server offers no completion there.
     pub async fn completion(
         &self,

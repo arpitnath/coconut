@@ -13,6 +13,7 @@ use settings::Setting as _;
 use string_offset::CharOffset;
 
 use crate::code::editor::completion::{self, CompletionMenu, CompletionRequest, RequestId};
+use crate::code::editor::signature_help::{self, SignatureHelpRequest, SignatureHelpState};
 use vec1::{Vec1, vec1};
 use vim::vim::{Direction, InsertPosition, VimMode, VimModel, VimState, VimSubscriber};
 use warp_core::platform::SessionPlatform;
@@ -106,6 +107,10 @@ pub enum CodeEditorEvent {
     CompletionsRequested(CompletionRequest),
     /// The completion menu opened, moved or closed; owners that draw it should repaint.
     CompletionMenuChanged,
+    /// The editor wants signature help; the owner answers through `show_signature_help`.
+    SignatureHelpRequested(SignatureHelpRequest),
+    /// The signature help card appeared, changed or closed.
+    SignatureHelpChanged,
     ContentChanged {
         origin: EditOrigin,
     },
@@ -296,6 +301,7 @@ pub struct CodeEditorView {
     /// The character just typed, consumed by the next content change to decide whether to ask
     /// for completions.
     last_typed_char: Option<char>,
+    signature_help: SignatureHelpState,
 }
 
 impl CodeEditorView {
@@ -402,6 +408,7 @@ impl CodeEditorView {
             self_handle: ctx.handle(),
             completion: CompletionMenu::default(),
             last_typed_char: None,
+            signature_help: SignatureHelpState::default(),
             nav_bar,
             comment_locations: Vec::new(),
             display_options: CodeEditorViewDisplayOptions {
@@ -720,6 +727,10 @@ impl CodeEditorView {
     fn escape(&mut self, ctx: &mut ViewContext<Self>) {
         if self.completion.is_active() {
             self.close_completions(ctx);
+            return;
+        }
+        if self.signature_help.is_active() {
+            self.close_signature_help(ctx);
             return;
         }
 
@@ -1308,6 +1319,7 @@ impl CodeEditorView {
                 self.reset_for_editing_change();
                 self.vim_maybe_enforce_cursor_line_cap(ctx);
                 self.close_completions_if_cursor_left(ctx);
+                self.close_signature_help_if_cursor_left(ctx);
                 ctx.emit(CodeEditorEvent::SelectionChanged);
                 if *AppEditorSettings::as_ref(ctx)
                     .code_editor_line_number_mode
@@ -2141,6 +2153,75 @@ impl CodeEditorView {
         }
     }
 
+    pub fn signature_help(&self) -> &SignatureHelpState {
+        &self.signature_help
+    }
+
+    pub fn set_signature_help_triggers(&mut self, triggers: Vec<String>) {
+        self.signature_help.set_triggers(triggers);
+    }
+
+    /// Delivers the server's answer to a signature help request this editor emitted.
+    pub fn show_signature_help(
+        &mut self,
+        id: signature_help::RequestId,
+        help: Option<lsp_types::SignatureHelp>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.signature_help.receive(id, help) {
+            ctx.emit(CodeEditorEvent::SignatureHelpChanged);
+            ctx.notify();
+        }
+    }
+
+    fn request_signature_help(
+        &mut self,
+        trigger_character: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let cursor = self.cursor_head_offset(ctx);
+        let request = self.signature_help.begin_request(cursor, trigger_character);
+        ctx.emit(CodeEditorEvent::SignatureHelpRequested(request));
+    }
+
+    /// A trigger character opens signature help; any other edit while it is showing asks again,
+    /// since the active parameter may have changed or the cursor may have left the call.
+    fn update_signature_help_after_edit(
+        &mut self,
+        typed: Option<char>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match typed {
+            Some(ch) if self.signature_help.is_trigger_char(ch) => {
+                self.request_signature_help(Some(ch.to_string()), ctx);
+            }
+            _ if self.signature_help.is_active() => self.request_signature_help(None, ctx),
+            _ => {}
+        }
+    }
+
+    fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.signature_help.is_active() {
+            self.signature_help.close();
+            ctx.emit(CodeEditorEvent::SignatureHelpChanged);
+            ctx.notify();
+        }
+    }
+
+    /// Moving the cursor to another line, or before the position the help was fetched for, closes
+    /// it; movement within the call is answered by the next edit's re-request.
+    fn close_signature_help_if_cursor_left(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some((_, anchor)) = self.signature_help.shown() else {
+            return;
+        };
+        let cursor = self.cursor_head_offset(ctx);
+        let moved_line = self.offset_to_lsp_position(cursor, ctx).line
+            != self.offset_to_lsp_position(anchor, ctx).line;
+        if cursor < anchor || moved_line {
+            self.close_signature_help(ctx);
+        }
+    }
+
     pub fn completion_menu(&self) -> &CompletionMenu {
         &self.completion
     }
@@ -2204,6 +2285,7 @@ impl CodeEditorView {
     /// After a user edit: keep an active menu in step with the text, or ask for completions when
     /// the typed character warrants it.
     fn update_completions_after_edit(&mut self, typed: Option<char>, ctx: &mut ViewContext<Self>) {
+        self.update_signature_help_after_edit(typed, ctx);
         let cursor = self.cursor_head_offset(ctx);
         if let Some(anchor) = self.completion.anchor() {
             let query = (cursor >= anchor).then(|| self.text_between(anchor..cursor, ctx));

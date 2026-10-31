@@ -731,6 +731,53 @@ impl LspServerModel {
         })
     }
 
+    /// Signature help at `position`. `trigger_character` is the character just typed when it is
+    /// one the server asked to be triggered on; `is_retrigger` when help was already showing.
+    pub fn signature_help(
+        &self,
+        path: PathBuf,
+        position: Location,
+        trigger_character: Option<String>,
+        is_retrigger: bool,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::SignatureHelp>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let trigger_kind = match (&trigger_character, is_retrigger) {
+                (Some(_), _) => lsp_types::SignatureHelpTriggerKind::TRIGGER_CHARACTER,
+                (None, true) => lsp_types::SignatureHelpTriggerKind::CONTENT_CHANGE,
+                (None, false) => lsp_types::SignatureHelpTriggerKind::INVOKED,
+            };
+            let context = Some(lsp_types::SignatureHelpContext {
+                trigger_kind,
+                trigger_character,
+                is_retrigger,
+                active_signature_help: None,
+            });
+            service
+                .text_document()
+                .signature_help(&path, position.into_lsp(), context)
+                .await
+        })
+    }
+
+    /// Characters the server wants signature help requested on, such as `(` and `,`, plus the
+    /// ones that re-trigger it while showing. Empty until the server is available.
+    pub fn signature_help_trigger_characters(&self) -> Vec<String> {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                let provider = service
+                    .server_capabilities()
+                    .as_ref()?
+                    .signature_help_provider
+                    .as_ref()?;
+                let mut triggers = provider.trigger_characters.clone().unwrap_or_default();
+                triggers.extend(provider.retrigger_characters.clone().unwrap_or_default());
+                Some(triggers)
+            })
+            .unwrap_or_default()
+    }
+
     /// Characters the server wants completion requested on, beyond word characters. Empty until
     /// the server is available.
     pub fn completion_trigger_characters(&self) -> Vec<String> {

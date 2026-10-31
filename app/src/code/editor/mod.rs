@@ -13,6 +13,7 @@ mod line_iterator;
 pub mod model;
 mod nav_bar;
 pub mod scroll;
+pub mod signature_help;
 pub mod view;
 
 pub use comment_editor::{CommentEditor, CommentEditorEvent};

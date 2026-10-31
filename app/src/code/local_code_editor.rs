@@ -65,6 +65,7 @@ use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::HoverableLink;
+use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FormatOutcome};
@@ -75,6 +76,7 @@ use crate::code_review::comments::CommentId;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::settings::{AISettings, CodeSettings};
 use crate::terminal::TerminalView;
+use warpui::fonts::{Properties, Weight};
 
 const DROP_SHADOW_COLOR: ColorU = ColorU {
     r: 0,
@@ -92,6 +94,8 @@ const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
+const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -339,6 +343,8 @@ pub struct LocalCodeEditorView {
     /// The in-flight completion request, aborted when a newer one supersedes it.
     completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
     completion_row_mouse_states: Vec<MouseStateHandle>,
+    /// The in-flight signature help request, aborted when a newer one supersedes it.
+    signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -393,6 +399,10 @@ impl LocalCodeEditorView {
                 me.request_completions(request.clone(), ctx);
             }
             CodeEditorEvent::CompletionMenuChanged => ctx.notify(),
+            CodeEditorEvent::SignatureHelpRequested(request) => {
+                me.request_signature_help(request.clone(), ctx);
+            }
+            CodeEditorEvent::SignatureHelpChanged => ctx.notify(),
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
                     ctx.notify();
@@ -578,6 +588,7 @@ impl LocalCodeEditorView {
             lint_debounce_tx,
             lint_failure_shown: None,
             completion_request: None,
+            signature_help_request: None,
             completion_row_mouse_states: (0..completion::VISIBLE_ROWS)
                 .map(|_| MouseStateHandle::default())
                 .collect(),
@@ -945,6 +956,147 @@ impl LocalCodeEditorView {
         self.completion_request = Some(handle);
     }
 
+    fn request_signature_help(
+        &mut self,
+        request: SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(previous) = self.signature_help_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+            return;
+        }
+        let triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
+        self.editor.update(ctx, |editor, _| {
+            editor.set_signature_help_triggers(triggers)
+        });
+
+        let editor = self.editor.as_ref(ctx);
+        let is_retrigger = editor.signature_help().shown().is_some();
+        let position = editor.offset_to_lsp_position(request.cursor, ctx);
+        let future = match lsp_server.as_ref(ctx).signature_help(
+            file_path,
+            position,
+            request.trigger_character.clone(),
+            is_retrigger,
+        ) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Signature help not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.signature_help_request = None;
+            let help = match result {
+                Ok(help) => help,
+                Err(error) => {
+                    log::warn!("textDocument/signatureHelp failed: {error}");
+                    None
+                }
+            };
+            me.editor
+                .update(ctx, |editor, ctx| editor.show_signature_help(id, help, ctx));
+        });
+        self.signature_help_request = Some(handle);
+    }
+
+    /// Above the call when there is room, so it never covers the completion menu below.
+    fn signature_help_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let (_, anchor) = self.editor.as_ref(app).signature_help().shown()?;
+        self.compute_card_positioning(anchor, SIGNATURE_HELP_MAX_HEIGHT, app)
+    }
+
+    fn render_signature_help(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let (signature, _) = self.editor.as_ref(app).signature_help().shown()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mono = appearance.monospace_font_family();
+        let size = appearance.monospace_font_size();
+        let main = theme.active_ui_text_color();
+        let sub = theme.disabled_ui_text_color();
+
+        let mut label_row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        let chars: Vec<char> = signature.label.chars().collect();
+        let mut piece = |text: String, highlighted: bool| {
+            if text.is_empty() {
+                return;
+            }
+            let color = if highlighted { theme.accent() } else { main };
+            let mut element = Text::new_inline(text, mono, size).with_color(color.into());
+            if highlighted {
+                element = element.with_style(Properties::default().weight(Weight::Bold));
+            }
+            label_row.add_child(element.finish());
+        };
+        match &signature.active_parameter {
+            Some(range) => {
+                piece(chars[..range.start].iter().collect(), false);
+                piece(chars[range.clone()].iter().collect(), true);
+                piece(chars[range.end..].iter().collect(), false);
+            }
+            None => piece(signature.label.clone(), false),
+        }
+        if let Some((index, count)) = signature.position {
+            label_row.add_child(
+                Container::new(
+                    Text::new_inline(
+                        format!("{index} of {count}"),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size() - 1.,
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_left(12.)
+                .finish(),
+            );
+        }
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(label_row.finish());
+        if let Some(documentation) = &signature.parameter_documentation {
+            column.add_child(
+                Container::new(
+                    Text::new(
+                        documentation.clone(),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size(),
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_top(4.)
+                .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(column.finish())
+                    .with_max_width(SIGNATURE_HELP_MAX_WIDTH)
+                    .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
+                    .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(6.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
     /// Below the word being completed when it fits, else above it.
     fn completion_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
         let editor = self.editor.as_ref(app);
@@ -1165,6 +1317,10 @@ impl LocalCodeEditorView {
 
         // Store the server reference.
         self.lsp_server = Some(lsp_server.clone());
+        let signature_triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
+        self.editor.update(ctx, |editor, _| {
+            editor.set_signature_help_triggers(signature_triggers)
+        });
         let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
         self.editor
             .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
@@ -2706,6 +2862,13 @@ impl View for LocalCodeEditorView {
             self.completion_menu_positioning(app),
         ) {
             stack.add_positioned_overlay_child(menu, positioning);
+        }
+
+        if let (Some(card), Some(positioning)) = (
+            self.render_signature_help(app),
+            self.signature_help_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(card, positioning);
         }
 
         if let Some(footer) = &self.footer {
