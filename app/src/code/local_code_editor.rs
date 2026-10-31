@@ -58,7 +58,9 @@ use warpui::{
     ViewHandle, WindowId,
 };
 
-use crate::ai::persisted_workspace::{PersistedWorkspace, PersistedWorkspaceEvent};
+use crate::ai::persisted_workspace::{
+    LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
+};
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::model::HoverableLink;
@@ -951,14 +953,8 @@ impl LocalCodeEditorView {
         };
 
         let Some(lsp_server) = lsp_manager.as_ref(ctx).server_for_path(&path, ctx) else {
-            // If the LSP is not registered, try to start it via PersistedWorkspace.
             #[cfg(feature = "local_fs")]
-            {
-                use crate::ai::persisted_workspace::LspTask;
-                PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
-                    workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
-                });
-            }
+            Self::start_lsp_for_path(path, ctx);
             return;
         };
 
@@ -1583,6 +1579,14 @@ impl LocalCodeEditorView {
                     });
                 }
             }
+            PersistedWorkspaceEvent::InstallStatusUpdate {
+                status: LSPInstallationStatus::Installed,
+                ..
+            } => {
+                if me.lsp_server.is_none() && me.base_content_version.is_some() {
+                    me.try_connect_lsp_server(ctx);
+                }
+            }
             _ => {}
         }
     }
@@ -1614,6 +1618,36 @@ impl LocalCodeEditorView {
         let path = path.to_path_buf();
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
             workspace.enable_lsp_server_for_path(&repo_root, lsp_server_type);
+            workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
+        });
+    }
+
+    /// Starts the language server for the file's project, enabling it first when it is installed
+    /// and the user has not disabled it for that project. Servers that are not installed, or whose
+    /// installation check is still running, are left to the footer; the check's completion retries.
+    #[cfg(feature = "local_fs")]
+    fn start_lsp_for_path(path: PathBuf, ctx: &mut ViewContext<Self>) {
+        use crate::ai::persisted_workspace::{EnablementState, LspRepoStatus, LspTask};
+
+        let Some(language_id) = LanguageId::from_path(&path) else {
+            return;
+        };
+        let server_type = language_id.server_type();
+        let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
+        let project_root = format_service::project_root_for(&path, ctx);
+
+        PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
+            if auto_start && let Some(root) = project_root {
+                let disabled_by_user = workspace.lsp_server_enablement(&root, server_type)
+                    == Some(EnablementState::No);
+                if !disabled_by_user
+                    && let LspRepoStatus::DisabledAndInstalled { .. } =
+                        workspace.detect_lsp_workspace_status(root.clone(), server_type, ctx)
+                {
+                    log::info!("Starting {server_type:?} for {}", root.display());
+                    workspace.enable_lsp_server_for_path(&root, server_type);
+                }
+            }
             workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
         });
     }

@@ -123,6 +123,18 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.auto_save",
         description: "Whether the Warp text editor automatically saves changes as you type and when the editor loses focus.",
     },
+    // Starts a language server for a file's project when the file opens, if the server is
+    // installed and the user has not disabled it for that project.
+    auto_start_language_servers: AutoStartLanguageServers {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.auto_start_language_servers",
+        description: "Whether opening a file starts an installed language server for its project automatically. Servers you have disabled for a project stay disabled.",
+    },
     tools: Tools {
         type: ToolsOverride,
         default: ToolsOverride::default(),
