@@ -322,11 +322,18 @@ fn default_client_capabilities() -> ClientCapabilities {
     }
 }
 
+// `root_uri` and `root_path` are deprecated in LSP in favour of `workspace_folders`, but servers
+// still read them: typescript-language-server locates the project's own TypeScript under
+// `root_uri` and otherwise falls back to a global install, which may not exist or may be a
+// version without tsserver.
+#[allow(deprecated)]
 pub fn default_init_params(workspace_uri: &Path, client_name: String) -> Result<InitializeParams> {
     let workspace_folder = path_to_workspace_folder(workspace_uri)?;
 
     Ok(InitializeParams {
         process_id: Some(std::process::id()),
+        root_uri: Some(workspace_folder.uri.clone()),
+        root_path: Some(workspace_uri.to_string_lossy().into_owned()),
         capabilities: default_client_capabilities(),
         workspace_folders: Some(vec![workspace_folder]),
         client_info: Some(ClientInfo {
