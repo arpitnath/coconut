@@ -2074,6 +2074,22 @@ impl GlobalBufferModel {
     // ── Public accessors ──────────────────────────────────────────────
 
     /// Returns the buffer text content for a given `FileId`.
+    /// The buffer for a local path when it is open and has finished loading.
+    pub fn loaded_buffer_for_path(
+        &self,
+        path: &Path,
+        ctx: &warpui::AppContext,
+    ) -> Option<ModelHandle<Buffer>> {
+        let id = self
+            .location_to_id
+            .get_by_left(&LocalOrRemotePath::Local(path.to_path_buf()))?;
+        let state = self.buffers.get(id)?;
+        if !state.is_loaded() {
+            return None;
+        }
+        state.buffer.upgrade(ctx)
+    }
+
     pub fn content_for_file(&self, file_id: FileId, ctx: &warpui::AppContext) -> Option<String> {
         let state = self.buffers.get(&file_id)?;
         let buffer = state.buffer.upgrade(ctx)?;
