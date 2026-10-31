@@ -20,7 +20,10 @@ fn language_from_extension() {
         Language::from_path(Path::new("README.md")),
         Some(Language::Markdown)
     );
-    assert_eq!(Language::from_path(Path::new("main.rs")), None);
+    assert_eq!(
+        Language::from_path(Path::new("main.rs")),
+        Some(Language::Rust)
+    );
     assert_eq!(Language::from_path(Path::new("Makefile")), None);
 }
 

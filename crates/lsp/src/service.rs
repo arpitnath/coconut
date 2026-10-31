@@ -552,7 +552,7 @@ impl<'a> TextDocumentService<'a> {
                     path.display()
                 )
             })?
-            .lsp_language_identifier()
+            .as_str()
             .to_owned();
 
         let did_open_params = DidOpenTextDocumentParams {

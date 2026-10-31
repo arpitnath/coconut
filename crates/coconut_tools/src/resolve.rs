@@ -84,8 +84,8 @@ pub fn resolve(file: &Path, project_root: &Path, user_settings: &ToolsSettings) 
 
     let configured = project_settings
         .as_ref()
-        .and_then(|settings| settings.languages.get(language.id()))
-        .or_else(|| user_settings.languages.get(language.id()));
+        .and_then(|settings| settings.languages.get(language.as_str()))
+        .or_else(|| user_settings.languages.get(language.as_str()));
 
     let mut set = match configured {
         Some(configured) => from_settings(configured, &file_dir, project_root),

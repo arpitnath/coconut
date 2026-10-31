@@ -878,7 +878,7 @@ impl CodeReviewView {
         use crate::ai::persisted_workspace::{LspTask, PersistedWorkspace};
 
         let server_type =
-            server_type.or_else(|| lsp::LanguageId::from_path(path).map(|id| id.server_type()));
+            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_type_for));
         let Some(server_type) = server_type else {
             return;
         };
@@ -923,7 +923,7 @@ impl CodeReviewView {
         use crate::ai::persisted_workspace::{LspTask, PersistedWorkspace};
 
         let server_type =
-            server_type.or_else(|| lsp::LanguageId::from_path(path).map(|id| id.server_type()));
+            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_type_for));
         let Some(server_type) = server_type else {
             return;
         };

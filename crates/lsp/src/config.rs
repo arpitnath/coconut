@@ -21,70 +21,23 @@ pub struct ResolvedLspCommand {
     pub params: InitializeParams,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LanguageId {
-    Rust,
-    Go,
-    Python,
-    TypeScript,
-    TypeScriptReact,
-    JavaScript,
-    JavaScriptReact,
-    C,
-    Cpp,
-}
+pub use language_id::LanguageId;
 
-impl LanguageId {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let extn = path.extension()?;
-        match extn.to_str()? {
-            "rs" => Some(Self::Rust),
-            "go" => Some(Self::Go),
-            "py" => Some(Self::Python),
-            "ts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::TypeScriptReact),
-            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
-            "jsx" => Some(Self::JavaScriptReact),
-            "c" | "C" => Some(Self::C),
-            "cc" | "cpp" | "cxx" => Some(Self::Cpp),
-            // NOTE: `.h` files are ambiguous (could be C or C++). We map them to Cpp
-            // because clangd defaults to C++ for `.h` files anyway. When a
-            // compile_commands.json is present, clangd will use the correct language
-            // regardless of the languageId we send.
-            "h" | "H" | "hh" | "hpp" | "hxx" => Some(Self::Cpp),
-            _ => None,
+/// The server that speaks for a language, if any is bundled.
+pub fn server_type_for(language: LanguageId) -> Option<LSPServerType> {
+    Some(match language {
+        LanguageId::Rust => LSPServerType::RustAnalyzer,
+        LanguageId::Go => LSPServerType::GoPls,
+        LanguageId::Python => LSPServerType::Pyright,
+        LanguageId::TypeScript
+        | LanguageId::TypeScriptReact
+        | LanguageId::JavaScript
+        | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
+        LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
+        LanguageId::Json | LanguageId::Css | LanguageId::Markdown | LanguageId::Yaml => {
+            return None;
         }
-    }
-
-    /// Returns the language identifier as used by LSP.
-    /// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem
-    pub(crate) fn lsp_language_identifier(&self) -> &'static str {
-        match self {
-            LanguageId::Rust => "rust",
-            LanguageId::Go => "go",
-            LanguageId::Python => "python",
-            LanguageId::TypeScript => "typescript",
-            LanguageId::TypeScriptReact => "typescriptreact",
-            LanguageId::JavaScript => "javascript",
-            LanguageId::JavaScriptReact => "javascriptreact",
-            LanguageId::C => "c",
-            LanguageId::Cpp => "cpp",
-        }
-    }
-
-    /// For now we assume a 1:1 language -> LSP server type. This might change in the future as we support more configurabilities.
-    pub fn server_type(&self) -> LSPServerType {
-        match self {
-            LanguageId::Rust => LSPServerType::RustAnalyzer,
-            LanguageId::Go => LSPServerType::GoPls,
-            LanguageId::Python => LSPServerType::Pyright,
-            LanguageId::TypeScript
-            | LanguageId::TypeScriptReact
-            | LanguageId::JavaScript
-            | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
-            LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
-        }
-    }
+    })
 }
 
 /// Configuration for spawning an LSP server process.

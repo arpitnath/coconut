@@ -2182,8 +2182,9 @@ impl LocalCodeEditorView {
             return;
         };
 
-        // Find the appropriate LSP server type for this language
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
 
         let Some(repo_root) = format_service::project_root_for(path, ctx) else {
             return;
@@ -2207,7 +2208,9 @@ impl LocalCodeEditorView {
         let Some(language_id) = LanguageId::from_path(&path) else {
             return;
         };
-        let server_type = language_id.server_type();
+        let Some(server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
         let project_root = format_service::project_root_for(&path, ctx);
 
@@ -2239,7 +2242,9 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let path = path.to_path_buf();
 
         let Some(repo_root) = format_service::project_root_for(&path, ctx) else {
@@ -2290,7 +2295,9 @@ impl LocalCodeEditorView {
         };
 
         // Compute the log file path (the log file is created by LspLogger when the server starts)
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let log_path = crate::code::lsp_logs::log_file_path(lsp_server_type, &repo_root);
 
         // Emit event to bubble up to Workspace
