@@ -1239,14 +1239,18 @@ impl LocalCodeEditorView {
             return;
         }
 
-        // Mark this as an auto-save so the "File saved." toast is suppressed.
-        // If the save never starts (untitled file with no `file_id`, or a
-        // disconnected remote), clear the marker so the next manual save still
-        // shows its "File saved." toast.
-        self.auto_save_in_flight = true;
-        if self.save_local(ctx).is_err() {
-            self.auto_save_in_flight = false;
+        // Auto-save never formats: formatting is reserved for an explicit save so the buffer does
+        // not change under the user's cursor. Skip (rather than fail) when the save cannot start
+        // so the next manual save still shows its "File saved." toast.
+        if self.is_remote_disconnected(ctx) {
+            return;
         }
+        let Some(file_id) = self.file_id() else {
+            return;
+        };
+
+        self.auto_save_in_flight = true;
+        self.perform_save(file_id, ctx);
     }
 
     /// Handles application window focus changes. When the window containing this
