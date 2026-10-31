@@ -520,6 +520,14 @@ impl LspServerModel {
         Ok(async move { service.text_document().did_close(&path).await })
     }
 
+    pub fn did_save_document(
+        &self,
+        path: PathBuf,
+    ) -> Result<impl Future<Output = Result<()>> + use<>> {
+        let service = self.service()?;
+        Ok(async move { service.text_document().did_save(&path) })
+    }
+
     pub fn did_change_document(
         &self,
         path: PathBuf,
@@ -577,9 +585,22 @@ impl LspServerModel {
                     Err(e) => log::warn!("Failed to parse PublishDiagnostics params: {e}"),
                 }
             }
+            crate::service::TRANSPORT_CLOSED_METHOD => self.handle_transport_closed(ctx),
             _ => {
                 log::warn!("Received unhandled notification {method}");
             }
+        }
+    }
+
+    /// The server's process exited or hung up. A stop we asked for is already on its way to
+    /// `Stopped`; anything else is a crash, shown as failed so the footer offers a restart.
+    fn handle_transport_closed(&mut self, ctx: &mut ModelContext<Self>) {
+        if let LspState::Available { .. } = self.server_state {
+            let error = "The language server exited unexpectedly".to_string();
+            self.server_state = LspState::Failed {
+                error: error.clone(),
+            };
+            ctx.emit(LspEvent::Failed(anyhow::anyhow!(error)));
         }
     }
 

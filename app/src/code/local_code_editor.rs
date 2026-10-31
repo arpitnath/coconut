@@ -2351,6 +2351,16 @@ impl LocalCodeEditorView {
                     let auto_saved = std::mem::take(&mut me.auto_save_in_flight);
                     me.base_content_version = Some(*content_version);
                     me.has_remote_conflict = false;
+                    if let (Some(lsp_server), Some(path)) =
+                        (&me.lsp_server, me.file_path().map(Path::to_path_buf))
+                        && let Ok(future) = lsp_server.as_ref(ctx).did_save_document(path)
+                    {
+                        ctx.spawn(future, |_, result, _| {
+                            if let Err(error) = result {
+                                log::debug!("textDocument/didSave failed: {error}");
+                            }
+                        });
+                    }
                     ctx.emit(LocalCodeEditorEvent::FileSaved { auto_saved });
                 }
                 GlobalBufferModelEvent::FailedToSave { error, .. } => {

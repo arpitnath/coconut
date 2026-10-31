@@ -7,6 +7,14 @@ use globset::{Glob, GlobMatcher};
 use jsonrpc::{JsonRpcService, RequestId, ServerNotificationEvent};
 use lsp_types::notification::{self, Notification};
 use lsp_types::request::{self, Request};
+use warpui_core::r#async::Timer;
+/// Synthetic notification method the JSON-RPC layer's closed-transport hook turns into, so the
+/// model learns the server is gone through the same channel as real notifications.
+pub const TRANSPORT_CLOSED_METHOD: &str = "coconut/transportClosed";
+
+/// Longest a single request may take before it is cancelled and fails.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 use lsp_types::{
     CancelParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
@@ -149,6 +157,13 @@ impl LspService {
         jsonrpc_service.set_server_request_handler(move |method, params, id| {
             server_request_handler_for_closure.handle_request(&method, params, id)
         });
+        let notify_closed = notify_tx.clone();
+        jsonrpc_service.set_transport_closed_handler(move || {
+            let _ = notify_closed.try_send(ServerNotificationEvent {
+                method: TRANSPORT_CLOSED_METHOD.to_string(),
+                params: serde_json::Value::Null,
+            });
+        });
 
         let service = Self {
             jsonrpc_service,
@@ -275,14 +290,29 @@ impl LspService {
         })
     }
 
+    /// A request that gets no answer is cancelled and fails instead of hanging the caller; a
+    /// server stuck in a long operation reports progress, not silence.
     async fn send_request_internal(&self, method: String, params: Value) -> Result<Value> {
         let request_id = self.jsonrpc_service.next_id();
 
         let request = self
             .jsonrpc_service
-            .send_request(request_id, method, params);
+            .send_request(request_id, method.clone(), params);
 
-        request
+        let guarded = async move {
+            match futures::future::select(Box::pin(request), Timer::after(REQUEST_TIMEOUT)).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(_) => {
+                    self.cancel_request(request_id);
+                    Err(anyhow::anyhow!(
+                        "{method} timed out after {}s",
+                        REQUEST_TIMEOUT.as_secs()
+                    ))
+                }
+            }
+        };
+
+        guarded
             .on_cancel(move || {
                 self.cancel_request(request_id);
             })
@@ -590,6 +620,27 @@ impl<'a> TextDocumentService<'a> {
 
         self.service
             .send_notification::<notification::DidChangeTextDocument>(did_change_params)
+    }
+
+    /// Tells the server the file was written; no text, since it has the synced content.
+    pub fn did_save(&self, path: &Path) -> Result<()> {
+        let is_open = self
+            .open_documents
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire lock on open documents"))?
+            .contains_key(path);
+        if !is_open {
+            return Ok(());
+        }
+        self.service
+            .send_notification::<notification::DidSaveTextDocument>(
+                lsp_types::DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: path_to_lsp_uri(path)?,
+                    },
+                    text: None,
+                },
+            )
     }
 
     pub async fn definition(

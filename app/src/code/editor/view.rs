@@ -1761,11 +1761,14 @@ impl CodeEditorView {
         let buffer = self.model.as_ref(ctx).content().as_ref(ctx);
 
         let point = offset.to_buffer_point(buffer);
-        let line = point.row.saturating_sub(1);
+        let line_start = offset.saturating_sub(&CharOffset::from(point.column as usize));
+        let prefix: String = (line_start.as_usize()..offset.as_usize())
+            .filter_map(|index| buffer.char_at(CharOffset::from(index)))
+            .collect();
 
         lsp::types::Location {
-            line: line as usize,
-            column: point.column as usize,
+            line: point.row.saturating_sub(1) as usize,
+            column: lsp::encoding::utf16_len(&prefix),
         }
     }
 
@@ -1776,10 +1779,17 @@ impl CodeEditorView {
     ) -> CharOffset {
         let buffer = self.model.as_ref(ctx).content().as_ref(ctx);
 
-        let line = location.line + 1;
-        let column = location.column;
-        let point = Point::new(line as u32, column as u32);
-        point.to_buffer_char_offset(buffer)
+        let line_start = Point::new(location.line as u32 + 1, 0).to_buffer_char_offset(buffer);
+        let mut line_text = String::new();
+        let mut index = line_start.as_usize();
+        while let Some(ch) = buffer.char_at(CharOffset::from(index)) {
+            if ch == '\n' || ch == '\r' {
+                break;
+            }
+            line_text.push(ch);
+            index += 1;
+        }
+        line_start + CharOffset::from(lsp::encoding::chars_for_utf16(&line_text, location.column))
     }
 
     /// Returns the current cursor position as an LSP location.
