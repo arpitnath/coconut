@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 use tempfile::TempDir;
 
-use super::resolve;
-use crate::settings::{LanguageTools, ToolSpec, ToolsSettings};
+use super::{ResolvedTool, resolve};
+use crate::settings::{LanguageTools, PROJECT_FILE, ToolSpec, ToolsSettings};
 use crate::tool::OutputFormat;
 
 /// A project with the given config files and the given fake binaries in node_modules/.bin.
@@ -21,8 +22,12 @@ fn project(configs: &[&str], binaries: &[&str]) -> TempDir {
     root
 }
 
-fn names(tools: &[super::ResolvedTool]) -> Vec<&str> {
+fn names(tools: &[ResolvedTool]) -> Vec<&str> {
     tools.iter().map(|tool| tool.name.as_str()).collect()
+}
+
+fn env(key: &str, value: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(key.to_string(), value.to_string())])
 }
 
 #[test]
@@ -82,6 +87,31 @@ fn unknown_language_gets_nothing() {
 }
 
 #[test]
+fn config_in_a_subpackage_is_found_for_files_under_it() {
+    let root = project(&[], &["eslint"]);
+    let package = root.path().join("packages").join("web");
+    fs::create_dir_all(package.join("src")).unwrap();
+    fs::write(package.join("eslint.config.mjs"), "export default [];").unwrap();
+
+    let inside = resolve(
+        &package.join("src").join("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+    );
+    assert_eq!(names(&inside.linters), ["eslint"]);
+
+    let outside = resolve(
+        Path::new("scripts/b.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+    );
+    assert!(
+        outside.is_empty(),
+        "the subpackage config does not apply elsewhere"
+    );
+}
+
+#[test]
 fn configured_but_missing_binary_is_a_warning() {
     let root = project(&[".prettierrc"], &[]);
     // Only meaningful when no global prettier is on PATH.
@@ -94,7 +124,7 @@ fn configured_but_missing_binary_is_a_warning() {
 }
 
 #[test]
-fn settings_replace_detection_for_that_language() {
+fn user_settings_replace_detection_for_that_language() {
     let root = project(
         &[".prettierrc", "eslint.config.js"],
         &["prettier", "eslint"],
@@ -114,6 +144,50 @@ fn settings_replace_detection_for_that_language() {
     // Other languages still use detection.
     let js = resolve(Path::new("a.js"), root.path(), &settings);
     assert_eq!(names(&js.formatters), ["prettier", "eslint-fix"]);
+}
+
+#[test]
+fn project_file_wins_over_user_settings() {
+    let root = project(&[".prettierrc"], &["prettier", "eslint"]);
+    fs::create_dir_all(root.path().join(".coconut")).unwrap();
+    fs::write(
+        root.path().join(PROJECT_FILE),
+        r#"
+[typescript]
+formatters = [{ tool = "eslint-fix", env = { LINT_ALL = "1" } }]
+linters = ["eslint"]
+"#,
+    )
+    .unwrap();
+    let mut user = ToolsSettings::default();
+    user.languages.insert(
+        "typescript".to_string(),
+        LanguageTools {
+            formatters: vec![ToolSpec::Name("prettier".to_string())],
+            linters: vec![],
+        },
+    );
+
+    let set = resolve(Path::new("a.ts"), root.path(), &user);
+    assert_eq!(names(&set.formatters), ["eslint-fix"]);
+    assert_eq!(set.formatters[0].env, env("LINT_ALL", "1"));
+    assert_eq!(names(&set.linters), ["eslint"]);
+    assert!(set.warnings.is_empty());
+
+    // Languages the project file does not mention fall through to user settings, then detection.
+    let md = resolve(Path::new("README.md"), root.path(), &user);
+    assert_eq!(names(&md.formatters), ["prettier"]);
+}
+
+#[test]
+fn malformed_project_file_is_a_warning_and_falls_back() {
+    let root = project(&[".prettierrc"], &["prettier"]);
+    fs::create_dir_all(root.path().join(".coconut")).unwrap();
+    fs::write(root.path().join(PROJECT_FILE), "this = [is not valid").unwrap();
+    let set = resolve(Path::new("a.ts"), root.path(), &ToolsSettings::default());
+    assert_eq!(names(&set.formatters), ["prettier"]);
+    assert_eq!(set.warnings.len(), 1);
+    assert!(set.warnings[0].contains("tools.toml"));
 }
 
 #[test]
@@ -169,7 +243,7 @@ fn builtin_with_env_reaches_the_invocation() {
         LanguageTools {
             formatters: vec![ToolSpec::Builtin {
                 tool: "eslint-fix".to_string(),
-                env: std::collections::BTreeMap::from([("LINT_ALL".to_string(), "1".to_string())]),
+                env: env("LINT_ALL", "1"),
             }],
             linters: vec![],
         },

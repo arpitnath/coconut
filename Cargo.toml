@@ -293,6 +293,7 @@ tempfile = "3.8.0"
 thiserror = "2.0.17"
 tokio = "1.47.1"
 tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.9.6"
 toml_edit = "0.25.5"
 tower = "0.5.2"
 tower-http = "0.6.6"

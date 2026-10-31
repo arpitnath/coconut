@@ -75,3 +75,35 @@ fn round_trips() {
     let back: ToolsSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(back, settings);
 }
+
+#[test]
+fn loads_project_file_when_present() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(ToolsSettings::load_project(root.path()).unwrap(), None);
+
+    std::fs::create_dir_all(root.path().join(".coconut")).unwrap();
+    std::fs::write(
+        root.path().join(super::PROJECT_FILE),
+        "[typescript]\nformatters = [{ tool = \"eslint-fix\", env = { LINT_ALL = \"1\" } }]\nlinters = [\"eslint\"]\n",
+    )
+    .unwrap();
+    let settings = ToolsSettings::load_project(root.path()).unwrap().unwrap();
+    let ts = &settings.languages["typescript"];
+    assert_eq!(ts.linters, vec![ToolSpec::Name("eslint".to_string())]);
+    match &ts.formatters[0] {
+        ToolSpec::Builtin { tool, env } => {
+            assert_eq!(tool, "eslint-fix");
+            assert_eq!(env.get("LINT_ALL").map(String::as_str), Some("1"));
+        }
+        other => panic!("expected builtin with env, got {other:?}"),
+    }
+}
+
+#[test]
+fn malformed_project_file_is_an_error_naming_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(".coconut")).unwrap();
+    std::fs::write(root.path().join(super::PROJECT_FILE), "[typescript\n").unwrap();
+    let error = ToolsSettings::load_project(root.path()).unwrap_err();
+    assert!(error.contains("tools.toml"), "{error}");
+}

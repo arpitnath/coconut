@@ -1,18 +1,44 @@
-//! User override of the detected tools, keyed by [`crate::Language::id`].
+//! Overrides of the detected tools, keyed by [`crate::Language::id`].
 //!
 //! When a language has an entry, its lists replace detection for that language entirely, so an
-//! empty list disables formatting or linting for it.
+//! empty list disables formatting or linting for it. A project can carry its own override in
+//! [`PROJECT_FILE`], which takes precedence over the user's settings.
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::tool::OutputFormat;
 
+/// Project-local override, relative to the project root. Its top-level tables are language ids:
+///
+/// ```toml
+/// [typescript]
+/// formatters = [{ tool = "eslint-fix", env = { LINT_ALL = "1" } }]
+/// linters = ["eslint"]
+/// ```
+pub const PROJECT_FILE: &str = ".coconut/tools.toml";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ToolsSettings {
     pub languages: BTreeMap<String, LanguageTools>,
+}
+
+impl ToolsSettings {
+    /// Reads the project-local override under `project_root`. `Ok(None)` when there is none.
+    pub fn load_project(project_root: &Path) -> Result<Option<Self>, String> {
+        let path = project_root.join(PROJECT_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let languages: BTreeMap<String, LanguageTools> =
+            toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Some(Self { languages }))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

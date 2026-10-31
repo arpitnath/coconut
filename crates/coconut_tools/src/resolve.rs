@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::detect::{detects, find_on_path, resolve_binary};
+use crate::detect::{config_dir, find_on_path, resolve_binary};
 use crate::settings::{LanguageTools, ToolSpec, ToolsSettings};
 use crate::tool::{self, Invocation, Language, OutputFormat, Tool, ToolKind};
 
@@ -65,24 +65,61 @@ impl ToolSet {
     }
 }
 
-/// Settings for the file's language win outright; otherwise tools are detected from the project.
-pub fn resolve(file: &Path, project_root: &Path, settings: &ToolsSettings) -> ToolSet {
+/// Precedence per language: the project's `.coconut/tools.toml`, then `user_settings`, then
+/// detection from the project's config files.
+pub fn resolve(file: &Path, project_root: &Path, user_settings: &ToolsSettings) -> ToolSet {
     let Some(language) = Language::from_path(file) else {
         return ToolSet::default();
     };
-    match settings.languages.get(language.id()) {
-        Some(configured) => from_settings(configured, project_root),
-        None => detected(language, project_root),
-    }
+    let file_dir = file_dir(file, project_root);
+
+    let mut warnings = Vec::new();
+    let project_settings = match ToolsSettings::load_project(project_root) {
+        Ok(settings) => settings,
+        Err(warning) => {
+            warnings.push(warning);
+            None
+        }
+    };
+
+    let configured = project_settings
+        .as_ref()
+        .and_then(|settings| settings.languages.get(language.id()))
+        .or_else(|| user_settings.languages.get(language.id()));
+
+    let mut set = match configured {
+        Some(configured) => from_settings(configured, &file_dir, project_root),
+        None => detected(language, &file_dir, project_root),
+    };
+    warnings.append(&mut set.warnings);
+    set.warnings = warnings;
+    set
 }
 
-fn detected(language: Language, project_root: &Path) -> ToolSet {
+/// The directory to start config and binary lookups from; relative files are taken as relative to
+/// the project root.
+fn file_dir(file: &Path, project_root: &Path) -> PathBuf {
+    let absolute = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        project_root.join(file)
+    };
+    absolute
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project_root.to_path_buf())
+}
+
+fn detected(language: Language, file_dir: &Path, project_root: &Path) -> ToolSet {
     let mut set = ToolSet::default();
     for tool in tool::builtins() {
-        if !tool.languages.contains(&language) || !detects(tool, project_root) {
+        if !tool.languages.contains(&language) {
             continue;
         }
-        match resolve_binary(tool, project_root) {
+        let Some(config_dir) = config_dir(tool, file_dir, project_root) else {
+            continue;
+        };
+        match resolve_binary(tool, &config_dir, project_root) {
             Some(program) => {
                 let resolved = ResolvedTool::from_builtin(tool, program, BTreeMap::new());
                 match tool.kind {
@@ -99,16 +136,16 @@ fn detected(language: Language, project_root: &Path) -> ToolSet {
     set
 }
 
-fn from_settings(configured: &LanguageTools, project_root: &Path) -> ToolSet {
+fn from_settings(configured: &LanguageTools, file_dir: &Path, project_root: &Path) -> ToolSet {
     let mut set = ToolSet::default();
     for spec in &configured.formatters {
-        match from_spec(spec, ToolKind::Formatter, project_root) {
+        match from_spec(spec, ToolKind::Formatter, file_dir, project_root) {
             Ok(resolved) => set.formatters.push(resolved),
             Err(warning) => set.warnings.push(warning),
         }
     }
     for spec in &configured.linters {
-        match from_spec(spec, ToolKind::Linter, project_root) {
+        match from_spec(spec, ToolKind::Linter, file_dir, project_root) {
             Ok(resolved) => set.linters.push(resolved),
             Err(warning) => set.warnings.push(warning),
         }
@@ -116,10 +153,19 @@ fn from_settings(configured: &LanguageTools, project_root: &Path) -> ToolSet {
     set
 }
 
-fn from_spec(spec: &ToolSpec, kind: ToolKind, project_root: &Path) -> Result<ResolvedTool, String> {
+fn from_spec(
+    spec: &ToolSpec,
+    kind: ToolKind,
+    file_dir: &Path,
+    project_root: &Path,
+) -> Result<ResolvedTool, String> {
     match spec {
-        ToolSpec::Name(name) => builtin_with_env(name, kind, project_root, BTreeMap::new()),
-        ToolSpec::Builtin { tool, env } => builtin_with_env(tool, kind, project_root, env.clone()),
+        ToolSpec::Name(name) => {
+            builtin_with_env(name, kind, file_dir, project_root, BTreeMap::new())
+        }
+        ToolSpec::Builtin { tool, env } => {
+            builtin_with_env(tool, kind, file_dir, project_root, env.clone())
+        }
         ToolSpec::Command {
             command,
             args,
@@ -148,6 +194,7 @@ fn from_spec(spec: &ToolSpec, kind: ToolKind, project_root: &Path) -> Result<Res
 fn builtin_with_env(
     name: &str,
     kind: ToolKind,
+    file_dir: &Path,
     project_root: &Path,
     env: BTreeMap<String, String>,
 ) -> Result<ResolvedTool, String> {
@@ -157,7 +204,7 @@ fn builtin_with_env(
     };
     let tool = tool::builtin(name, kind)
         .ok_or_else(|| format!("unknown built-in {kind_label}: {name}"))?;
-    let program = resolve_binary(tool, project_root)
+    let program = resolve_binary(tool, file_dir, project_root)
         .ok_or_else(|| format!("{name}: binary not found in node_modules/.bin or PATH"))?;
     Ok(ResolvedTool::from_builtin(tool, program, env))
 }
