@@ -2282,8 +2282,13 @@ impl CodeEditorView {
 
         let cursor = self.cursor_head_offset(ctx);
         let text = completion::insertion_text(&item);
+        // The server's range was computed when the request was sent; the prefix typed since then
+        // is part of what the item replaces, so the range always reaches the cursor.
         let range = match completion::edit_range(&item) {
-            Some(range) => self.lsp_range_to_offsets(range, ctx),
+            Some(range) => {
+                let range = self.lsp_range_to_offsets(range, ctx);
+                range.start.min(anchor)..range.end.max(cursor)
+            }
             None => anchor..cursor,
         };
         let mut edits: Vec<(String, Range<CharOffset>)> = item
