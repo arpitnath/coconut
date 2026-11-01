@@ -1342,7 +1342,6 @@ impl SettingsView {
             SettingsNavItem::Umbrella(SettingsUmbrella::new(
                 "Agents",
                 vec![
-                    SettingsSection::WarpAgent,
                     SettingsSection::AgentMCPServers,
                     SettingsSection::Knowledge,
                     SettingsSection::ThirdPartyCLIAgents,

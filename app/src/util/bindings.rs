@@ -116,7 +116,6 @@ pub enum CustomAction {
     ToggleProjectExplorer,
     OpenRepository,
     NewTerminalTab,
-    NewAgentTab,
     GoToLine,
     ToggleGlobalSearch,
     ToggleConversationListView,
@@ -442,8 +441,7 @@ pub fn custom_tag_to_keystroke(custom: CustomTag) -> Option<Keystroke> {
         | CustomAction::ShareCurrentSession
         | CustomAction::SharePaneContents
         | CustomAction::OpenAIFactCollection
-        | CustomAction::OpenMCPServerCollection
-        | CustomAction::NewAgentTab => None,
+        | CustomAction::OpenMCPServerCollection => None,
     }
 }
 

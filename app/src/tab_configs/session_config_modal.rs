@@ -108,7 +108,7 @@ impl SessionConfigModal {
             is_git_repo: false,
             enable_worktree: false,
             autogenerate_worktree_branch_name: false,
-            show_session_type_row: true,
+            show_session_type_row: false,
             session_pill_mouse_states: pill_mouse_states,
             directory_button_mouse_state: MouseStateHandle::default(),
             worktree_checkbox_mouse_state: MouseStateHandle::default(),
@@ -125,8 +125,8 @@ impl SessionConfigModal {
     /// When Oz is disabled, hides the session type row entirely and defaults
     /// to Terminal behind the scenes.
     pub fn configure(&mut self, show_oz: bool) {
-        self.show_session_type_row = show_oz;
         self.session_types = session_config_rendering::visible_session_types(show_oz);
+        self.show_session_type_row = self.session_types.len() > 1;
         self.selected_session_type_index = 0;
         self.session_pill_mouse_states = self
             .session_types
