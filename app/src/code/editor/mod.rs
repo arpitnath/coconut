@@ -1,7 +1,9 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 
+pub mod code_actions;
 pub(crate) mod comment_editor;
 mod comments;
+pub mod completion;
 pub(super) mod diff;
 mod element;
 pub mod embedded_comment;
@@ -11,7 +13,9 @@ pub mod line;
 mod line_iterator;
 pub mod model;
 mod nav_bar;
+pub mod rename;
 pub mod scroll;
+pub mod signature_help;
 pub mod view;
 
 pub use comment_editor::{CommentEditor, CommentEditorEvent};

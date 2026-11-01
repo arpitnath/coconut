@@ -3135,6 +3135,7 @@ dependencies = [
 name = "coconut_tools"
 version = "0.1.0"
 dependencies = [
+ "language_id",
  "schemars 1.0.4",
  "serde",
  "serde_json",
@@ -7643,10 +7644,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
 
 [[package]]
+name = "language_id"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "languages"
 version = "0.0.0"
 dependencies = [
  "arborium",
+ "language_id",
  "lazy_static",
  "rust-embed 8.7.2",
  "serde",
@@ -8017,6 +8026,7 @@ dependencies = [
  "instant",
  "itertools 0.14.0",
  "jsonrpc",
+ "language_id",
  "log",
  "lsp-types",
  "nix 0.26.4",

@@ -63,16 +63,22 @@ use crate::ai::persisted_workspace::{
 };
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
+use crate::code::editor::code_actions::CodeActionsRequest;
+use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::HoverableLink;
+use crate::code::editor::signature_help::SignatureHelpRequest;
+use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
+use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::settings::{AISettings, CodeSettings};
 use crate::terminal::TerminalView;
+use warpui::fonts::{Properties, Weight};
 
 const DROP_SHADOW_COLOR: ColorU = ColorU {
     r: 0,
@@ -88,6 +94,14 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 /// Typing pause before the project's linters run over the buffer.
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
+const COMPLETION_MENU_WIDTH: f32 = 420.;
+const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
+const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
+const CODE_ACTIONS_MENU_WIDTH: f32 = 420.;
+const CODE_ACTIONS_MENU_MAX_HEIGHT: f32 = 240.;
+/// Rows the code actions menu can draw; servers rarely offer more at one spot.
+const CODE_ACTION_ROWS: usize = 12;
 
 use warp_core::send_telemetry_from_ctx;
 
@@ -129,6 +143,10 @@ pub enum LocalCodeEditorEvent {
     },
     /// A project linter could not run; findings from the others still show.
     LintFailed {
+        message: String,
+    },
+    /// Part of a code action could not be applied here.
+    ActionNotApplied {
         message: String,
     },
     DiffAccepted,
@@ -332,6 +350,13 @@ pub struct LocalCodeEditorView {
     lint_debounce_tx: async_channel::Sender<()>,
     /// Last linter failure surfaced to the user, so a persistent failure toasts once.
     lint_failure_shown: Option<String>,
+    /// The in-flight completion request, aborted when a newer one supersedes it.
+    completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    completion_row_mouse_states: Vec<MouseStateHandle>,
+    /// The in-flight signature help request, aborted when a newer one supersedes it.
+    signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_actions_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_action_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
 }
@@ -381,6 +406,22 @@ impl LocalCodeEditorView {
                         let _ = me.auto_save_debounce_tx.try_send(());
                     }
                 }
+            }
+            CodeEditorEvent::CompletionsRequested(request) => {
+                me.request_completions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CompletionMenuChanged => ctx.notify(),
+            CodeEditorEvent::SignatureHelpRequested(request) => {
+                me.request_signature_help(request.clone(), ctx);
+            }
+            CodeEditorEvent::SignatureHelpChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionsRequested(request) => {
+                me.request_code_actions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CodeActionsMenuChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionChosen(action) => me.apply_code_action(action, ctx),
+            CodeEditorEvent::RenameRequested { offset, new_name } => {
+                me.request_rename(*offset, new_name.clone(), ctx)
             }
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
@@ -566,6 +607,15 @@ impl LocalCodeEditorView {
             lint_diagnostics: Vec::new(),
             lint_debounce_tx,
             lint_failure_shown: None,
+            completion_request: None,
+            signature_help_request: None,
+            code_actions_request: None,
+            code_action_row_mouse_states: (0..CODE_ACTION_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+            completion_row_mouse_states: (0..completion::VISIBLE_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
             find_references_view: None,
         };
 
@@ -877,6 +927,495 @@ impl LocalCodeEditorView {
         self.lsp_server.is_some()
     }
 
+    /// Sends the editor's completion request to the language server, cancelling any request still
+    /// in flight, and hands the answer back to the editor under the same id.
+    fn request_completions(&mut self, request: CompletionRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.completion_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+            return;
+        }
+        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
+
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let future = match lsp_server.as_ref(ctx).completion(
+            file_path,
+            position,
+            request.trigger_character.clone(),
+        ) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Completion not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.completion_request = None;
+            let (items, is_incomplete) = match result {
+                Ok(Some(list)) => (list.items, list.is_incomplete),
+                Ok(None) => (Vec::new(), false),
+                Err(error) => {
+                    log::warn!("textDocument/completion failed: {error}");
+                    (Vec::new(), false)
+                }
+            };
+            me.editor.update(ctx, |editor, ctx| {
+                editor.show_completions(id, items, is_incomplete, ctx)
+            });
+        });
+        self.completion_request = Some(handle);
+    }
+
+    fn request_signature_help(
+        &mut self,
+        request: SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(previous) = self.signature_help_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+            return;
+        }
+        let triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
+        self.editor.update(ctx, |editor, _| {
+            editor.set_signature_help_triggers(triggers)
+        });
+
+        let editor = self.editor.as_ref(ctx);
+        let is_retrigger = editor.signature_help().shown().is_some();
+        let position = editor.offset_to_lsp_position(request.cursor, ctx);
+        let future = match lsp_server.as_ref(ctx).signature_help(
+            file_path,
+            position,
+            request.trigger_character.clone(),
+            is_retrigger,
+        ) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Signature help not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.signature_help_request = None;
+            let help = match result {
+                Ok(help) => help,
+                Err(error) => {
+                    log::warn!("textDocument/signatureHelp failed: {error}");
+                    None
+                }
+            };
+            me.editor
+                .update(ctx, |editor, ctx| editor.show_signature_help(id, help, ctx));
+        });
+        self.signature_help_request = Some(handle);
+    }
+
+    /// Above the call when there is room, so it never covers the completion menu below.
+    fn signature_help_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let (_, anchor) = self.editor.as_ref(app).signature_help().shown()?;
+        self.compute_card_positioning(anchor, SIGNATURE_HELP_MAX_HEIGHT, app)
+    }
+
+    fn render_signature_help(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let (signature, _) = self.editor.as_ref(app).signature_help().shown()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mono = appearance.monospace_font_family();
+        let size = appearance.monospace_font_size();
+        let main = theme.active_ui_text_color();
+        let sub = theme.disabled_ui_text_color();
+
+        let mut label_row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        let chars: Vec<char> = signature.label.chars().collect();
+        let mut piece = |text: String, highlighted: bool| {
+            if text.is_empty() {
+                return;
+            }
+            let color = if highlighted { theme.accent() } else { main };
+            let mut element = Text::new_inline(text, mono, size).with_color(color.into());
+            if highlighted {
+                element = element.with_style(Properties::default().weight(Weight::Bold));
+            }
+            label_row.add_child(element.finish());
+        };
+        match &signature.active_parameter {
+            Some(range) => {
+                piece(chars[..range.start].iter().collect(), false);
+                piece(chars[range.clone()].iter().collect(), true);
+                piece(chars[range.end..].iter().collect(), false);
+            }
+            None => piece(signature.label.clone(), false),
+        }
+        if let Some((index, count)) = signature.position {
+            label_row.add_child(
+                Container::new(
+                    Text::new_inline(
+                        format!("{index} of {count}"),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size() - 1.,
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_left(12.)
+                .finish(),
+            );
+        }
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(label_row.finish());
+        if let Some(documentation) = &signature.parameter_documentation {
+            column.add_child(
+                Container::new(
+                    Text::new(
+                        documentation.clone(),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size(),
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_top(4.)
+                .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(column.finish())
+                    .with_max_width(SIGNATURE_HELP_MAX_WIDTH)
+                    .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
+                    .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(6.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
+    /// Asks the server for the actions at the cursor, passing the diagnostics that cover it so
+    /// quick fixes come back first.
+    fn request_code_actions(&mut self, request: CodeActionsRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.code_actions_request.take() {
+            previous.abort();
+        }
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() {
+            return;
+        }
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let lsp_position = position.clone().into_lsp();
+        let diagnostics = server
+            .diagnostics_for_path(&file_path)
+            .ok()
+            .flatten()
+            .map(|document| {
+                document
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| {
+                        diagnostic.range.start <= lsp_position
+                            && lsp_position <= diagnostic.range.end
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let future = match server.code_actions(file_path, position, diagnostics) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Code actions not requested: {error}");
+                return;
+            }
+        };
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.code_actions_request = None;
+            let actions = match result {
+                Ok(actions) => actions,
+                Err(error) => {
+                    log::warn!("textDocument/codeAction failed: {error}");
+                    Vec::new()
+                }
+            };
+            me.editor.update(ctx, |editor, ctx| {
+                editor.show_code_actions(id, actions, ctx)
+            });
+        });
+        self.code_actions_request = Some(handle);
+    }
+
+    /// Applies the action's edits to this file. Edits to other files are reported, not applied,
+    /// until the editor can open and save buffers it does not show.
+    fn apply_code_action(&mut self, action: &lsp_types::CodeAction, ctx: &mut ViewContext<Self>) {
+        if let Some(edit) = &action.edit {
+            self.apply_workspace_edit(edit, &action.title, ctx);
+        }
+    }
+
+    /// Applies a server edit everywhere it reaches: this file as one undoable step, other open
+    /// files in their buffers, files that are not open directly on disk.
+    fn apply_workspace_edit(
+        &mut self,
+        edit: &lsp_types::WorkspaceEdit,
+        title: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let own_file = self.file_path().map(Path::to_path_buf);
+        let (own_edits, outcome) = workspace_edit::apply_except_own(edit, own_file.as_deref(), ctx);
+        if !own_edits.is_empty() {
+            self.editor.update(ctx, |editor, ctx| {
+                editor.apply_lsp_text_edits(&own_edits, ctx)
+            });
+        }
+        if !outcome.failures.is_empty() {
+            ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!(
+                    "\"{title}\" could not change {}: {}",
+                    if outcome.failures.len() == 1 {
+                        "one file"
+                    } else {
+                        "some files"
+                    },
+                    outcome.failures.join("; ")
+                ),
+            });
+        }
+    }
+
+    fn request_rename(
+        &mut self,
+        offset: CharOffset,
+        new_name: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() {
+            return;
+        }
+        let position = self.editor.as_ref(ctx).offset_to_lsp_position(offset, ctx);
+        let future = match server.rename(file_path, position, new_name.clone()) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Rename not requested: {error}");
+                return;
+            }
+        };
+        // Dropping the handle leaves the request running; a rename is never superseded.
+        let _ = ctx.spawn(future, move |me, result, ctx| match result {
+            Ok(Some(edit)) => me.apply_workspace_edit(&edit, "Rename", ctx),
+            Ok(None) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: "Nothing to rename here".to_string(),
+            }),
+            Err(error) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!("Rename to \"{new_name}\" failed: {error}"),
+            }),
+        });
+    }
+
+    fn code_actions_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let anchor = self.editor.as_ref(app).code_actions().anchor()?;
+        let bounds = self
+            .editor
+            .as_ref(app)
+            .character_bounds_in_viewport(anchor, app)?;
+        Some(OffsetPositioning::offset_from_parent(
+            Vector2F::new(bounds.origin_x(), bounds.max_y()),
+            ParentOffsetBounds::ParentByPosition,
+            ParentAnchor::TopLeft,
+            ChildAnchor::TopLeft,
+        ))
+    }
+
+    fn render_code_actions_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let menu = self.editor.as_ref(app).code_actions();
+        if !menu.is_open() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, action, selected), mouse_state) in
+            menu.rows().zip(&self.code_action_row_mouse_states)
+        {
+            let mut container = Container::new(
+                Text::new_inline(
+                    action.title.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(4.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::CodeActionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(rows.finish())
+                    .with_width(CODE_ACTIONS_MENU_WIDTH)
+                    .with_max_height(CODE_ACTIONS_MENU_MAX_HEIGHT)
+                    .finish(),
+            )
+            .with_vertical_padding(4.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
+    /// Below the word being completed when it fits, else above it.
+    fn completion_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+        let editor = self.editor.as_ref(app);
+        let anchor = editor.completion_menu().anchor()?;
+        let bounds = editor.character_bounds_in_viewport(anchor, app)?;
+        let viewport_height = editor.viewport_height(app)?;
+        let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
+            || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
+        Some(if fits_below {
+            OffsetPositioning::offset_from_parent(
+                Vector2F::new(bounds.origin_x(), bounds.max_y()),
+                ParentOffsetBounds::ParentByPosition,
+                ParentAnchor::TopLeft,
+                ChildAnchor::TopLeft,
+            )
+        } else {
+            OffsetPositioning::offset_from_parent(
+                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
+                ParentOffsetBounds::ParentByPosition,
+                ParentAnchor::TopLeft,
+                ChildAnchor::BottomLeft,
+            )
+        })
+    }
+
+    fn render_completion_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let editor = self.editor.as_ref(app);
+        let menu = editor.completion_menu();
+        if !menu.is_open() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, item, selected), mouse_state) in
+            menu.visible_rows().zip(&self.completion_row_mouse_states)
+        {
+            let mut line = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(
+                        item.label.clone(),
+                        appearance.monospace_font_family(),
+                        appearance.monospace_font_size(),
+                    )
+                    .with_color(theme.active_ui_text_color().into())
+                    .finish(),
+                );
+            if let Some(detail) = &item.detail {
+                line.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            detail.clone(),
+                            appearance.ui_font_family(),
+                            appearance.ui_font_size() - 1.,
+                        )
+                        .with_color(theme.disabled_ui_text_color().into())
+                        .with_clip(warpui::text_layout::ClipConfig::end())
+                        .finish(),
+                    )
+                    .with_margin_left(12.)
+                    .finish(),
+                );
+            }
+            let mut container = Container::new(line.finish())
+                .with_horizontal_padding(8.)
+                .with_vertical_padding(3.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::CompletionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(rows.finish())
+                    .with_width(COMPLETION_MENU_WIDTH)
+                    .finish(),
+            )
+            .with_vertical_padding(4.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
     /// Helper function to compute card positioning for overlays at a given offset.
     /// Positions the card above the offset if there's space, otherwise below.
     fn compute_card_positioning(
@@ -1003,6 +1542,13 @@ impl LocalCodeEditorView {
 
         // Store the server reference.
         self.lsp_server = Some(lsp_server.clone());
+        let signature_triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
+        self.editor.update(ctx, |editor, _| {
+            editor.set_signature_help_triggers(signature_triggers)
+        });
+        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
 
         // Load initial diagnostics. The document open (didOpen) is handled by
         // GlobalBufferModel, which owns the full LSP document lifecycle.
@@ -1685,8 +2231,9 @@ impl LocalCodeEditorView {
             return;
         };
 
-        // Find the appropriate LSP server type for this language
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
 
         let Some(repo_root) = format_service::project_root_for(path, ctx) else {
             return;
@@ -1710,7 +2257,9 @@ impl LocalCodeEditorView {
         let Some(language_id) = LanguageId::from_path(&path) else {
             return;
         };
-        let server_type = language_id.server_type();
+        let Some(server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
         let project_root = format_service::project_root_for(&path, ctx);
 
@@ -1742,7 +2291,9 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let path = path.to_path_buf();
 
         let Some(repo_root) = format_service::project_root_for(&path, ctx) else {
@@ -1793,7 +2344,9 @@ impl LocalCodeEditorView {
         };
 
         // Compute the log file path (the log file is created by LspLogger when the server starts)
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_type_for(language_id) else {
+            return;
+        };
         let log_path = crate::code::lsp_logs::log_file_path(lsp_server_type, &repo_root);
 
         // Emit event to bubble up to Workspace
@@ -1854,6 +2407,16 @@ impl LocalCodeEditorView {
                     let auto_saved = std::mem::take(&mut me.auto_save_in_flight);
                     me.base_content_version = Some(*content_version);
                     me.has_remote_conflict = false;
+                    if let (Some(lsp_server), Some(path)) =
+                        (&me.lsp_server, me.file_path().map(Path::to_path_buf))
+                        && let Ok(future) = lsp_server.as_ref(ctx).did_save_document(path)
+                    {
+                        ctx.spawn(future, |_, result, _| {
+                            if let Err(error) = result {
+                                log::debug!("textDocument/didSave failed: {error}");
+                            }
+                        });
+                    }
                     ctx.emit(LocalCodeEditorEvent::FileSaved { auto_saved });
                 }
                 GlobalBufferModelEvent::FailedToSave { error, .. } => {
@@ -2534,6 +3097,27 @@ impl View for LocalCodeEditorView {
             self.hover_tooltip_positioning(app),
         ) {
             stack.add_positioned_overlay_child(hover_tooltip, positioning);
+        }
+
+        if let (Some(menu), Some(positioning)) = (
+            self.render_completion_menu(app),
+            self.completion_menu_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(menu, positioning);
+        }
+
+        if let (Some(card), Some(positioning)) = (
+            self.render_signature_help(app),
+            self.signature_help_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(card, positioning);
+        }
+
+        if let (Some(menu), Some(positioning)) = (
+            self.render_code_actions_menu(app),
+            self.code_actions_menu_positioning(app),
+        ) {
+            stack.add_positioned_overlay_child(menu, positioning);
         }
 
         if let Some(footer) = &self.footer {

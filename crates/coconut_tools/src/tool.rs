@@ -1,53 +1,11 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Languages the registry knows how to route. Settings refer to them by [`Language::id`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Language {
-    JavaScript,
-    JavaScriptReact,
-    TypeScript,
-    TypeScriptReact,
-    Json,
-    Css,
-    Markdown,
-    Yaml,
-}
-
-impl Language {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?;
-        match extension {
-            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
-            "jsx" => Some(Self::JavaScriptReact),
-            "ts" | "mts" | "cts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::TypeScriptReact),
-            "json" => Some(Self::Json),
-            "css" => Some(Self::Css),
-            "md" | "markdown" => Some(Self::Markdown),
-            "yml" | "yaml" => Some(Self::Yaml),
-            _ => None,
-        }
-    }
-
-    /// Stable key used in settings.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::JavaScript => "javascript",
-            Self::JavaScriptReact => "javascriptreact",
-            Self::TypeScript => "typescript",
-            Self::TypeScriptReact => "typescriptreact",
-            Self::Json => "json",
-            Self::Css => "css",
-            Self::Markdown => "markdown",
-            Self::Yaml => "yaml",
-        }
-    }
-}
+/// The shared file-type table; settings refer to languages by [`Language::as_str`].
+pub use language_id::LanguageId as Language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToolKind {

@@ -7,14 +7,23 @@ use globset::{Glob, GlobMatcher};
 use jsonrpc::{JsonRpcService, RequestId, ServerNotificationEvent};
 use lsp_types::notification::{self, Notification};
 use lsp_types::request::{self, Request};
+use warpui_core::r#async::Timer;
+/// Synthetic notification method the JSON-RPC layer's closed-transport hook turns into, so the
+/// model learns the server is gone through the same channel as real notifications.
+pub const TRANSPORT_CLOSED_METHOD: &str = "coconut/transportClosed";
+
+/// Longest a single request may take before it is cancelled and fails.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 use lsp_types::{
-    CancelParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
-    DidChangeWatchedFilesRegistrationOptions, DidCloseTextDocumentParams,
-    DidOpenTextDocumentParams, DocumentFormattingParams, FileChangeType, FileSystemWatcher,
-    FormattingOptions, GlobPattern, GotoDefinitionParams, GotoDefinitionResponse, HoverParams,
-    InitializeParams, InitializedParams, NumberOrString, OneOf, Position, ReferenceParams,
-    RegistrationParams, RelativePattern, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, UnregistrationParams, VersionedTextDocumentIdentifier, WatchKind,
+    CancelParams, ConfigurationParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
+    DidChangeWatchedFilesParams, DidChangeWatchedFilesRegistrationOptions,
+    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DocumentFormattingParams,
+    FileChangeType, FileSystemWatcher, FormattingOptions, GlobPattern, GotoDefinitionParams,
+    GotoDefinitionResponse, HoverParams, InitializeParams, InitializedParams, NumberOrString,
+    OneOf, Position, ReferenceParams, RegistrationParams, RelativePattern, TextDocumentIdentifier,
+    TextDocumentItem, TextDocumentPositionParams, UnregistrationParams,
+    VersionedTextDocumentIdentifier, WatchKind,
 };
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,7 +32,7 @@ use warp_errors::report_error;
 use warp_util::on_cancel::OnCancelFutureExt;
 
 use crate::LspServerLogLevel;
-use crate::config::{LanguageId, lsp_uri_to_path, path_to_lsp_uri};
+use crate::config::{LanguageId, configuration_section, lsp_uri_to_path, path_to_lsp_uri};
 use crate::types::{
     HoverResult, LspDefinitionLocation, ReferenceLocation, TextDocumentContentChangeEvent,
     TextEdit, WatchedFileChangeEvent,
@@ -44,6 +53,7 @@ pub struct LspService {
     open_documents: Arc<Mutex<HashMap<PathBuf, DocumentSyncState>>>,
     watched_files_registry: Arc<Mutex<WatchedFilesRegistry>>,
     notify_tx: async_channel::Sender<ServerNotificationEvent>,
+    settings: Arc<Value>,
     #[cfg(not(target_arch = "wasm32"))]
     logger: Option<SimpleLogger>,
 }
@@ -136,6 +146,7 @@ impl LspService {
         jsonrpc_service: JsonRpcService,
         notify_tx: async_channel::Sender<ServerNotificationEvent>,
         workspace_root: PathBuf,
+        settings: Value,
         #[cfg(not(target_arch = "wasm32"))] logger: Option<SimpleLogger>,
     ) -> Result<Self> {
         let watched_files_registry =
@@ -149,6 +160,38 @@ impl LspService {
         jsonrpc_service.set_server_request_handler(move |method, params, id| {
             server_request_handler_for_closure.handle_request(&method, params, id)
         });
+        let settings = Arc::new(settings);
+        let settings_for_responder = settings.clone();
+        jsonrpc_service.set_server_request_responder(move |method, params| {
+            if method != request::WorkspaceConfiguration::METHOD {
+                return None;
+            }
+            Some(
+                serde_json::from_value::<ConfigurationParams>(params)
+                    .map(|params| {
+                        Value::Array(
+                            params
+                                .items
+                                .iter()
+                                .map(|item| {
+                                    configuration_section(
+                                        &settings_for_responder,
+                                        item.section.as_deref(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                    .map_err(Into::into),
+            )
+        });
+        let notify_closed = notify_tx.clone();
+        jsonrpc_service.set_transport_closed_handler(move || {
+            let _ = notify_closed.try_send(ServerNotificationEvent {
+                method: TRANSPORT_CLOSED_METHOD.to_string(),
+                params: serde_json::Value::Null,
+            });
+        });
 
         let service = Self {
             jsonrpc_service,
@@ -156,6 +199,7 @@ impl LspService {
             open_documents: Arc::new(Mutex::new(HashMap::new())),
             watched_files_registry,
             notify_tx,
+            settings,
             #[cfg(not(target_arch = "wasm32"))]
             logger,
         };
@@ -169,6 +213,13 @@ impl LspService {
         self.server_capabilities = Some(response.capabilities);
 
         self.send_notification::<notification::Initialized>(InitializedParams {})?;
+        if !self.settings.is_null() {
+            self.send_notification::<notification::DidChangeConfiguration>(
+                DidChangeConfigurationParams {
+                    settings: (*self.settings).clone(),
+                },
+            )?;
+        }
         self.subscribe::<notification::Progress>().await;
         self.subscribe::<notification::PublishDiagnostics>().await;
 
@@ -275,14 +326,29 @@ impl LspService {
         })
     }
 
+    /// A request that gets no answer is cancelled and fails instead of hanging the caller; a
+    /// server stuck in a long operation reports progress, not silence.
     async fn send_request_internal(&self, method: String, params: Value) -> Result<Value> {
         let request_id = self.jsonrpc_service.next_id();
 
         let request = self
             .jsonrpc_service
-            .send_request(request_id, method, params);
+            .send_request(request_id, method.clone(), params);
 
-        request
+        let guarded = async move {
+            match futures::future::select(Box::pin(request), Timer::after(REQUEST_TIMEOUT)).await {
+                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Right(_) => {
+                    self.cancel_request(request_id);
+                    Err(anyhow::anyhow!(
+                        "{method} timed out after {}s",
+                        REQUEST_TIMEOUT.as_secs()
+                    ))
+                }
+            }
+        };
+
+        guarded
             .on_cancel(move || {
                 self.cancel_request(request_id);
             })
@@ -522,7 +588,7 @@ impl<'a> TextDocumentService<'a> {
                     path.display()
                 )
             })?
-            .lsp_language_identifier()
+            .as_str()
             .to_owned();
 
         let did_open_params = DidOpenTextDocumentParams {
@@ -590,6 +656,27 @@ impl<'a> TextDocumentService<'a> {
 
         self.service
             .send_notification::<notification::DidChangeTextDocument>(did_change_params)
+    }
+
+    /// Tells the server the file was written; no text, since it has the synced content.
+    pub fn did_save(&self, path: &Path) -> Result<()> {
+        let is_open = self
+            .open_documents
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire lock on open documents"))?
+            .contains_key(path);
+        if !is_open {
+            return Ok(());
+        }
+        self.service
+            .send_notification::<notification::DidSaveTextDocument>(
+                lsp_types::DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier {
+                        uri: path_to_lsp_uri(path)?,
+                    },
+                    text: None,
+                },
+            )
     }
 
     pub async fn definition(
@@ -696,6 +783,141 @@ impl<'a> TextDocumentService<'a> {
         }
 
         Ok(result?.map(Into::into))
+    }
+
+    /// Code actions for `range`, given the diagnostics that overlap it.
+    pub async fn code_actions(
+        &self,
+        path: &Path,
+        range: lsp_types::Range,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+    ) -> anyhow::Result<Vec<lsp_types::CodeActionOrCommand>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::CodeActionParams {
+            text_document: TextDocumentIdentifier { uri },
+            range,
+            context: lsp_types::CodeActionContext {
+                diagnostics,
+                only: None,
+                trigger_kind: Some(lsp_types::CodeActionTriggerKind::INVOKED),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+
+        let result = self
+            .service
+            .send_request::<request::CodeActionRequest>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/codeAction failed: {e}"),
+            );
+        }
+
+        Ok(result?.unwrap_or_default())
+    }
+
+    /// Signature help at `position`. `None` when the cursor is not inside a call.
+    pub async fn signature_help(
+        &self,
+        path: &Path,
+        position: Position,
+        context: Option<lsp_types::SignatureHelpContext>,
+    ) -> anyhow::Result<Option<lsp_types::SignatureHelp>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+            context,
+        };
+
+        let result = self
+            .service
+            .send_request::<request::SignatureHelpRequest>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/signatureHelp failed: {e}"),
+            );
+        }
+
+        result
+    }
+
+    /// Completion items at `position`. `None` when the server offers no completion there.
+    pub async fn completion(
+        &self,
+        path: &Path,
+        position: Position,
+        context: Option<lsp_types::CompletionContext>,
+    ) -> anyhow::Result<Option<lsp_types::CompletionList>> {
+        let uri = path_to_lsp_uri(path)?;
+
+        let params = lsp_types::CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context,
+        };
+
+        let result = self
+            .service
+            .send_request::<request::Completion>(params)
+            .await;
+
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/completion failed: {e}"),
+            );
+        }
+
+        Ok(result?.map(|response| match response {
+            lsp_types::CompletionResponse::Array(items) => lsp_types::CompletionList {
+                is_incomplete: false,
+                items,
+            },
+            lsp_types::CompletionResponse::List(list) => list,
+        }))
+    }
+
+    /// Asks the server for the edits that rename the symbol at `position` to `new_name`.
+    pub async fn rename(
+        &self,
+        path: &Path,
+        position: Position,
+        new_name: String,
+    ) -> anyhow::Result<Option<lsp_types::WorkspaceEdit>> {
+        let uri = path_to_lsp_uri(path)?;
+        let params = lsp_types::RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position,
+            },
+            new_name,
+            work_done_progress_params: Default::default(),
+        };
+        let result = self.service.send_request::<request::Rename>(params).await;
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("textDocument/rename failed: {e}"),
+            );
+        }
+        result
     }
 
     pub async fn references(

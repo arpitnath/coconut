@@ -1,0 +1,10 @@
+[package]
+name = "language_id"
+version = "0.1.0"
+edition = "2024"
+publish.workspace = true
+license.workspace = true
+description = "The one table mapping file extensions to language ids, shared by the LSP client, the tool registry and syntax highlighting"
+
+[dependencies]
+serde = { workspace = true }

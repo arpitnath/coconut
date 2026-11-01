@@ -1,4 +1,4 @@
-//! Overrides of the detected tools, keyed by [`crate::Language::id`].
+//! Overrides of the detected tools, keyed by [`crate::Language::as_str`].
 //!
 //! When a language has an entry, its lists replace detection for that language entirely, so an
 //! empty list disables formatting or linting for it. A project can carry its own override in

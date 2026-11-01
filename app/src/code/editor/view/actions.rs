@@ -47,26 +47,99 @@ pub fn init(app: &mut AppContext) {
     let text_entry = id!("CodeEditorView") & !id!("IMEOpen");
     // We use this to disable some keybindings that would conflict with the Agent Mode embedded editor.
     let editable_state = text_entry.clone() & !id!(NON_EDITABLE_KEYMAP_CONTEXT);
+    // While the completion menu is open, these keys drive it instead of editing.
+    let completions_open = id!(super::COMPLETIONS_OPEN_KEYMAP_CONTEXT);
+    let code_actions_open = id!(super::CODE_ACTIONS_OPEN_KEYMAP_CONTEXT);
+    app.register_fixed_bindings([
+        FixedBinding::new(
+            "cmdorctrl-.",
+            CodeEditorViewAction::ShowCodeActions,
+            editable_state.clone(),
+        ),
+        FixedBinding::new(
+            "f2",
+            CodeEditorViewAction::ShowRename,
+            editable_state.clone(),
+        ),
+        FixedBinding::new(
+            "down",
+            CodeEditorViewAction::CodeActionNext,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::CodeActionPrev,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "enter",
+            CodeEditorViewAction::CodeActionAccept,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "numpadenter",
+            CodeEditorViewAction::CodeActionAccept,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "down",
+            CodeEditorViewAction::CompletionNext,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::CompletionPrev,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "enter",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "numpadenter",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "tab",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+    ]);
+
     app.register_fixed_bindings([
         FixedBinding::new(
             "enter",
             CodeEditorViewAction::Enter,
-            editable_state.clone() & !id!("Vim"),
+            editable_state.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "enter",
             CodeEditorViewAction::VimEnter,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "numpadenter",
             CodeEditorViewAction::Enter,
-            text_entry.clone() & !id!("Vim"),
+            text_entry.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "numpadenter",
             CodeEditorViewAction::VimEnter,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "shift-enter",
@@ -128,11 +201,15 @@ pub fn init(app: &mut AppContext) {
             CodeEditorViewAction::SelectRight,
             text_entry.clone(),
         ),
-        FixedBinding::new("up", CodeEditorViewAction::MoveUp, editable_state.clone()),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::MoveUp,
+            editable_state.clone() & !completions_open.clone() & !code_actions_open.clone(),
+        ),
         FixedBinding::new(
             "down",
             CodeEditorViewAction::MoveDown,
-            editable_state.clone(),
+            editable_state.clone() & !completions_open.clone() & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "left",
@@ -157,12 +234,18 @@ pub fn init(app: &mut AppContext) {
         FixedBinding::new(
             "tab",
             CodeEditorViewAction::Tab,
-            text_entry.clone() & !id!("Vim"),
+            text_entry.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "tab",
             CodeEditorViewAction::VimTab,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "shift-tab",
@@ -620,6 +703,16 @@ pub enum CodeEditorViewAction {
     UserTyped(UserInput<String>),
     VimUserTyped(UserInput<String>),
     Enter,
+    CompletionNext,
+    CompletionPrev,
+    CompletionAccept,
+    CompletionAcceptRow(usize),
+    ShowCodeActions,
+    ShowRename,
+    CodeActionNext,
+    CodeActionPrev,
+    CodeActionAccept,
+    CodeActionAcceptRow(usize),
     Delete,
     Backspace,
     VimBackspace,
@@ -736,6 +829,16 @@ impl CodeEditorViewAction {
             Self::UserTyped(_)
             | Self::VimUserTyped(_)
             | Self::Enter
+            | Self::CompletionNext
+            | Self::CompletionPrev
+            | Self::CompletionAccept
+            | Self::CompletionAcceptRow(_)
+            | Self::ShowCodeActions
+            | Self::ShowRename
+            | Self::CodeActionNext
+            | Self::CodeActionPrev
+            | Self::CodeActionAccept
+            | Self::CodeActionAcceptRow(_)
             | Self::Delete
             | Self::Backspace
             | Self::VimBackspace
@@ -837,6 +940,37 @@ impl TypedActionView for CodeEditorView {
             }
             ToggleDiffNav(line_range) => self.toggle_diff_nav(line_range.clone(), ctx),
             Enter => self.model.update(ctx, |model, ctx| model.enter(ctx)),
+            CompletionNext => {
+                self.completion.select_next();
+                ctx.emit(super::CodeEditorEvent::CompletionMenuChanged);
+                ctx.notify();
+            }
+            CompletionPrev => {
+                self.completion.select_prev();
+                ctx.emit(super::CodeEditorEvent::CompletionMenuChanged);
+                ctx.notify();
+            }
+            CompletionAccept => self.accept_completion(ctx),
+            ShowCodeActions => self.request_code_actions(ctx),
+            CodeActionNext => {
+                self.code_actions.select_next();
+                ctx.emit(super::CodeEditorEvent::CodeActionsMenuChanged);
+                ctx.notify();
+            }
+            CodeActionPrev => {
+                self.code_actions.select_prev();
+                ctx.emit(super::CodeEditorEvent::CodeActionsMenuChanged);
+                ctx.notify();
+            }
+            CodeActionAccept => self.accept_code_action(ctx),
+            CodeActionAcceptRow(row) => {
+                self.code_actions.select(*row);
+                self.accept_code_action(ctx);
+            }
+            CompletionAcceptRow(row) => {
+                self.completion.select(*row);
+                self.accept_completion(ctx);
+            }
             VimEnter => self.vim_keystroke(&Keystroke::parse("enter").expect("enter parses"), ctx),
             Delete => self.model.update(ctx, |model, ctx| {
                 model.delete(TextDirection::Forwards, TextUnit::Character, false, ctx);
@@ -1042,6 +1176,7 @@ impl TypedActionView for CodeEditorView {
 
             ShowFindBar => self.show_find_bar(ctx),
             ShowGoToLine => self.show_goto_line(ctx),
+            ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {
                 line_range,

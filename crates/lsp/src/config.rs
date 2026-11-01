@@ -6,11 +6,13 @@ use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use command::r#async::Command;
 use lsp_types::{
-    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities, GotoCapability,
-    HoverClientCapabilities, InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
+    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities,
+    DynamicRegistrationClientCapabilities, GotoCapability, HoverClientCapabilities,
+    InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
     TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, Uri,
     WindowClientCapabilities, WorkDoneProgressParams, WorkspaceClientCapabilities, WorkspaceFolder,
 };
+use serde_json::Value;
 
 use crate::supported_servers::LSPServerType;
 
@@ -21,70 +23,23 @@ pub struct ResolvedLspCommand {
     pub params: InitializeParams,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LanguageId {
-    Rust,
-    Go,
-    Python,
-    TypeScript,
-    TypeScriptReact,
-    JavaScript,
-    JavaScriptReact,
-    C,
-    Cpp,
-}
+pub use language_id::LanguageId;
 
-impl LanguageId {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let extn = path.extension()?;
-        match extn.to_str()? {
-            "rs" => Some(Self::Rust),
-            "go" => Some(Self::Go),
-            "py" => Some(Self::Python),
-            "ts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::TypeScriptReact),
-            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
-            "jsx" => Some(Self::JavaScriptReact),
-            "c" | "C" => Some(Self::C),
-            "cc" | "cpp" | "cxx" => Some(Self::Cpp),
-            // NOTE: `.h` files are ambiguous (could be C or C++). We map them to Cpp
-            // because clangd defaults to C++ for `.h` files anyway. When a
-            // compile_commands.json is present, clangd will use the correct language
-            // regardless of the languageId we send.
-            "h" | "H" | "hh" | "hpp" | "hxx" => Some(Self::Cpp),
-            _ => None,
+/// The server that speaks for a language, if any is bundled.
+pub fn server_type_for(language: LanguageId) -> Option<LSPServerType> {
+    Some(match language {
+        LanguageId::Rust => LSPServerType::RustAnalyzer,
+        LanguageId::Go => LSPServerType::GoPls,
+        LanguageId::Python => LSPServerType::Pyright,
+        LanguageId::TypeScript
+        | LanguageId::TypeScriptReact
+        | LanguageId::JavaScript
+        | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
+        LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
+        LanguageId::Json | LanguageId::Css | LanguageId::Markdown | LanguageId::Yaml => {
+            return None;
         }
-    }
-
-    /// Returns the language identifier as used by LSP.
-    /// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem
-    pub(crate) fn lsp_language_identifier(&self) -> &'static str {
-        match self {
-            LanguageId::Rust => "rust",
-            LanguageId::Go => "go",
-            LanguageId::Python => "python",
-            LanguageId::TypeScript => "typescript",
-            LanguageId::TypeScriptReact => "typescriptreact",
-            LanguageId::JavaScript => "javascript",
-            LanguageId::JavaScriptReact => "javascriptreact",
-            LanguageId::C => "c",
-            LanguageId::Cpp => "cpp",
-        }
-    }
-
-    /// For now we assume a 1:1 language -> LSP server type. This might change in the future as we support more configurabilities.
-    pub fn server_type(&self) -> LSPServerType {
-        match self {
-            LanguageId::Rust => LSPServerType::RustAnalyzer,
-            LanguageId::Go => LSPServerType::GoPls,
-            LanguageId::Python => LSPServerType::Pyright,
-            LanguageId::TypeScript
-            | LanguageId::TypeScriptReact
-            | LanguageId::JavaScript
-            | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
-            LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
-        }
-    }
+    })
 }
 
 /// Configuration for spawning an LSP server process.
@@ -102,6 +57,8 @@ pub struct LspServerConfig {
     client: Arc<http_client::Client>,
     /// Optional path relative to the LSP log namespace for server stderr output.
     log_relative_path: Option<PathBuf>,
+    /// User settings for this server, served through `workspace/configuration`.
+    settings: Value,
 }
 
 impl fmt::Debug for LspServerConfig {
@@ -112,6 +69,7 @@ impl fmt::Debug for LspServerConfig {
             .field("path_env_var", &self.path_env_var)
             .field("client_name", &self.client_name)
             .field("log_relative_path", &self.log_relative_path)
+            .field("settings", &self.settings)
             .finish()
     }
 }
@@ -131,7 +89,18 @@ impl LspServerConfig {
             client_name,
             client,
             log_relative_path: None,
+            settings: Value::Null,
         }
+    }
+
+    /// Sets the user settings sent to the server.
+    pub fn with_settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub(crate) fn settings(&self) -> &Value {
+        &self.settings
     }
 
     /// Sets the relative log path for this server's stderr output.
@@ -203,7 +172,10 @@ impl LspServerConfig {
             custom_binary_config
         );
 
-        let params = default_init_params(&self.initial_workspace, self.client_name)?;
+        let mut params = default_init_params(&self.initial_workspace, self.client_name)?;
+        params.initialization_options = self
+            .server_type
+            .initialization_options(&self.initial_workspace);
 
         Ok(ResolvedLspCommand { command, params })
     }
@@ -213,7 +185,20 @@ impl LspServerConfig {
     }
 }
 
-pub(crate) fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
+/// The value at a dotted `section` of `settings`; the whole object without a section, `Null`
+/// when the path is missing.
+pub(crate) fn configuration_section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    section
+        .split('.')
+        .try_fold(settings, |value, key| value.get(key))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+pub fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     if !path.is_absolute() {
         return Err(anyhow::anyhow!("Path must be absolute: {}", path.display()));
     }
@@ -242,7 +227,7 @@ pub(crate) fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     }
 }
 
-pub(crate) fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
+pub fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
     // Validate this is a file URI
     let scheme = uri.scheme().map(|s| s.as_str());
     if scheme != Some("file") {
@@ -284,6 +269,10 @@ fn path_to_workspace_folder(path: &Path) -> Result<WorkspaceFolder> {
 fn default_client_capabilities() -> ClientCapabilities {
     ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
+            configuration: Some(true),
+            did_change_configuration: Some(DynamicRegistrationClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
             did_change_watched_files: Option::from(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),
@@ -310,6 +299,53 @@ fn default_client_capabilities() -> ClientCapabilities {
                 // Request Markdown content from the LSP for hover responses.
                 // This enables proper syntax highlighting in hover tooltips.
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+            }),
+            rename: Some(lsp_types::RenameClientCapabilities {
+                dynamic_registration: Some(false),
+                prepare_support: Some(false),
+                prepare_support_default_behavior: None,
+                honors_change_annotations: Some(false),
+            }),
+            code_action: Some(lsp_types::CodeActionClientCapabilities {
+                code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+                    code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                        value_set: [
+                            "quickfix",
+                            "refactor",
+                            "refactor.extract",
+                            "refactor.inline",
+                            "refactor.rewrite",
+                            "source",
+                            "source.organizeImports",
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                    },
+                }),
+                disabled_support: Some(true),
+                ..Default::default()
+            }),
+            signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
+                signature_information: Some(lsp_types::SignatureInformationSettings {
+                    documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                    parameter_information: Some(lsp_types::ParameterInformationSettings {
+                        label_offset_support: Some(true),
+                    }),
+                    active_parameter_support: Some(true),
+                }),
+                context_support: Some(true),
+                ..Default::default()
+            }),
+            completion: Some(lsp_types::CompletionClientCapabilities {
+                completion_item: Some(lsp_types::CompletionItemCapability {
+                    // Plain insertions only: tabstop editing is not implemented, and servers
+                    // send plain text when told snippets are unsupported.
+                    snippet_support: Some(false),
+                    documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                    ..Default::default()
+                }),
+                context_support: Some(true),
+                ..Default::default()
             }),
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
                 version_support: Some(true),

@@ -361,7 +361,7 @@ impl CodeFooterView {
             return footer;
         }
 
-        let server_type = LanguageId::from_path(&path).map(|id| id.server_type());
+        let server_type = LanguageId::from_path(&path).and_then(lsp::server_type_for);
 
         // Create a button that dispatches EnableLSP action
         // The action handler will check lsp_repo_status to decide whether to install first
@@ -407,7 +407,7 @@ impl CodeFooterView {
                 };
 
                 let Some(current_server_type) =
-                    LanguageId::from_path(path).map(|id| id.server_type())
+                    LanguageId::from_path(path).and_then(lsp::server_type_for)
                 else {
                     return;
                 };
@@ -690,7 +690,7 @@ impl CodeFooterView {
         file_path: &std::path::Path,
         ctx: &mut ViewContext<Self>,
     ) -> LspRepoStatus {
-        let server_type = LanguageId::from_path(file_path).map(|id| id.server_type());
+        let server_type = LanguageId::from_path(file_path).and_then(lsp::server_type_for);
         let Some(server_type) = server_type else {
             return LspRepoStatus::CheckingForInstallation;
         };
