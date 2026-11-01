@@ -289,7 +289,6 @@ use crate::search::command_search::view::{CommandSearchEvent, CommandSearchView}
 use crate::search::slash_command_menu::static_commands::commands;
 use crate::search::{self, QueryFilter};
 use crate::server::ids::{ObjectUid, ServerId, SyncId};
-use crate::server::network_log_pane_manager::NetworkLogPaneManager;
 use crate::server::server_api::ai::AIClient;
 use crate::server::server_api::{ServerApi, ServerApiProvider};
 use crate::session_management::{SessionNavigationData, SessionSource, TabNavigationData};
@@ -310,6 +309,7 @@ use crate::settings_view::pane_manager::SettingsPaneManager;
 use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, flags};
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
+use crate::system::network_log_pane_manager::NetworkLogPaneManager;
 use crate::system::process_monitor_view::ProcessMonitorView;
 use crate::system::process_panel_manager::ProcessPanelManager;
 use crate::tab::{

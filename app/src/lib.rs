@@ -154,11 +154,11 @@ use quit_warning::UnsavedStateSummary;
 use repo_metadata::{
     RepoMetadataModel, repositories::DetectedRepositories, watcher::DirectoryWatcher,
 };
-use server::network_log_pane_manager::NetworkLogPaneManager;
 use server::voice_transcriber::ServerVoiceTranscriber;
 #[cfg(feature = "local_fs")]
 use settings::import::model::ImportedConfigModel;
 use settings_view::pane_manager::SettingsPaneManager;
+use system::network_log_pane_manager::NetworkLogPaneManager;
 use system::process_panel_manager::ProcessPanelManager;
 use terminal::general_settings::GeneralSettings;
 use terminal::keys_settings::KeysSettings;

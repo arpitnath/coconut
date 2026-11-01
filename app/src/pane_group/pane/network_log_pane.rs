@@ -6,8 +6,8 @@ use super::{
     ShareableLinkError,
 };
 use crate::app_state::LeafContents;
-use crate::server::network_log_pane_manager::NetworkLogPaneManager;
-use crate::server::network_log_view::{NetworkLogView, NetworkLogViewEvent};
+use crate::system::network_log_pane_manager::NetworkLogPaneManager;
+use crate::system::network_log_view::{NetworkLogView, NetworkLogViewEvent};
 use crate::workspace::PaneViewLocator;
 
 pub struct NetworkLogPane {
