@@ -2315,9 +2315,6 @@ impl TypedActionView for ProfileModelSelector {
             }
             ProfileModelSelectorAction::ManageProfiles => {
                 self.set_profile_menu_visibility(false, ctx);
-                ctx.emit(ProfileModelSelectorEvent::OpenSettings(
-                    SettingsSection::AgentProfiles,
-                ));
             }
             ProfileModelSelectorAction::ToggleProfileMenu => {
                 self.set_profile_menu_visibility(!self.is_profile_menu_open, ctx);

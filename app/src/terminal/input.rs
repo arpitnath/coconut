@@ -5547,9 +5547,7 @@ impl Input {
                     llm_prefs.remove_llm_override(self.terminal_view_id, ctx);
                 });
             }
-            InlineProfileSelectorEvent::ManageProfiles => {
-                ctx.emit(Event::OpenSettings(SettingsSection::AgentProfiles));
-            }
+            InlineProfileSelectorEvent::ManageProfiles => {}
             InlineProfileSelectorEvent::Dismissed => {
                 if self
                     .suggestions_mode_model
