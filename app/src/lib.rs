@@ -869,24 +869,6 @@ fn run_worker_command(worker: &warp_cli::WorkerCommand) -> Result<()> {
             // initialize_app and crash reporting) inside run_daemon_app.
             crate::remote_server::run_daemon(args.identity_key.clone())
         }
-        #[cfg(not(target_family = "wasm"))]
-        warp_cli::WorkerCommand::RipgrepSearch {
-            parent,
-            ignore_case,
-            multiline,
-            pattern,
-            paths,
-        } => {
-            warp_ripgrep::search::run_search_subprocess(
-                std::slice::from_ref(pattern),
-                paths.clone(),
-                *ignore_case,
-                *multiline,
-                parent.pid,
-            )
-            .map_err(|err| anyhow!(err.to_string()))?;
-            Ok(())
-        }
         #[cfg(all(target_family = "wasm", not(feature = "local_tty")))]
         worker => {
             // On wasm, specifically, we should fail spectacularly if we get here.
