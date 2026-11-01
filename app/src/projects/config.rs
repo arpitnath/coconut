@@ -150,10 +150,16 @@ impl ProjectConfig {
         if !inside_root && let Some(primary) = self.primary_root() {
             *initial_directory = Some(primary.to_path_buf());
         }
-        for (key, value) in &self.env {
-            env_vars.insert(key.into(), value.into());
-        }
-        env_vars.insert("COCONUT_PROJECT".into(), slug.into());
+        env_vars.extend(self.terminal_env(slug));
+    }
+
+    /// `[env]` plus `COCONUT_PROJECT=<slug>`.
+    pub fn terminal_env(&self, slug: &str) -> HashMap<OsString, OsString> {
+        self.env
+            .iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .chain([("COCONUT_PROJECT".into(), slug.into())])
+            .collect()
     }
 }
 

@@ -1,12 +1,12 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
-use warpui::ViewContext;
+use warpui::{SingletonEntity, ViewContext};
 
 use super::Workspace;
 use super::left_panel::LeftPanelAction;
 use crate::code::editor_management::CodeSource;
 use crate::pane_group::CodePane;
+use crate::projects::{ProjectConfig, ProjectsModel};
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::tab_group::TabGroupId;
 
@@ -73,6 +73,12 @@ impl Workspace {
         group_id: TabGroupId,
         ctx: &ViewContext<Self>,
     ) -> Option<PathBuf> {
+        if let Some(root) = self
+            .group_project(group_id, ctx)
+            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()))
+        {
+            return Some(root);
+        }
         let active = self
             .tabs
             .get(self.active_tab_index)
@@ -215,8 +221,24 @@ impl Workspace {
         if tab.kind != ViewKind::Editor {
             return;
         }
+        let env_vars = tab
+            .group_id
+            .and_then(|group_id| self.group_project(group_id, ctx))
+            .map(|(slug, config)| config.terminal_env(&slug))
+            .unwrap_or_default();
         tab.pane_group.clone().update(ctx, |pane_group, ctx| {
-            pane_group.toggle_scratch_drawer(HashMap::new(), ctx);
+            pane_group.toggle_scratch_drawer(env_vars, ctx);
         });
+    }
+
+    /// The slug and config of the project the group is bound to.
+    fn group_project(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<(String, ProjectConfig)> {
+        let project = self.tab_groups.get(&group_id)?.project.as_ref()?;
+        let config = ProjectsModel::as_ref(ctx).get(project)?.clone();
+        Some((project.as_str().to_string(), config))
     }
 }

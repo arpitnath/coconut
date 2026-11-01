@@ -6943,10 +6943,11 @@ impl Workspace {
     fn open_project_default_tab(
         &mut self,
         group_id: TabGroupId,
-        _kind: &str,
+        kind: &str,
         ctx: &mut ViewContext<Self>,
     ) {
-        self.new_tab_in_group(group_id, ctx);
+        let kind = ViewKind::from_name(kind).unwrap_or(ViewKind::Terminal);
+        self.open_view_in_group(group_id, kind, ctx);
     }
 
     /// Closes every tab in the given group and removes the group.
