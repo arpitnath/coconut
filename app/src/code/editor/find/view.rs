@@ -486,7 +486,6 @@ impl CodeEditorFind {
         });
         report_if_error!(result);
         self.sync_search_options(ctx);
-        let new_regex_enabled = self.searcher.as_ref(ctx).is_regex();
     }
 
     fn render_match_index(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
