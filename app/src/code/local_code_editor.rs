@@ -2326,7 +2326,7 @@ impl LocalCodeEditorView {
 
     /// Reloads the committed version of the file in the background and sets it as the diff base.
     fn refresh_git_base(&mut self, ctx: &mut ViewContext<Self>) {
-        if !self.git_gutter {
+        if !self.git_gutter || !*CodeSettings::as_ref(ctx).git_gutter {
             return;
         }
         let Some(path) = self.file_path().map(Path::to_path_buf) else {
