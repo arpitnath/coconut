@@ -876,6 +876,8 @@ pub struct PaneGroup {
     /// Root of the Editor view this group backs; `Some` locks the layout against splits and new
     /// terminal panes.
     pub editor_root: Option<PathBuf>,
+    /// The Editor view's scratch terminal, kept out of snapshots and the tab strip.
+    scratch_drawer: Option<PaneId>,
 
     /// Ambient agent panes whose task data was not yet cached at restoration time.
     /// Entries are removed as each task's data arrives and the pane is replaced.
@@ -2037,7 +2039,8 @@ impl PaneGroup {
                     .iter()
                     .filter_map(|(flex, node)| {
                         if let PaneNode::Leaf(pane_id) = node
-                            && self.panes.is_hidden_closed_pane(pane_id)
+                            && (self.panes.is_hidden_closed_pane(pane_id)
+                                || self.scratch_drawer == Some(*pane_id))
                         {
                             // Don't snapshot hidden panes (undo, move, job,
                             // child agent, etc.). Child agent panes are
@@ -3084,6 +3087,7 @@ impl PaneGroup {
             left_panel_open: false,
             is_right_panel_maximized: false,
             editor_root: None,
+            scratch_drawer: None,
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             pending_child_hydrations: HashMap::new(),
             pending_parent_child_seeds: HashMap::new(),
@@ -3811,6 +3815,77 @@ impl PaneGroup {
             pane_id: None,
         });
         true
+    }
+
+    /// Pane ids listed as sessions in the tab strip.
+    pub fn tab_strip_pane_ids(&self) -> Vec<PaneId> {
+        let mut ids = self.panes.visible_pane_ids();
+        ids.retain(|id| Some(*id) != self.scratch_drawer);
+        ids
+    }
+
+    fn live_scratch_drawer(&self) -> Option<PaneId> {
+        self.scratch_drawer.filter(|id| {
+            self.pane_contents.contains_key(id)
+                && (!self.panes.is_pane_hidden(id) || self.panes.is_pane_hidden_for_job(*id))
+        })
+    }
+
+    fn focus_editor_pane(&mut self, ctx: &mut ViewContext<Self>) {
+        let code_pane = self
+            .code_panes(ctx)
+            .map(|(id, _)| id)
+            .find(|id| !self.panes.is_pane_hidden(id));
+        if let Some(id) = code_pane {
+            self.focus_pane_by_id(id, ctx);
+        }
+    }
+
+    /// Cycles the Editor view's bottom scratch terminal: open and focus it, focus the editor while
+    /// it is focused, otherwise hide it (kept alive).
+    pub fn toggle_scratch_drawer(
+        &mut self,
+        env_vars: HashMap<OsString, OsString>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        const DRAWER_FRACTION: f32 = 0.3;
+
+        let Some(drawer) = self.live_scratch_drawer() else {
+            let (pane, _) = self.create_terminal_pane_data(
+                self.editor_root.clone(),
+                env_vars,
+                IsSharedSessionCreator::No,
+                None,
+                None,
+                ctx,
+            );
+            let drawer: PaneId = pane.terminal_pane_id().into();
+            self.scratch_drawer = Some(drawer);
+            let _ = self.add_pane(Direction::Down, None, Box::new(pane), true, ctx);
+            if let PaneNode::Branch(branch) = &mut self.panes.root {
+                let total: f32 = branch.nodes.iter().map(|(flex, _)| flex.0).sum();
+                let others = branch.nodes.len().saturating_sub(1).max(1) as f32;
+                for (flex, node) in &mut branch.nodes {
+                    flex.0 = if matches!(node, PaneNode::Leaf(id) if *id == drawer) {
+                        total * DRAWER_FRACTION
+                    } else {
+                        total * (1. - DRAWER_FRACTION) / others
+                    };
+                }
+            }
+            ctx.notify();
+            return;
+        };
+
+        if self.panes.is_pane_hidden_for_job(drawer) {
+            self.show_pane_for_job(drawer, ctx);
+            self.focus_pane_by_id(drawer, ctx);
+        } else if self.focused_pane_id(ctx) == drawer {
+            self.focus_editor_pane(ctx);
+        } else {
+            self.hide_pane_for_job(drawer, ctx);
+            self.focus_editor_pane(ctx);
+        }
     }
 
     /// Used to add a new pane but not splitting panes.

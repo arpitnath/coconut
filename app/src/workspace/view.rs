@@ -20805,6 +20805,7 @@ impl TypedActionView for Workspace {
             ActivateTabByNumber(num) => self.activate_tab(num.saturating_sub(1), ctx),
             FocusView(n) => self.focus_view(*n, ctx),
             ToggleEditorTerminal => self.toggle_editor_terminal(ctx),
+            ToggleScratchDrawer => self.toggle_scratch_drawer(ctx),
             SetTabShortcutModifierKey { key_code, pressed } => {
                 TabShortcutModifierState::handle(ctx).update(ctx, |state, ctx| {
                     state.set_key_held(*key_code, *pressed, ctx);
@@ -23016,6 +23017,9 @@ impl View for Workspace {
         // active tab is pinned, "Pin tab group" only when the active tab is
         // grouped, etc.).
         if let Some(active_tab) = self.tabs.get(self.active_tab_index) {
+            if active_tab.kind == ViewKind::Editor {
+                context.set.insert("Workspace_EditorView");
+            }
             if let Some(group_id) = active_tab.group_id {
                 context.set.insert("Workspace_ActiveTabInGroup");
                 if self

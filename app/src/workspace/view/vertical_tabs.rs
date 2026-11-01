@@ -240,7 +240,7 @@ fn pane_ids_for_detail_target(
     pane_group: &PaneGroup,
     target: VerticalTabsDetailTarget,
 ) -> Option<Vec<PaneId>> {
-    let visible_pane_ids = pane_group.visible_pane_ids();
+    let visible_pane_ids = pane_group.tab_strip_pane_ids();
     visible_pane_ids_for_detail_target(
         &visible_pane_ids,
         target.source_pane_id(),
@@ -1185,7 +1185,7 @@ impl VerticalTabsPanelState {
                     return true;
                 }
                 let pane_group = tab.pane_group.as_ref(app);
-                let visible_pane_ids = pane_group.visible_pane_ids();
+                let visible_pane_ids = pane_group.tab_strip_pane_ids();
                 match resolved_mode {
                     VerticalTabsResolvedMode::Summary => {
                         let summary =
@@ -1789,7 +1789,7 @@ fn render_groups(
             .enumerate()
             .filter_map(|(tab_index, tab)| {
                 let pane_group = tab.pane_group.as_ref(app);
-                let visible_pane_ids = pane_group.visible_pane_ids();
+                let visible_pane_ids = pane_group.tab_strip_pane_ids();
                 match resolved_mode {
                     VerticalTabsResolvedMode::Summary => {
                         let summary =
@@ -2012,7 +2012,7 @@ fn render_groups(
     let all_pane_ids: std::collections::HashSet<PaneId> = workspace
         .tabs
         .iter()
-        .flat_map(|tab| tab.pane_group.as_ref(app).visible_pane_ids())
+        .flat_map(|tab| tab.pane_group.as_ref(app).tab_strip_pane_ids())
         .collect();
     state
         .pane_badge_mouse_states
@@ -2081,7 +2081,7 @@ fn render_tab_group_internal(
     let theme = appearance.theme();
     let pane_group = tab.pane_group.as_ref(app);
     let pane_group_id = tab.pane_group.id();
-    let visible_pane_ids = pane_group.visible_pane_ids();
+    let visible_pane_ids = pane_group.tab_strip_pane_ids();
     let resolved_mode = resolve_vertical_tabs_mode(app);
     let display_granularity = match resolved_mode {
         VerticalTabsResolvedMode::Panes => VerticalTabsDisplayGranularity::Panes,

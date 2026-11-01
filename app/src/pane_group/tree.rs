@@ -325,6 +325,10 @@ impl PaneData {
         pane_hidden_for_child_agent(&self.hidden_panes, &id)
     }
 
+    pub fn is_pane_hidden_for_job(&self, id: PaneId) -> bool {
+        pane_hidden_for_job(&self.hidden_panes, &id)
+    }
+
     pub fn toggle_pane_visibility_for_job(&mut self, id: PaneId) -> bool {
         if pane_hidden_for_job(&self.hidden_panes, &id) {
             self.show_pane_for_job(id);

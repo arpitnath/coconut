@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use warpui::ViewContext;
@@ -205,5 +206,17 @@ impl Workspace {
             ViewKeyRoute::TabNumber(n) => self.activate_tab(n.saturating_sub(1), ctx),
             ViewKeyRoute::None => {}
         }
+    }
+
+    pub(super) fn toggle_scratch_drawer(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        if tab.kind != ViewKind::Editor {
+            return;
+        }
+        tab.pane_group.clone().update(ctx, |pane_group, ctx| {
+            pane_group.toggle_scratch_drawer(HashMap::new(), ctx);
+        });
     }
 }

@@ -574,6 +574,13 @@ pub fn init(app: &mut AppContext) {
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_key_binding("ctrl-shift-~"),
         EditableBinding::new(
+            "workspace:toggle_scratch_drawer",
+            "Toggle Editor view terminal drawer",
+            WorkspaceAction::ToggleScratchDrawer,
+        )
+        .with_context_predicate(id!("Workspace") & id!("Workspace_EditorView"))
+        .with_key_binding("cmdorctrl-j"),
+        EditableBinding::new(
             "workspace:activate_fifth_tab",
             "Switch to 5th tab",
             WorkspaceAction::ActivateTabByNumber(5),

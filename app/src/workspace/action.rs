@@ -283,6 +283,8 @@ pub enum WorkspaceAction {
     ToggleEditorTerminal,
     /// Jumps to the nth (1-based) view of the active group, or the nth tab outside a group.
     FocusView(usize),
+    /// Toggles the scratch terminal drawer of the active Editor view.
+    ToggleScratchDrawer,
     SetTabShortcutModifierKey {
         key_code: KeyCode,
         pressed: bool,
@@ -862,7 +864,7 @@ impl WorkspaceAction {
         match self {
             #[cfg(not(target_family = "wasm"))]
             ContinueConversationLocally { .. } => true,
-            ToggleEditorTerminal => true,
+            ToggleEditorTerminal | ToggleScratchDrawer => true,
             ActivateTab(_)
             | ActivateTabByNumber(_)
             | FocusView(_)
