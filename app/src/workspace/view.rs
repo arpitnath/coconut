@@ -3756,6 +3756,12 @@ impl Workspace {
                             saved_tab.view_root.clone(),
                             ctx,
                         );
+                        let project = self.tabs[tab_index]
+                            .group_id
+                            .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
+                        self.tabs[tab_index]
+                            .pane_group
+                            .update(ctx, |pane_group, _| pane_group.set_project(project));
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -6919,6 +6925,20 @@ impl Workspace {
         ctx.notify();
     }
 
+    /// Points each tab's pane group at its group's project so splits pick up the project
+    /// environment, including tabs that moved into or out of a project group.
+    fn sync_tab_projects(&self, ctx: &mut ViewContext<Self>) {
+        for tab in &self.tabs {
+            let project = tab
+                .group_id
+                .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
+            if tab.pane_group.as_ref(ctx).project() != project.as_ref() {
+                tab.pane_group
+                    .update(ctx, |pane_group, _| pane_group.set_project(project));
+            }
+        }
+    }
+
     /// Opens one `[tabs] default` entry ("editor", "terminal", "review", ...) in a project group.
     fn open_project_default_tab(
         &mut self,
@@ -7198,6 +7218,7 @@ impl Workspace {
         }
 
         // Creating the tab honors the default session mode and becomes active.
+        self.next_tab_group = Some(group_id);
         self.add_new_session_tab_with_default_mode(
             NewSessionSource::Tab,
             Some(ctx.window_id()),
@@ -11626,6 +11647,32 @@ impl Workspace {
 
         let is_new_terminal = matches!(panes_layout, PanesLayout::SingleTerminal(_));
         let is_restoration = matches!(panes_layout, PanesLayout::Snapshot(_));
+
+        // Compute where the new tab goes and whether it inherits a group. An empty workspace has
+        // no active tab to key off of, so it takes index 0 with no group; otherwise position and
+        // group membership follow the `NewTabPlacement` setting.
+        let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
+            (0, None)
+        } else {
+            self.new_tab_index_and_group(ctx)
+        };
+        let project = self
+            .next_tab_group
+            .take()
+            .or(inherited_group_id)
+            .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
+        let mut panes_layout = panes_layout;
+        if let (Some(project), PanesLayout::SingleTerminal(options)) = (&project, &mut panes_layout)
+            && let Some(config) = ProjectsModel::as_ref(ctx).get(project)
+        {
+            let options = options.as_mut();
+            config.apply_to_terminal(
+                project.as_str(),
+                &mut options.initial_directory,
+                &mut options.env_vars,
+            );
+        }
+
         let new_pane_group = ctx.add_typed_action_view(|ctx| {
             let mut pane_group = PaneGroup::new_with_panes_layout(
                 self.user_default_shell_unsupported_banner_model_handle
@@ -11639,6 +11686,7 @@ impl Workspace {
             if let Some(title) = custom_tab_title {
                 pane_group.set_title(&title, ctx);
             }
+            pane_group.set_project(project);
             pane_group
         });
 
@@ -11646,15 +11694,6 @@ impl Workspace {
             me.handle_file_tree_event(pane_group, event, ctx)
         });
 
-        // Compute where the new tab goes and whether it inherits a group, then
-        // insert it. An empty workspace has no active tab to key off of, so it
-        // takes index 0 with no group; otherwise position and group membership
-        // follow the `NewTabPlacement` setting.
-        let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
-            (0, None)
-        } else {
-            self.new_tab_index_and_group(ctx)
-        };
         self.tabs.insert(insert_idx, TabData::new(new_pane_group));
         self.tab_mru_order
             .push(self.tabs[insert_idx].pane_group.id());
@@ -23051,6 +23090,7 @@ impl TypedActionView for Workspace {
                 self.show_team_switcher_dropdown(ctx);
             }
         };
+        self.sync_tab_projects(ctx);
         if action.should_save_app_state_on_action() {
             ctx.dispatch_global_action("workspace:save_app", ());
         }

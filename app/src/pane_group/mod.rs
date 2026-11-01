@@ -100,6 +100,7 @@ use crate::pane_group::pane::terminal_pane::{
     host_terminal_shared_session_source_type, inherit_share_for_local_child,
 };
 use crate::persistence::ModelEvent;
+use crate::projects::{ProjectId, ProjectsModel};
 use crate::quit_warning::UnsavedStateSummary;
 use crate::search::command_palette::PaletteSource;
 #[cfg(target_family = "wasm")]
@@ -838,6 +839,9 @@ pub struct PaneGroup {
 
     /// The terminal session with an open share block modal. Only terminal panes use the share block modal.
     terminal_with_open_share_block_modal: Option<TerminalPaneId>,
+
+    /// Project whose directory and environment new terminals in this tab start with.
+    project: Option<ProjectId>,
 
     // We are only holding one instance of share modal view in the pane group and
     // update it with the correct terminal model and size info when triggered by
@@ -3099,6 +3103,7 @@ impl PaneGroup {
             transitively_shared_child_panes: HashMap::new(),
             child_agent_origin: None,
             custom_title: None,
+            project: None,
         };
 
         // Notify any restored panes that they belong to this pane group.
@@ -6585,13 +6590,18 @@ impl PaneGroup {
     #[allow(clippy::too_many_arguments)]
     fn create_terminal_pane_data(
         &self,
-        startup_directory: Option<PathBuf>,
-        env_vars: HashMap<OsString, OsString>,
+        mut startup_directory: Option<PathBuf>,
+        mut env_vars: HashMap<OsString, OsString>,
         is_shared_session_creator: IsSharedSessionCreator,
         chosen_shell: Option<AvailableShell>,
         conversation_restoration: Option<ConversationRestorationInNewPaneType>,
         ctx: &mut ViewContext<Self>,
     ) -> (TerminalPane, ViewHandle<TerminalView>) {
+        if let Some(project) = &self.project
+            && let Some(config) = ProjectsModel::as_ref(ctx).get(project)
+        {
+            config.apply_to_terminal(project.as_str(), &mut startup_directory, &mut env_vars);
+        }
         let uuid = Uuid::new_v4();
         let resources = TerminalViewResources {
             server_api: self.server_api.clone(),
@@ -7000,6 +7010,14 @@ impl PaneGroup {
 
     /// The terminal view backing the active terminal session. This may not be the same as the
     /// focused pane, if a non-terminal pane is focused.
+    pub fn project(&self) -> Option<&ProjectId> {
+        self.project.as_ref()
+    }
+
+    pub fn set_project(&mut self, project: Option<ProjectId>) {
+        self.project = project;
+    }
+
     pub fn active_session_view(&self, ctx: &AppContext) -> Option<ViewHandle<TerminalView>> {
         self.terminal_view_from_pane_id(self.active_session_id(ctx)?, ctx)
     }
