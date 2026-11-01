@@ -26,6 +26,7 @@ pub mod buffer_location;
 pub mod diff_viewer;
 pub mod editor;
 pub mod editor_management;
+pub mod git_base;
 pub mod global_buffer_model;
 pub mod inline_diff;
 #[cfg(feature = "local_fs")]

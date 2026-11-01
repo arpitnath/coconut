@@ -30,6 +30,7 @@ use warpui::AppContext;
 use warpui::r#async::SpawnedFutureHandle;
 use warpui::{ModelContext, SingletonEntity};
 
+use crate::code::git_base::content_at_head;
 use crate::code_review::diff_size_limits::{
     DiffSize, MAX_DIFF_SIZE, UnrenderableReason, compute_diff_size,
 };
@@ -2376,21 +2377,9 @@ impl LocalDiffStateModel {
                 // The file only exists under its new path in the working tree; at HEAD it still
                 // lives at the old path. Mirror the merge-base path (see `file_diff_for_path`)
                 // and read the baseline content from `old_path`.
-                log::debug!(
-                    "[GIT OPERATION] local.rs get_file_content_at_head git show HEAD:{old_path}"
-                );
-                run_git_command(repo_path, &["show", &format!("HEAD:{old_path}")])
-                    .await
-                    .ok()
+                content_at_head(repo_path, old_path).await
             }
-            _ => {
-                log::debug!(
-                    "[GIT OPERATION] local.rs get_file_content_at_head git show HEAD:{file_path}"
-                );
-                run_git_command(repo_path, &["show", &format!("HEAD:{file_path}")])
-                    .await
-                    .ok()
-            }
+            _ => content_at_head(repo_path, file_path).await,
         }
     }
 

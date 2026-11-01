@@ -413,6 +413,7 @@ impl CodeView {
                 ctx,
             );
             if is_local {
+                editor = editor.with_git_gutter(ctx);
                 if FeatureFlag::HoaCodeReview.is_enabled() {
                     editor = editor
                         .with_selection_as_context(Box::new(get_context_target_terminal_view));

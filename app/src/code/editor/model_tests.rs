@@ -1354,3 +1354,33 @@ fn test_external_reload_edit_recomputes_diff_hunks() {
         });
     })
 }
+
+#[test]
+fn test_late_base_recomputes_diff_hunks() {
+    App::test((), |mut app| async move {
+        initialize_deps(&mut app);
+        let text = "a\nB\nc\n";
+        let editor = mock_model_with_diff(&mut app, text, text, ContentVersion::new());
+        layout_model(&mut app, &editor).await;
+
+        let (diff_tx, diff_rx) = oneshot::channel();
+        app.update(|ctx| {
+            let mut diff_tx = Some(diff_tx);
+            ctx.subscribe_to_model(&editor, move |_, event, _| {
+                if let CodeEditorModelEvent::DiffUpdated = event
+                    && let Some(tx) = diff_tx.take()
+                {
+                    let _ = tx.send(());
+                }
+            });
+
+            // Same call LocalCodeEditorView makes when the committed version arrives.
+            editor.update(ctx, |model, ctx| model.set_base("a\nb\nc\n", true, ctx));
+        });
+        diff_rx.await.expect("DiffUpdated event should be sent");
+
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.diff().as_ref(ctx).diff_hunk_count(), 1);
+        });
+    })
+}

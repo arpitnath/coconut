@@ -72,6 +72,7 @@ use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FileTools, FormatOutcome};
+use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
 use crate::code::workspace_edit;
@@ -367,6 +368,11 @@ pub struct LocalCodeEditorView {
     code_action_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
+    /// Whether the diff base follows the file's committed version, set for plain editors.
+    git_gutter: bool,
+    /// The committed text last set as the diff base.
+    git_base: Option<String>,
+    git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
 }
 
 impl LocalCodeEditorView {
@@ -629,6 +635,9 @@ impl LocalCodeEditorView {
                 .map(|_| MouseStateHandle::default())
                 .collect(),
             find_references_view: None,
+            git_gutter: false,
+            git_base: None,
+            git_base_request: None,
         };
 
         if let Some(display_mode) = display_mode {
@@ -2291,6 +2300,7 @@ impl LocalCodeEditorView {
         self.apply_diffs_if_any(ctx);
         self.file_loaded.set();
         self.run_lint(ctx);
+        self.refresh_git_base(ctx);
 
         // Apply any pending scroll position that was set before the file finished loading.
         if let Some(position) = self.pending_scroll_on_load.take() {
@@ -2299,6 +2309,40 @@ impl LocalCodeEditorView {
                 editor.set_pending_scroll(ScrollTrigger::new(position, version));
             });
         }
+    }
+
+    /// Shows hunk marks against the file's committed version.
+    pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
+        self.git_gutter = true;
+        if self.file_loaded(ctx) {
+            self.refresh_git_base(ctx);
+        }
+        self
+    }
+
+    /// Reloads the committed version of the file in the background and sets it as the diff base.
+    fn refresh_git_base(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.git_gutter {
+            return;
+        }
+        let Some(path) = self.file_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Some(previous) = self.git_base_request.take() {
+            previous.abort();
+        }
+        let handle = ctx.spawn(git_base::load_head_base(path), |me, base, ctx| {
+            me.git_base_request = None;
+            let Some(base) = base else {
+                return;
+            };
+            if me.git_base.as_ref() != Some(&base.text) {
+                me.editor
+                    .update(ctx, |editor, ctx| editor.set_base(&base.text, true, ctx));
+                me.git_base = Some(base.text);
+            }
+        });
+        self.git_base_request = Some(handle);
     }
 
     /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
@@ -2590,6 +2634,8 @@ impl LocalCodeEditorView {
                     me.has_remote_conflict = false;
                     if me.base_content_version.is_some() {
                         me.base_content_version = Some(*content_version);
+                        me.git_base = None;
+                        me.refresh_git_base(ctx);
                         ctx.notify();
                     } else {
                         me.base_content_version = Some(*content_version);
@@ -2849,6 +2895,8 @@ impl LocalCodeEditorView {
 
         // Re-subscribe to GlobalBufferModel events for the new file_id.
         Self::subscribe_to_global_buffer_events(file_id, ctx);
+        self.git_base = None;
+        self.refresh_git_base(ctx);
     }
 
     pub fn editor(&self) -> &ViewHandle<CodeEditorView> {
