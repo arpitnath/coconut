@@ -22,6 +22,7 @@ pub struct Searcher {
     query_text: String,
     case_sensitive: bool,
     regex: bool,
+    whole_word: bool,
     buffer: ModelHandle<Buffer>,
     selection_model: ModelHandle<BufferSelectionModel>,
     results: Option<SearchResults>,
@@ -75,6 +76,7 @@ impl Searcher {
             query_text: String::new(),
             case_sensitive: false,
             regex: false,
+            whole_word: false,
             buffer,
             selection_model,
             results: None,
@@ -146,6 +148,18 @@ impl Searcher {
         self.case_sensitive
     }
 
+    /// Set whole-word matching.
+    pub fn set_whole_word(&mut self, whole_word: bool, ctx: &mut ModelContext<Self>) {
+        self.whole_word = whole_word;
+        self.selected_result = None;
+        self.run_search(ctx);
+    }
+
+    /// Whether or not matches must be whole words.
+    pub fn is_whole_word(&self) -> bool {
+        self.whole_word
+    }
+
     pub fn set_auto_select(&mut self, should_auto_select: bool) {
         self.auto_select_on_search = should_auto_select;
     }
@@ -186,9 +200,8 @@ impl Searcher {
         match &self.results {
             Some(results) if !results.matches.is_empty() => {
                 if let Some(next_match_index) = self.next_match_index_from_cursor(ctx) {
-                    let prev_match_index = next_match_index
-                        .checked_sub(1)
-                        .unwrap_or_else(|| results.matches.len() - 1);
+                    let prev_match_index =
+                        wrapping_step(next_match_index, results.matches.len(), false);
                     self.select_internal(prev_match_index, ctx);
                 }
             }
@@ -204,7 +217,7 @@ impl Searcher {
 
         match self.selected_result.as_ref() {
             Some(selected_result) => {
-                let target_index = (selected_result.current_index + 1) % result_count;
+                let target_index = wrapping_step(selected_result.current_index, result_count, true);
                 self.select_internal(target_index, ctx);
             }
             None => self.select_next_from_cursor(ctx),
@@ -219,10 +232,8 @@ impl Searcher {
 
         match self.selected_result.as_ref() {
             Some(selected_result) => {
-                let target_index = selected_result
-                    .current_index
-                    .checked_sub(1)
-                    .unwrap_or(result_count - 1);
+                let target_index =
+                    wrapping_step(selected_result.current_index, result_count, false);
                 self.select_internal(target_index, ctx);
             }
             None => self.select_prev_from_cursor(ctx),
@@ -260,7 +271,8 @@ impl Searcher {
     fn build_query(&self, ctx: &mut ModelContext<Self>) -> anyhow::Result<Query> {
         let config = SearchConfig::new(&self.query_text)
             .with_regex(self.regex)
-            .with_case_sensitive(self.case_sensitive);
+            .with_case_sensitive(self.case_sensitive)
+            .with_whole_word(self.whole_word);
         self.buffer.as_ref(ctx).prepare_search(&config)
     }
 
@@ -402,6 +414,16 @@ impl Searcher {
 
     pub fn results(&self) -> Option<&SearchResults> {
         self.results.as_ref()
+    }
+}
+
+/// The match index one step from `index` among `count` matches, wrapping at either end.
+fn wrapping_step(index: usize, count: usize, forward: bool) -> usize {
+    debug_assert!(index < count);
+    if forward {
+        (index + 1) % count
+    } else {
+        index.checked_sub(1).unwrap_or(count - 1)
     }
 }
 

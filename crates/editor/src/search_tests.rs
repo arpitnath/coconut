@@ -1,6 +1,6 @@
 use warpui_core::{App, ModelHandle};
 
-use super::Searcher;
+use super::{Searcher, wrapping_step};
 use crate::content::buffer::{
     AutoScrollBehavior, Buffer, BufferEditAction, BufferSelectAction, EditOrigin,
 };
@@ -243,4 +243,14 @@ fn searcher(
     selection: ModelHandle<BufferSelectionModel>,
 ) -> ModelHandle<Searcher> {
     app.add_model(|ctx| Searcher::new(buffer, selection, ctx))
+}
+
+#[test]
+fn test_wrapping_step() {
+    assert_eq!(wrapping_step(0, 3, true), 1);
+    assert_eq!(wrapping_step(2, 3, true), 0);
+    assert_eq!(wrapping_step(0, 3, false), 2);
+    assert_eq!(wrapping_step(2, 3, false), 1);
+    assert_eq!(wrapping_step(0, 1, true), 0);
+    assert_eq!(wrapping_step(0, 1, false), 0);
 }
