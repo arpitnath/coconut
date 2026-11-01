@@ -2090,6 +2090,24 @@ impl GlobalBufferModel {
         state.buffer.upgrade(ctx)
     }
 
+    /// Text of loaded local buffers whose content differs from the last load or save.
+    pub fn unsaved_local_buffers(&self, ctx: &warpui::AppContext) -> HashMap<PathBuf, String> {
+        self.location_to_id
+            .iter()
+            .filter_map(|(location, id)| {
+                let LocalOrRemotePath::Local(path) = location else {
+                    return None;
+                };
+                let state = self.buffers.get(id)?;
+                let base_version = state.base_content_version()?;
+                let buffer = state.buffer.upgrade(ctx)?;
+                let buffer = buffer.as_ref(ctx);
+                (!buffer.version_match(&base_version))
+                    .then(|| (path.clone(), buffer.text().into_string()))
+            })
+            .collect()
+    }
+
     pub fn content_for_file(&self, file_id: FileId, ctx: &warpui::AppContext) -> Option<String> {
         let state = self.buffers.get(&file_id)?;
         let buffer = state.buffer.upgrade(ctx)?;
