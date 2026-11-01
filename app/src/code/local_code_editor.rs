@@ -43,10 +43,10 @@ use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, DropShadow, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
-    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
-    Rect, Shrinkable, Stack, Text,
+    Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container,
+    CornerRadius, CrossAxisAlignment, DropShadow, Flex, FormattedTextElement, HighlightedHyperlink,
+    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, Radius, Rect, Shrinkable, Stack, Text,
 };
 use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
@@ -97,6 +97,8 @@ const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+const COMPLETION_DOCS_WIDTH: f32 = 360.;
+const COMPLETION_DOCS_GAP: f32 = 4.;
 /// Selection pause before the selected completion item is resolved.
 const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
@@ -1375,29 +1377,157 @@ impl LocalCodeEditorView {
         )
     }
 
-    /// Below the word being completed when it fits, else above it.
-    fn completion_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+    /// The menu below the word being completed when it fits, else above it, with the selected
+    /// item's documentation beside it: to the right, or to the left when the right has no room.
+    fn render_completion_overlay(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, OffsetPositioning)> {
+        let menu = self.render_completion_menu(app)?;
         let editor = self.editor.as_ref(app);
         let anchor = editor.completion_menu().anchor()?;
         let bounds = editor.character_bounds_in_viewport(anchor, app)?;
         let viewport_height = editor.viewport_height(app)?;
         let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
             || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
-        Some(if fits_below {
+
+        let docs = self.render_completion_docs(app);
+        let docs_extent = COMPLETION_DOCS_WIDTH + COMPLETION_DOCS_GAP;
+        let docs_on_left = docs.is_some()
+            && bounds.origin_x() + COMPLETION_MENU_WIDTH + docs_extent > editor.viewport_width(app)
+            && bounds.origin_x() >= docs_extent;
+
+        let mut row = Flex::row().with_cross_axis_alignment(if fits_below {
+            CrossAxisAlignment::Start
+        } else {
+            CrossAxisAlignment::End
+        });
+        match docs {
+            Some(docs) if docs_on_left => {
+                row.add_child(
+                    Container::new(docs)
+                        .with_margin_right(COMPLETION_DOCS_GAP)
+                        .finish(),
+                );
+                row.add_child(menu);
+            }
+            Some(docs) => {
+                row.add_child(menu);
+                row.add_child(
+                    Container::new(docs)
+                        .with_margin_left(COMPLETION_DOCS_GAP)
+                        .finish(),
+                );
+            }
+            None => row.add_child(menu),
+        }
+
+        let x = if docs_on_left {
+            bounds.origin_x() - docs_extent
+        } else {
+            bounds.origin_x()
+        };
+        let positioning = if fits_below {
             OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.max_y()),
+                Vector2F::new(x, bounds.max_y()),
                 ParentOffsetBounds::ParentByPosition,
                 ParentAnchor::TopLeft,
                 ChildAnchor::TopLeft,
             )
         } else {
             OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
+                Vector2F::new(x, bounds.origin_y()),
                 ParentOffsetBounds::ParentByPosition,
                 ParentAnchor::TopLeft,
                 ChildAnchor::BottomLeft,
             )
-        })
+        };
+        Some((row.finish(), positioning))
+    }
+
+    /// The selected item's detail (first line, monospace) and documentation, clipped to the
+    /// card's size. `None` when the item has neither.
+    fn render_completion_docs(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let item = self.editor.as_ref(app).completion_menu().selected_item()?;
+        let detail = item
+            .detail
+            .as_deref()
+            .and_then(|detail| detail.lines().next())
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        let documentation = item.documentation.as_ref().and_then(|documentation| {
+            let (value, is_markdown) = match documentation {
+                lsp_types::Documentation::String(text) => (text, false),
+                lsp_types::Documentation::MarkupContent(content) => (
+                    &content.value,
+                    content.kind == lsp_types::MarkupKind::Markdown,
+                ),
+            };
+            let value = value.trim();
+            (!value.is_empty()).then(|| {
+                let plain = || {
+                    FormattedText::new([markdown_parser::FormattedTextLine::Line(vec![
+                        markdown_parser::FormattedTextFragment::plain_text(value),
+                    ])])
+                };
+                if is_markdown {
+                    markdown_parser::parse_markdown(value).unwrap_or_else(|_| plain())
+                } else {
+                    plain()
+                }
+            })
+        });
+        if detail.is_none() && documentation.is_none() {
+            return None;
+        }
+
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if let Some(detail) = detail {
+            column.add_child(
+                Text::new_inline(
+                    detail.to_string(),
+                    appearance.monospace_font_family(),
+                    appearance.monospace_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            );
+        }
+        if let Some(documentation) = documentation {
+            let mut text = Container::new(
+                FormattedTextElement::new(
+                    documentation,
+                    appearance.ui_font_size(),
+                    appearance.ui_font_family(),
+                    appearance.monospace_font_family(),
+                    theme.disabled_ui_text_color().into(),
+                    HighlightedHyperlink::default(),
+                )
+                .finish(),
+            );
+            if detail.is_some() {
+                text = text.with_margin_top(4.);
+            }
+            column.add_child(text.finish());
+        }
+
+        Some(
+            ConstrainedBox::new(
+                Container::new(Clipped::new(column.finish()).finish())
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(6.)
+                    .with_background(theme.background())
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                    .finish(),
+            )
+            .with_width(COMPLETION_DOCS_WIDTH)
+            .with_max_height(COMPLETION_MENU_MAX_HEIGHT)
+            .finish(),
+        )
     }
 
     fn render_completion_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
@@ -3162,11 +3292,8 @@ impl View for LocalCodeEditorView {
             stack.add_positioned_overlay_child(hover_tooltip, positioning);
         }
 
-        if let (Some(menu), Some(positioning)) = (
-            self.render_completion_menu(app),
-            self.completion_menu_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(menu, positioning);
+        if let Some((overlay, positioning)) = self.render_completion_overlay(app) {
+            stack.add_positioned_overlay_child(overlay, positioning);
         }
 
         if let (Some(card), Some(positioning)) = (

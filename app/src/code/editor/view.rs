@@ -972,6 +972,17 @@ impl CodeEditorView {
         ))
     }
 
+    /// The viewport width in pixels, including the gutter, matching `character_bounds_in_viewport`.
+    pub fn viewport_width(&self, app: &AppContext) -> f32 {
+        let render_state = self.model.as_ref(app).render_state().as_ref(app);
+        let gutter = if self.display_options.show_line_numbers {
+            super::element::GUTTER_WIDTH
+        } else {
+            0.0
+        };
+        render_state.viewport().width().as_f32() + gutter
+    }
+
     /// Returns the current viewport height in pixels, or None if not yet laid out.
     pub fn viewport_height(&self, app: &AppContext) -> Option<f32> {
         let render_state = self.model.as_ref(app).render_state().as_ref(app);
