@@ -5,8 +5,9 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use lsp_types::{CompletionItem, CompletionTextEdit, InsertTextFormat};
+use lsp_types::{CompletionItem, CompletionItemKind, CompletionTextEdit, InsertTextFormat};
 use string_offset::CharOffset;
+use warp_core::ui::icons::Icon;
 
 /// Rows shown at once; the list scrolls within this window as the selection moves.
 pub const VISIBLE_ROWS: usize = 10;
@@ -239,6 +240,53 @@ pub fn merge_resolved_item(item: &mut CompletionItem, resolved: CompletionItem) 
     }
     if resolved.additional_text_edits.is_some() {
         item.additional_text_edits = resolved.additional_text_edits;
+    }
+}
+
+/// Which syntax colour a completion kind's icon is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColourRole {
+    Function,
+    Type,
+    Keyword,
+    Property,
+    Constant,
+    Muted,
+}
+
+/// The glyph and colour drawn at the start of a completion row.
+pub fn icon_for_kind(kind: Option<CompletionItemKind>) -> (Icon, ColourRole) {
+    let Some(kind) = kind else {
+        return (Icon::Circle, ColourRole::Muted);
+    };
+    match kind {
+        CompletionItemKind::FUNCTION
+        | CompletionItemKind::METHOD
+        | CompletionItemKind::CONSTRUCTOR => (Icon::Code2, ColourRole::Function),
+        CompletionItemKind::EVENT => (Icon::Lightning, ColourRole::Function),
+        CompletionItemKind::CLASS | CompletionItemKind::STRUCT => {
+            (Icon::LayersThree01, ColourRole::Type)
+        }
+        CompletionItemKind::INTERFACE => (Icon::LayoutAlt01, ColourRole::Type),
+        CompletionItemKind::ENUM => (Icon::ListOpen, ColourRole::Type),
+        CompletionItemKind::TYPE_PARAMETER => (Icon::Grid, ColourRole::Type),
+        CompletionItemKind::MODULE => (Icon::Import, ColourRole::Type),
+        CompletionItemKind::KEYWORD => (Icon::Code1, ColourRole::Keyword),
+        CompletionItemKind::OPERATOR => (Icon::Plus, ColourRole::Keyword),
+        CompletionItemKind::FIELD | CompletionItemKind::PROPERTY => {
+            (Icon::Key, ColourRole::Property)
+        }
+        CompletionItemKind::VARIABLE => (Icon::CornersOfBox, ColourRole::Property),
+        CompletionItemKind::CONSTANT => (Icon::Lock, ColourRole::Constant),
+        CompletionItemKind::ENUM_MEMBER => (Icon::BulletedListBlock, ColourRole::Constant),
+        CompletionItemKind::VALUE | CompletionItemKind::UNIT => (Icon::Hash, ColourRole::Constant),
+        CompletionItemKind::COLOR => (Icon::PaintBrush, ColourRole::Constant),
+        CompletionItemKind::SNIPPET => (Icon::TextBlock, ColourRole::Muted),
+        CompletionItemKind::FILE => (Icon::File, ColourRole::Muted),
+        CompletionItemKind::FOLDER => (Icon::Folder, ColourRole::Muted),
+        CompletionItemKind::REFERENCE => (Icon::Link, ColourRole::Muted),
+        CompletionItemKind::TEXT => (Icon::TextInput, ColourRole::Muted),
+        _ => (Icon::Circle, ColourRole::Muted),
     }
 }
 

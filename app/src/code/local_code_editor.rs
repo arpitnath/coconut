@@ -33,6 +33,7 @@ use warp_core::r#async::debounce;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::theme::Fill as ThemeFill;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::render::model::{Decoration, LineCount};
@@ -66,7 +67,7 @@ use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
-use crate::code::editor::model::HoverableLink;
+use crate::code::editor::model::{CodeEditorModel, HoverableLink};
 use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
@@ -1538,13 +1539,37 @@ impl LocalCodeEditorView {
         }
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
+        let syntax = CodeEditorModel::syntax_highlighting_color_map(app);
+        let muted: ColorU = theme.disabled_ui_text_color().into();
+        let icon_size = appearance.monospace_font_size();
 
         let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         for ((row, item, selected), mouse_state) in
             menu.visible_rows().zip(&self.completion_row_mouse_states)
         {
+            let (icon, role) = completion::icon_for_kind(item.kind);
+            let icon_color = match role {
+                completion::ColourRole::Function => syntax.function_color,
+                completion::ColourRole::Type => syntax.type_color,
+                completion::ColourRole::Keyword => syntax.keyword_color,
+                completion::ColourRole::Property => syntax.property_color,
+                completion::ColourRole::Constant => syntax.number_color,
+                completion::ColourRole::Muted => muted,
+            };
             let mut line = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Container::new(
+                        ConstrainedBox::new(
+                            icon.to_warpui_icon(ThemeFill::Solid(icon_color)).finish(),
+                        )
+                        .with_width(icon_size)
+                        .with_height(icon_size)
+                        .finish(),
+                    )
+                    .with_margin_right(6.)
+                    .finish(),
+                )
                 .with_child(
                     Text::new_inline(
                         item.label.clone(),

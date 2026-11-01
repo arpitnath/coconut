@@ -1400,7 +1400,7 @@ impl CodeEditorModel {
         }
     }
 
-    fn syntax_highlighting_color_map(ctx: &mut ModelContext<Self>) -> ColorMap {
+    pub fn syntax_highlighting_color_map(ctx: &AppContext) -> ColorMap {
         let appearance = Appearance::as_ref(ctx);
         let colors = appearance.theme().terminal_colors();
         let normal = colors.normal;

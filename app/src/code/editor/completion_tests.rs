@@ -1,11 +1,13 @@
 use lsp_types::{
-    CompletionItem, CompletionTextEdit, Documentation, InsertTextFormat, Position, Range, TextEdit,
+    CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation, InsertTextFormat,
+    Position, Range, TextEdit,
 };
 use string_offset::CharOffset;
+use warp_core::ui::icons::Icon;
 
 use super::{
-    CompletionMenu, VISIBLE_ROWS, cursor_after_insertion, edit_range, insertion_text,
-    merge_resolved_item, rank, strip_snippet,
+    ColourRole, CompletionMenu, VISIBLE_ROWS, cursor_after_insertion, edit_range, icon_for_kind,
+    insertion_text, merge_resolved_item, rank, strip_snippet,
 };
 
 fn item(label: &str) -> CompletionItem {
@@ -257,4 +259,37 @@ fn resolve_targets_the_selection_once_and_drops_stale_answers() {
     menu.receive(requery.id, vec![item("a")], false);
     assert!(!menu.merge_resolved(key, Some(item("a"))), "stale list");
     assert!(menu.resolve_target().is_some());
+}
+
+#[test]
+fn icon_for_kind_colours_by_syntax_role() {
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::METHOD)),
+        (Icon::Code2, ColourRole::Function)
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FUNCTION)),
+        icon_for_kind(Some(CompletionItemKind::METHOD))
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::INTERFACE)).1,
+        ColourRole::Type
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::KEYWORD)).1,
+        ColourRole::Keyword
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FIELD)).1,
+        ColourRole::Property
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::SNIPPET)).1,
+        ColourRole::Muted
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FOLDER)),
+        (Icon::Folder, ColourRole::Muted)
+    );
+    assert_eq!(icon_for_kind(None), (Icon::Circle, ColourRole::Muted));
 }
