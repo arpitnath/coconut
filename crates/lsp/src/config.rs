@@ -342,6 +342,13 @@ fn default_client_capabilities() -> ClientCapabilities {
                     // send plain text when told snippets are unsupported.
                     snippet_support: Some(false),
                     documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                    resolve_support: Some(lsp_types::CompletionItemCapabilityResolveSupport {
+                        properties: vec![
+                            "documentation".to_string(),
+                            "detail".to_string(),
+                            "additionalTextEdits".to_string(),
+                        ],
+                    }),
                     ..Default::default()
                 }),
                 context_support: Some(true),

@@ -1,19 +1,6 @@
-use std::ops::Not;
 use std::path::PathBuf;
 
-use anyhow::anyhow;
-use grep::printer::JSONBuilder;
-use grep::regex::RegexMatcherBuilder;
-use grep::searcher::{BinaryDetection, SearcherBuilder};
-use ignore::{WalkBuilder, WalkState};
 use string_offset::ByteOffset;
-
-/// Maximum line length (in bytes) the ripgrep searcher will tolerate.
-/// Files containing lines longer than this are skipped, preventing
-/// unbounded memory growth from minified or generated files.
-/// Only applied in single-line mode; multiline search needs the full file
-/// in memory so the limit would be per-file rather than per-line.
-const SEARCHER_LINE_HEAP_LIMIT: usize = 64 * 1024;
 
 /// A single submatch span within a matched line.
 #[derive(Clone, Debug)]
@@ -33,233 +20,231 @@ pub struct Match {
     pub submatches: Vec<Submatch>,
 }
 
-/// Entry point for the ripgrep subprocess.
-///
-/// Runs a ripgrep search in-process and writes JSON results to stdout.
-/// The main Warp process spawns this via the `ripgrep-search` CLI
-/// subcommand and reads the JSON output.
-pub fn run_search_subprocess(
-    patterns: &[String],
-    paths: Vec<PathBuf>,
-    ignore_case: bool,
-    multiline: bool,
-    #[cfg_attr(not(unix), allow(unused_variables))] parent_pid: Option<u32>,
-) -> anyhow::Result<()> {
-    #[cfg(unix)]
-    crate::monitor_parent_and_exit_on_change(parent_pid);
-
-    if patterns.is_empty() {
-        return Err(anyhow!("No patterns specified"));
-    }
-    if paths.is_empty() {
-        return Err(anyhow!("No paths specified"));
-    }
-
-    let mut matcher_builder = RegexMatcherBuilder::new();
-    matcher_builder.case_insensitive(ignore_case);
-    if multiline {
-        matcher_builder.line_terminator(None);
-    }
-    let matcher = matcher_builder.build_many(patterns)?;
-
-    let stdout = std::sync::Mutex::new(std::io::stdout());
-
-    let mut walker_builder = WalkBuilder::new(&paths[0]);
-    for path in paths.iter().skip(1) {
-        walker_builder.add(path);
-    }
-    let walker = walker_builder.build_parallel();
-
-    walker.run(|| {
-        let matcher = matcher.clone();
-        let stdout = &stdout;
-
-        // Allocate once per thread and reuse across entries.
-        let mut buf = Vec::new();
-        let mut searcher = SearcherBuilder::new()
-            .binary_detection(BinaryDetection::quit(b'\x00'))
-            .line_number(true)
-            .multi_line(multiline)
-            .heap_limit(multiline.not().then_some(SEARCHER_LINE_HEAP_LIMIT))
-            .build();
-
-        Box::new(move |entry| {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(err) => {
-                    log::warn!("ripgrep walk error: {err}");
-                    return WalkState::Continue;
-                }
-            };
-
-            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                return WalkState::Continue;
-            }
-
-            // Search into the thread-local buffer, then flush the
-            // complete JSON lines to stdout under a lock so that
-            // output from parallel threads never interleaves.
-            buf.clear();
-            let mut printer = JSONBuilder::new().build(std::io::Cursor::new(&mut buf));
-
-            if let Err(err) = searcher.search_path(
-                &matcher,
-                entry.path(),
-                printer.sink_with_path(&matcher, entry.path()),
-            ) {
-                log::warn!(
-                    "ripgrep search error for {}: {}",
-                    entry.path().display(),
-                    err
-                );
-            }
-
-            if !buf.is_empty() {
-                let Ok(mut out) = stdout.lock() else {
-                    // Mutex poisoned — another search thread panicked.
-                    return WalkState::Quit;
-                };
-                use std::io::Write;
-                if out.write_all(&buf).is_err() {
-                    // Stdout pipe is broken (parent likely cancelled the
-                    // search), so stop walking.
-                    return WalkState::Quit;
-                }
-            }
-
-            WalkState::Continue
-        })
-    });
-
-    Ok(())
+/// What to search for and which files to consider.
+#[derive(Clone, Debug, Default)]
+pub struct SearchOptions {
+    pub pattern: String,
+    /// When false, `pattern` is matched literally.
+    pub regex: bool,
+    /// When false, case is smart: insensitive unless the pattern has an uppercase letter.
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub multiline: bool,
+    /// Gitignore-style globs; when non-empty, only matching files are searched.
+    pub include: Vec<String>,
+    /// Gitignore-style globs for files to skip.
+    pub exclude: Vec<String>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-mod process_impl {
-    use std::path::PathBuf;
-    use std::process::Stdio;
+mod engine {
+    use std::collections::HashMap;
+    use std::io;
+    use std::ops::Not;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use futures::StreamExt as _;
-    use futures::io::{AsyncBufReadExt as _, BufReader};
+    use async_channel::Sender;
     use futures::stream::Stream;
+    use grep::matcher::Matcher as _;
+    use grep::regex::{RegexMatcher, RegexMatcherBuilder};
+    use grep::searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkMatch};
+    use ignore::overrides::{Override, OverrideBuilder};
+    use ignore::{WalkBuilder, WalkState};
+    use string_offset::ByteOffset;
 
-    use super::{Match, Submatch};
-    use crate::types::RipgrepMessage;
+    use super::{Match, SearchOptions, Submatch};
 
-    /// Searches `paths` for lines matching `patterns` and returns all results.
-    ///
-    /// Spawns a child process that runs the ripgrep search, collects every
-    /// match, and returns them once the search is complete.
-    ///
-    /// For incremental results, use [`search_streaming`] instead.
-    pub async fn search(
-        patterns: &[String],
-        paths: &[PathBuf],
-        ignore_case: bool,
-        multiline: bool,
-    ) -> anyhow::Result<Vec<Match>> {
-        let stream = search_streaming(patterns, paths, ignore_case, multiline)?;
-        Ok(stream.collect().await)
+    /// Maximum line length (in bytes) the searcher will tolerate.
+    /// Files containing lines longer than this are skipped, preventing
+    /// unbounded memory growth from minified or generated files.
+    /// Only applied in single-line mode; multiline search needs the full file
+    /// in memory so the limit would be per-file rather than per-line.
+    const SEARCHER_LINE_HEAP_LIMIT: usize = 64 * 1024;
+
+    const CHANNEL_CAPACITY: usize = 1024;
+
+    /// File contents that replace what is on disk, keyed by path (e.g. unsaved editor buffers).
+    pub type Overlay = HashMap<PathBuf, String>;
+
+    fn build_matcher(options: &SearchOptions) -> anyhow::Result<RegexMatcher> {
+        let mut builder = RegexMatcherBuilder::new();
+        builder
+            .fixed_strings(!options.regex)
+            .word(options.whole_word)
+            .multi_line(true);
+        if options.case_sensitive {
+            builder.case_insensitive(false);
+        } else {
+            builder.case_smart(true);
+        }
+        if !options.multiline {
+            builder.line_terminator(Some(b'\n'));
+        }
+        Ok(builder.build(&options.pattern)?)
     }
 
-    /// Searches `paths` for lines matching `patterns`, returning a stream
-    /// of matches as they are found.
-    ///
-    /// This is the preferred entry point when responsiveness matters (e.g.
-    /// the global search UI). The caller controls batching and throttling.
-    pub fn search_streaming(
-        patterns: &[String],
-        paths: &[PathBuf],
-        ignore_case: bool,
-        multiline: bool,
-    ) -> anyhow::Result<impl Stream<Item = Match>> {
-        let child = spawn_search_process(patterns, paths, ignore_case, multiline)?;
-        Ok(match_stream_from_child(child))
+    fn build_overrides(root: &Path, options: &SearchOptions) -> anyhow::Result<Override> {
+        let mut builder = OverrideBuilder::new(root);
+        for glob in &options.include {
+            builder.add(glob)?;
+        }
+        for glob in &options.exclude {
+            builder.add(&format!("!{glob}"))?;
+        }
+        Ok(builder.build()?)
     }
 
-    /// Spawns the warp CLI with the `ripgrep-search` subcommand.
-    fn spawn_search_process(
-        patterns: &[String],
-        paths: &[PathBuf],
-        ignore_case: bool,
-        multiline: bool,
-    ) -> Result<async_process::Child, std::io::Error> {
-        let current_exe = std::env::current_exe()?;
-        let mut cmd = command::r#async::Command::new(current_exe);
-
-        cmd.arg(warp_cli::ripgrep_search_subcommand())
-            .arg(warp_cli::parent_flag());
-
-        if ignore_case {
-            cmd.arg("--ignore-case");
-        }
-
-        if multiline {
-            cmd.arg("--multiline");
-        }
-
-        for pattern in patterns {
-            cmd.arg(pattern);
-        }
-
-        for path in paths {
-            cmd.arg(path);
-        }
-
-        cmd.kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped());
-
-        cmd.spawn()
+    struct MatchSink<'a> {
+        matcher: &'a RegexMatcher,
+        path: &'a Path,
+        tx: &'a Sender<Match>,
+        sent: &'a AtomicUsize,
     }
 
-    /// Turns a child process (with piped stdout) into a stream of parsed matches.
-    fn match_stream_from_child(mut child: async_process::Child) -> impl Stream<Item = Match> {
-        let stdout = child
-            .stdout
-            .take()
-            .expect("spawn_search_process must pipe stdout");
-        let reader = BufReader::new(stdout);
+    impl Sink for MatchSink<'_> {
+        type Error = io::Error;
 
-        futures::stream::unfold((reader, child), |(mut reader, child)| async move {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) | Err(_) => return None,
-                    Ok(_) => {}
-                }
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<RipgrepMessage>(&line) {
-                    Ok(RipgrepMessage::Match { data }) => {
-                        let submatches = data
-                            .submatches
-                            .into_iter()
-                            .map(|s| Submatch {
-                                byte_start: s.start,
-                                byte_end: s.end,
-                            })
-                            .collect();
-                        let m = Match {
-                            file_path: PathBuf::from(data.path.text),
-                            line_number: data.line_number,
-                            line_text: data.lines.text,
-                            submatches,
-                        };
-                        return Some((m, (reader, child)));
-                    }
-                    Ok(RipgrepMessage::Begin | RipgrepMessage::End) => continue,
-                    Err(err) => {
-                        log::warn!("ripgrep: failed to parse JSON line: {err}");
-                        continue;
-                    }
-                }
+        fn matched(&mut self, _: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, io::Error> {
+            let bytes = mat.bytes();
+            let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+            let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+            let Ok(line_text) = std::str::from_utf8(bytes) else {
+                return Ok(true);
+            };
+            let mut submatches = Vec::new();
+            self.matcher
+                .find_iter(bytes, |m| {
+                    submatches.push(Submatch {
+                        byte_start: ByteOffset::from(m.start()),
+                        byte_end: ByteOffset::from(m.end()),
+                    });
+                    true
+                })
+                .map_err(io::Error::other)?;
+            let sent = self.tx.send_blocking(Match {
+                file_path: self.path.to_path_buf(),
+                line_number: mat.line_number().unwrap_or(0) as u32,
+                line_text: line_text.to_owned(),
+                submatches,
+            });
+            if sent.is_err() {
+                return Ok(false);
             }
+            self.sent.fetch_add(1, Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    /// A validated search, ready to run.
+    struct Prepared {
+        matcher: RegexMatcher,
+        roots: Vec<(PathBuf, Override)>,
+    }
+
+    fn prepare(options: &SearchOptions, roots: &[PathBuf]) -> anyhow::Result<Prepared> {
+        Ok(Prepared {
+            matcher: build_matcher(options)?,
+            roots: roots
+                .iter()
+                .map(|root| Ok((root.clone(), build_overrides(root, options)?)))
+                .collect::<anyhow::Result<_>>()?,
         })
+    }
+
+    fn run(
+        prepared: Prepared,
+        options: &SearchOptions,
+        overlay: &Overlay,
+        tx: &Sender<Match>,
+    ) -> usize {
+        let Prepared { matcher, roots } = prepared;
+        let sent = AtomicUsize::new(0);
+        // ponytail: roots are walked one after another; walk them concurrently if multi-root search gets slow.
+        for (root, overrides) in roots {
+            if tx.is_closed() {
+                break;
+            }
+            let walker = WalkBuilder::new(root)
+                .require_git(false)
+                .overrides(overrides)
+                .build_parallel();
+            walker.run(|| {
+                let matcher = &matcher;
+                let sent = &sent;
+                let mut searcher = SearcherBuilder::new()
+                    .binary_detection(BinaryDetection::quit(b'\x00'))
+                    .line_number(true)
+                    .multi_line(options.multiline)
+                    .heap_limit(options.multiline.not().then_some(SEARCHER_LINE_HEAP_LIMIT))
+                    .build();
+                Box::new(move |entry| {
+                    if tx.is_closed() {
+                        return WalkState::Quit;
+                    }
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(err) => {
+                            log::warn!("search walk error: {err}");
+                            return WalkState::Continue;
+                        }
+                    };
+                    if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                        return WalkState::Continue;
+                    }
+                    let path = entry.path();
+                    let mut sink = MatchSink {
+                        matcher,
+                        path,
+                        tx,
+                        sent,
+                    };
+                    let result = match overlay.get(path) {
+                        Some(text) => searcher.search_slice(matcher, text.as_bytes(), &mut sink),
+                        None => searcher.search_path(matcher, path, &mut sink),
+                    };
+                    if let Err(err) = result {
+                        log::warn!("search error for {}: {err}", path.display());
+                    }
+                    WalkState::Continue
+                })
+            });
+        }
+        sent.into_inner()
+    }
+
+    /// Searches `roots` with a parallel, gitignore-aware walk, sending each
+    /// match to `tx`. Files in `overlay` are searched from memory instead of
+    /// disk. Stops early once `tx` is closed. Returns the number of matches sent.
+    pub fn search_blocking(
+        options: &SearchOptions,
+        roots: &[PathBuf],
+        overlay: &Overlay,
+        tx: &Sender<Match>,
+    ) -> anyhow::Result<usize> {
+        Ok(run(prepare(options, roots)?, options, overlay, tx))
+    }
+
+    /// Validates the search, then runs it on a background thread and returns
+    /// a stream of matches. Dropping the stream cancels the search.
+    pub fn search_streaming(
+        options: SearchOptions,
+        roots: &[PathBuf],
+        overlay: Arc<Overlay>,
+    ) -> anyhow::Result<impl Stream<Item = Match> + use<>> {
+        let prepared = prepare(&options, roots)?;
+        let (tx, rx) = async_channel::bounded(CHANNEL_CAPACITY);
+        std::thread::Builder::new()
+            .name("project-search".to_owned())
+            .spawn(move || run(prepared, &options, &overlay, &tx))?;
+        Ok(rx)
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use process_impl::{search, search_streaming};
+pub use engine::{Overlay, search_blocking, search_streaming};
+
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod tests;

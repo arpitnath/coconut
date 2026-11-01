@@ -297,3 +297,17 @@ fn icon_avatar(icon: Icon, appearance: &Appearance) -> Avatar {
     )
     .with_style(style::subject_avatar_styles(appearance))
 }
+
+/// How the user opened the Warp Drive sharing dialog.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SharingDialogSource {
+    PaneHeader,
+    CommandPalette,
+    DriveIndex,
+    StartedSessionShare,
+    InviteeRequest,
+    InheritedPermission,
+    OnboardingBlock,
+    ConversationList,
+    AIBlockContextMenu,
+}

@@ -15,7 +15,6 @@ pub mod command_parser;
 pub mod export_workflow;
 pub mod info_box;
 pub mod local_workflows;
-pub mod manager;
 pub mod workflow;
 pub mod workflow_enum;
 pub mod workflow_view;

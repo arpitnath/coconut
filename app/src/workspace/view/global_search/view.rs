@@ -11,7 +11,6 @@ use pathfinder_geometry::vector::vec2f;
 use remote_server::HostId;
 use string_offset::{ByteOffset, CharCounter};
 use warp_core::r#async::debounce;
-use warp_core::send_telemetry_from_ctx;
 use warp_core::ui::Icon;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
@@ -40,7 +39,6 @@ use warpui::{
     ViewHandle, WeakViewHandle,
 };
 
-use crate::TelemetryEvent;
 use crate::code::icon_from_file_path;
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::editor::{
@@ -107,6 +105,9 @@ pub enum GlobalSearchAction {
     FocusResultsList,
     ToggleRegexSearch,
     ToggleCaseSensitivity,
+    ToggleWholeWord,
+    FocusIncludeEditor,
+    FocusExcludeEditor,
 }
 
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -344,6 +345,12 @@ pub struct GlobalSearchView {
     regex_button: ViewHandle<ActionButton>,
     case_sensitivity_enabled: bool,
     case_sensitivity_button: ViewHandle<ActionButton>,
+    whole_word_enabled: bool,
+    whole_word_button: ViewHandle<ActionButton>,
+    include_editor: ViewHandle<EditorView>,
+    exclude_editor: ViewHandle<EditorView>,
+    /// Set when a glob field changed, so the next debounced run is not skipped.
+    globs_changed: bool,
 }
 
 impl Entity for GlobalSearchView {
@@ -502,6 +509,21 @@ impl TypedActionView for GlobalSearchView {
                     button.set_active(self.case_sensitivity_enabled, ctx);
                 });
                 self.rerun_search_from_query(ctx, true);
+            }
+            GlobalSearchAction::ToggleWholeWord => {
+                self.whole_word_enabled = !self.whole_word_enabled;
+                self.whole_word_button.update(ctx, |button, ctx| {
+                    button.set_active(self.whole_word_enabled, ctx);
+                });
+                self.rerun_search_from_query(ctx, true);
+            }
+            GlobalSearchAction::FocusIncludeEditor => {
+                self.set_query_mode_state(ctx);
+                ctx.focus(&self.include_editor);
+            }
+            GlobalSearchAction::FocusExcludeEditor => {
+                self.set_query_mode_state(ctx);
+                ctx.focus(&self.exclude_editor);
             }
         }
     }
@@ -676,6 +698,23 @@ impl GlobalSearchView {
                 })
         });
 
+        let whole_word_button = ctx.add_typed_action_view(|_ctx| {
+            ActionButton::new_with_boxed_theme("ab", Arc::new(NakedTheme))
+                .with_tooltip("Toggle Whole Word")
+                .with_size(ButtonSize::Small)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(GlobalSearchAction::ToggleWholeWord);
+                })
+        });
+
+        let include_editor = Self::add_glob_editor("Files to include, e.g. *.rs, src/**", ctx);
+        let exclude_editor = Self::add_glob_editor("Files to exclude", ctx);
+        for editor in [&include_editor, &exclude_editor] {
+            ctx.subscribe_to_view(editor, |me, _handle, event, ctx| {
+                me.handle_glob_editor_event(event, ctx);
+            });
+        }
+
         let regex_button = ctx.add_typed_action_view(|_ctx| {
             ActionButton::new_with_boxed_theme(String::new(), Arc::new(NakedTheme))
                 .with_icon(UiIcon::Regex)
@@ -721,7 +760,58 @@ impl GlobalSearchView {
             regex_button,
             case_sensitivity_enabled: false,
             case_sensitivity_button,
+            whole_word_enabled: false,
+            whole_word_button,
+            include_editor,
+            exclude_editor,
+            globs_changed: false,
         }
+    }
+
+    fn add_glob_editor(
+        placeholder: &'static str,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<EditorView> {
+        ctx.add_typed_action_view(|ctx| {
+            let appearance = Appearance::as_ref(ctx);
+            let options = EditorOptions {
+                text: TextOptions::ui_text(Some(12.), appearance),
+                select_all_on_focus: true,
+                clear_selections_on_blur: true,
+                propagate_horizontal_navigation_keys: PropagateHorizontalNavigationKeys::Always,
+                single_line: true,
+                ..Default::default()
+            };
+            let mut editor = EditorView::new(options, ctx);
+            editor.set_placeholder_text(placeholder, ctx);
+            editor
+        })
+    }
+
+    fn handle_glob_editor_event(&mut self, event: &EditorEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            EditorEvent::Edited(_)
+            | EditorEvent::BufferReplaced
+            | EditorEvent::BufferReinitialized => {
+                self.globs_changed = true;
+                self.notify_query_changed();
+            }
+            EditorEvent::Enter => {
+                self.rerun_search_from_query(ctx, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn globs(editor: &ViewHandle<EditorView>, ctx: &AppContext) -> Vec<String> {
+        editor
+            .as_ref(ctx)
+            .buffer_text(ctx)
+            .split(',')
+            .map(str::trim)
+            .filter(|glob| !glob.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn on_left_panel_focused(
@@ -901,7 +991,7 @@ impl GlobalSearchView {
             return;
         }
 
-        let should_run_search = if force {
+        let should_run_search = if force || self.globs_changed {
             true
         } else {
             match self.last_searched_pattern.as_deref() {
@@ -915,8 +1005,11 @@ impl GlobalSearchView {
         }
 
         self.last_searched_pattern = Some(pattern.clone());
+        self.globs_changed = false;
 
         let roots = self.search_roots.clone();
+        let include = Self::globs(&self.include_editor, ctx);
+        let exclude = Self::globs(&self.exclude_editor, ctx);
         self.find_model.update(ctx, |model, model_ctx| {
             model.run_search(
                 pattern.clone(),
@@ -924,6 +1017,9 @@ impl GlobalSearchView {
                 SearchConfig {
                     use_regex: self.regex_search_enabled,
                     use_case_sensitivity: self.case_sensitivity_enabled,
+                    whole_word: self.whole_word_enabled,
+                    include,
+                    exclude,
                 },
                 model_ctx,
             );
@@ -936,8 +1032,6 @@ impl GlobalSearchView {
                 search_id,
                 remote_host_count,
             } => {
-                send_telemetry_from_ctx!(TelemetryEvent::GlobalSearchQueryStarted, ctx);
-
                 self.current_search_id = Some(*search_id);
                 self.search_started_at = Some(Instant::now());
                 self.active_search_remote_host_count = *remote_host_count;
@@ -972,8 +1066,8 @@ impl GlobalSearchView {
                 search_id,
                 total_match_count,
                 capped,
-                local_source_failed,
-                remote_source_failures,
+                local_source_failed: _,
+                remote_source_failures: _,
             } => {
                 if Some(*search_id) != self.current_search_id {
                     return;
@@ -983,19 +1077,7 @@ impl GlobalSearchView {
                 self.total_match_count = *total_match_count;
                 self.capped_matches |= capped;
 
-                if let Some(started_at) = self.search_started_at.take() {
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::GlobalSearchQueryCompleted {
-                            duration_ms: started_at.elapsed().as_millis() as u64,
-                            remote_host_count: self.active_search_remote_host_count,
-                            total_match_count: *total_match_count,
-                            capped: self.capped_matches,
-                            local_source_failed: *local_source_failed,
-                            remote_source_failures: *remote_source_failures,
-                        },
-                        ctx
-                    );
-                }
+                self.search_started_at = None;
                 ctx.notify();
             }
             GlobalSearchEvent::Failed { search_id, error } => {
@@ -2115,6 +2197,8 @@ impl View for GlobalSearchView {
                 .finish(),
             );
         editor_row.add_child(case_sensitivity_button);
+        editor_row
+            .add_child(Container::new(ChildView::new(&self.whole_word_button).finish()).finish());
         editor_row.add_child(regex_button);
         let editor_row = editor_row.finish();
 
@@ -2133,10 +2217,39 @@ impl View for GlobalSearchView {
             })
             .finish();
 
+        let glob_row = |editor: &ViewHandle<EditorView>, focus: GlobalSearchAction| {
+            let row = Flex::row()
+                .with_child(
+                    Shrinkable::new(1.0, Clipped::new(ChildView::new(editor).finish()).finish())
+                        .finish(),
+                )
+                .finish();
+            let container = Container::new(row)
+                .with_padding(Padding::uniform(6.))
+                .with_border(Border::all(BORDER_WIDTH).with_border_fill(theme.surface_3()))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(BORDER_RADIUS)))
+                .with_margin_bottom(4.)
+                .finish();
+            EventHandler::new(container)
+                .on_left_mouse_down(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(focus.clone());
+                    DispatchEventResult::StopPropagation
+                })
+                .finish()
+        };
+
         let mut header_column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_child(search_label)
-            .with_child(query_row);
+            .with_child(query_row)
+            .with_child(glob_row(
+                &self.include_editor,
+                GlobalSearchAction::FocusIncludeEditor,
+            ))
+            .with_child(glob_row(
+                &self.exclude_editor,
+                GlobalSearchAction::FocusExcludeEditor,
+            ));
 
         let files = self.unique_match_count();
         let file_word = if files == 1 { "file" } else { "files" };

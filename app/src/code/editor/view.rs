@@ -32,7 +32,7 @@ use warp_editor::render::element::{
 };
 use warp_editor::render::model::{
     AutoScrollMode, BlockSpacing, CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES, Decoration,
-    ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
+    DecorationLayer, ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
 };
 use warp_editor::search::{MATCH_FILL, SELECTED_MATCH_FILL, SearchEvent, Searcher};
 use warp_util::content_version::ContentVersion;
@@ -847,7 +847,7 @@ impl CodeEditorView {
         };
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(search_decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, search_decorations, ctx);
             });
         });
 
@@ -929,7 +929,7 @@ impl CodeEditorView {
 
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, decorations, ctx);
             });
         });
     }
@@ -942,7 +942,7 @@ impl CodeEditorView {
     ) {
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Diagnostics, decorations, ctx);
             });
         });
     }
@@ -970,6 +970,17 @@ impl CodeEditorView {
             bounds.origin() + vec2f(gutter_offset, 0.0),
             bounds.size(),
         ))
+    }
+
+    /// The viewport width in pixels, including the gutter, matching `character_bounds_in_viewport`.
+    pub fn viewport_width(&self, app: &AppContext) -> f32 {
+        let render_state = self.model.as_ref(app).render_state().as_ref(app);
+        let gutter = if self.display_options.show_line_numbers {
+            super::element::GUTTER_WIDTH
+        } else {
+            0.0
+        };
+        render_state.viewport().width().as_f32() + gutter
     }
 
     /// Returns the current viewport height in pixels, or None if not yet laid out.
@@ -1104,11 +1115,7 @@ impl CodeEditorView {
 
         match event {
             FindViewEvent::CloseFindBar => {
-                // If vim mode is enabled and there is a selected search match, move the cursor
-                // to the start of that match before closing the find bar.
-                if self.vim_mode_enabled(ctx) {
-                    self.move_cursor_to_selected_match(ctx);
-                }
+                self.move_cursor_to_selected_match(ctx);
                 self.close_find_bar(true, ctx);
             }
             FindViewEvent::Update { query } => {
@@ -2404,6 +2411,19 @@ impl CodeEditorView {
         }
         ctx.emit(CodeEditorEvent::CompletionMenuChanged);
         ctx.notify();
+    }
+
+    /// Delivers a `completionItem/resolve` answer for the item `key` names.
+    pub fn merge_resolved_completion(
+        &mut self,
+        key: completion::ResolveKey,
+        resolved: Option<lsp_types::CompletionItem>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.completion.merge_resolved(key, resolved) {
+            ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+            ctx.notify();
+        }
     }
 
     fn text_between(&self, range: Range<CharOffset>, ctx: &AppContext) -> String {

@@ -77,20 +77,19 @@ fn set_local_onboarding_completed(app: &mut App, completed: bool) {
 }
 
 #[test]
-fn account_first_requires_login_even_without_ai_or_drive_settings() {
+fn account_first_requires_login_even_without_ai_settings() {
     let _account_first = FeatureFlag::AccountFirstOnboarding.override_enabled(true);
 
-    assert!(requires_post_onboarding_login(false, false, false));
-    assert!(!requires_post_onboarding_login(true, false, false));
+    assert!(requires_post_onboarding_login(false, false));
+    assert!(!requires_post_onboarding_login(true, false));
 }
 
 #[test]
 fn fallback_flow_only_requires_login_for_account_backed_settings() {
     let _account_first = FeatureFlag::AccountFirstOnboarding.override_enabled(false);
 
-    assert!(!requires_post_onboarding_login(false, false, false));
-    assert!(requires_post_onboarding_login(false, true, false));
-    assert!(requires_post_onboarding_login(false, false, true));
+    assert!(!requires_post_onboarding_login(false, false));
+    assert!(requires_post_onboarding_login(false, true));
 }
 
 #[test]
@@ -112,33 +111,24 @@ fn account_first_classes_route_to_paid_or_the_expected_offer() {
 #[test]
 fn account_first_completion_metadata_matches_terminal_outcomes() {
     let cases = [
-        (
-            AccountFirstCompletion::AccountSkipped,
-            "account_skipped",
-            None,
-            false,
-        ),
+        (AccountFirstCompletion::AccountSkipped, None, false),
         (
             AccountFirstCompletion::PaidTeam,
-            "paid_team",
             Some(FtueAccountClass::Paid),
             true,
         ),
         (
             AccountFirstCompletion::FreeIcpSetupLater,
-            "free_icp_setup_later",
             Some(FtueAccountClass::FreeIcp),
             true,
         ),
         (
             AccountFirstCompletion::FreeStandardSetupLater,
-            "free_standard_setup_later",
             Some(FtueAccountClass::FreeStandard),
             true,
         ),
         (
             AccountFirstCompletion::FreeStandardCreditsPurchased,
-            "free_standard_credits_purchased",
             // Buying one-time credits does not put the user on a plan, so they
             // stay free-standard.
             Some(FtueAccountClass::FreeStandard),
@@ -146,14 +136,12 @@ fn account_first_completion_metadata_matches_terminal_outcomes() {
         ),
         (
             AccountFirstCompletion::UpgradeCompleted,
-            "upgrade_completed",
             Some(FtueAccountClass::Paid),
             true,
         ),
     ];
 
-    for (completion, completion_type, account_class, starts_agent_tutorial) in cases {
-        assert_eq!(completion.completion_type(), completion_type);
+    for (completion, account_class, starts_agent_tutorial) in cases {
         assert_eq!(completion.account_class(), account_class);
         assert_eq!(completion.starts_agent_tutorial(), starts_agent_tutorial);
     }
@@ -167,7 +155,6 @@ fn refreshing_pending_onboarding_choices_replaces_stale_settings() {
             show_conversation_history: false,
             show_project_explorer: true,
             show_global_search: false,
-            show_warp_drive: false,
             show_code_review_button: true,
         }),
         cli_agent_toolbar_enabled: true,
@@ -371,10 +358,11 @@ fn test_show_needs_sso_link_view_blocks_pre_terminal_onboarding_states() {
 
         fn workspace_target(app: &mut App) -> (AuthOnboardingTarget, EntityId) {
             let global_resource_handles = GlobalResourceHandles::mock(app);
-            let marker = global_resource_handles.tips_completed.id();
+            let marker = global_resource_handles
+                .user_default_shell_unsupported_banner_model_handle
+                .id();
             let target = AuthOnboardingTarget::Workspace(Box::new(WorkspaceArgs {
                 global_resource_handles,
-                server_time: None,
                 workspace_setting: NewWorkspaceSource::Empty {
                     previous_active_window: None,
                     shell: None,
@@ -392,7 +380,9 @@ fn test_show_needs_sso_link_view_blocks_pre_terminal_onboarding_states() {
             match state {
                 AuthOnboardingState::NeedsSsoLink(AuthOnboardingTarget::Workspace(args)) => {
                     assert_eq!(
-                        args.global_resource_handles.tips_completed.id(),
+                        args.global_resource_handles
+                            .user_default_shell_unsupported_banner_model_handle
+                            .id(),
                         marker,
                         "{case}: the pre-login target must be preserved"
                     );
@@ -501,7 +491,6 @@ fn assert_pending_workspace_retargeted(
 fn pending_workspace_args(app: &mut App) -> Box<WorkspaceArgs> {
     Box::new(WorkspaceArgs {
         global_resource_handles: GlobalResourceHandles::mock(app),
-        server_time: None,
         workspace_setting: NewWorkspaceSource::Empty {
             previous_active_window: None,
             shell: None,

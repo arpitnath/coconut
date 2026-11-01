@@ -91,7 +91,6 @@ impl TuiLoginModel {
     pub fn record_login_url_copied(succeeded: bool, ctx: &mut AppContext) {
         let event =
             Self::handle(ctx).update(ctx, |model, _| model.telemetry.login_url_copied(succeeded));
-        send_tui_onboarding_event(event, ctx);
     }
 
     /// Records that the user exited while the authentication UI was visible.
@@ -100,13 +99,11 @@ impl TuiLoginModel {
             let phase = AbandonmentPhase::from_login_phase(&model.phase)?;
             model.telemetry.abandoned(phase)
         });
-        send_tui_onboarding_event(event, ctx);
     }
 
     /// Records that the terminal became usable after interactive authentication.
     pub fn record_terminal_shown(ctx: &mut AppContext) {
         let event = Self::handle(ctx).update(ctx, |model, _| model.telemetry.completed());
-        send_tui_onboarding_event(event, ctx);
     }
 
     /// Opens the current device-authorization URL.
@@ -134,7 +131,6 @@ impl TuiLoginModel {
         let event = TuiLoginModel::handle(ctx).update(ctx, |model, _| {
             model.telemetry.browser_launch(browser_opened)
         });
-        send_tui_onboarding_event(event, ctx);
         if !browser_opened {
             TuiLoginModel::handle(ctx).update(ctx, |model, _| {
                 if model.browser_flow == TuiAuthBrowserFlow::LogoutThenDeviceAuthorizationOpened {
@@ -258,7 +254,6 @@ fn handle_auth_manager_event(event: &AuthManagerEvent, ctx: &mut AppContext) {
         } => {
             let event = TuiLoginModel::handle(ctx)
                 .update(ctx, |model, _| model.telemetry.device_authorization_ready());
-            send_tui_onboarding_event(event, ctx);
             // Prefer the "complete" URL (device code pre-filled) for opening.
             let url_to_open = verification_url_complete
                 .as_deref()
@@ -298,7 +293,6 @@ fn handle_auth_manager_event(event: &AuthManagerEvent, ctx: &mut AppContext) {
         AuthManagerEvent::AuthFailed(err) => {
             let event = TuiLoginModel::handle(ctx)
                 .update(ctx, |model, _| model.telemetry.authentication_failed(err));
-            send_tui_onboarding_event(event, ctx);
             let should_finish_web_logout = matches!(
                 TuiLoginModel::as_ref(ctx).browser_flow,
                 TuiAuthBrowserFlow::LogoutThenDeviceAuthorizationPending
@@ -381,7 +375,6 @@ fn start_tui_device_login_with_entrypoint(
         ctx.emit(TuiLoginEvent::PhaseChanged);
         (true, Some(event))
     });
-    send_tui_onboarding_event(event, ctx);
     if should_authorize {
         authorize_device(ctx);
     }
@@ -406,7 +399,6 @@ fn set_logged_out_phase(ctx: &mut AppContext) {
         ctx.emit(TuiLoginEvent::LoggedOut);
         event
     });
-    send_tui_onboarding_event(Some(event), ctx);
 }
 
 /// Updates the shared [`TuiLoginModel`] phase and notifies observers, so the
@@ -425,12 +417,6 @@ fn set_login_phase(ctx: &mut AppContext, phase: TuiLoginPhase) {
             ctx.emit(TuiLoginEvent::LoggedIn);
         }
     });
-}
-
-fn send_tui_onboarding_event(event: Option<TuiOnboardingTelemetryEvent>, ctx: &mut AppContext) {
-    if let Some(event) = event {
-        warp_core::send_telemetry_from_app_ctx!(event, ctx);
-    }
 }
 
 #[cfg(test)]

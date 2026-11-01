@@ -167,9 +167,7 @@ pub use crate::ai::tui_api_keys::notify_tui_api_keys_changed;
 pub use crate::appearance::Appearance;
 pub use crate::auth::AuthStateProvider;
 pub use crate::banner::BannerState;
-pub use crate::changelog_model::{
-    ChangelogModel, ChangelogRequestType, ChangelogState, Event as ChangelogModelEvent,
-};
+pub use crate::changelog_model::{ChangelogModel, ChangelogState, Event as ChangelogModelEvent};
 pub use crate::code::DiffResult;
 pub use crate::code_review::git_repo_model::{
     GitRepoModels, GitRepoStatusModel, GitStatusMetadata,
@@ -195,7 +193,6 @@ pub use crate::server::server_api::ai::{
     AIClient, AgentConfigSnapshot, AttachmentInput, SpawnAgentRequest, SpawnAgentResponse,
 };
 pub use crate::server::team_scope::RequestTeamScope;
-pub use crate::server::telemetry::{SlashMenuSource, TelemetryEvent};
 pub use crate::settings::{AISettingsChangedEvent, InputSettings};
 pub use crate::terminal::alt_screen::{should_intercept_mouse, should_intercept_scroll};
 pub use crate::terminal::color::{Colors as TerminalColors, List as TerminalColorList};

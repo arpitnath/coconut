@@ -26,7 +26,6 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use futures::future::{Either, select};
-use warp_core::send_telemetry_from_ctx;
 use warp_errors::report_error;
 use warp_util::standardized_path::StandardizedPath;
 use warpui::{AppContext, EntityId, ModelHandle, SingletonEntity};
@@ -37,9 +36,7 @@ use super::{HandoffLaunchAttachments, PendingCloudLaunch};
 use crate::ai::agent::conversation::{AIConversation, AIConversationId};
 use crate::ai::agent::{CancellationReason, extract_user_query_mode};
 use crate::ai::ambient_agents::AmbientAgentTaskId;
-use crate::ai::ambient_agents::telemetry::{
-    CloudAgentTelemetryEvent, HandoffEntryPoint, HandoffInjectionPath, HandoffSurface,
-};
+use crate::ai::ambient_agents::telemetry::{HandoffEntryPoint, HandoffSurface};
 use crate::ai::blocklist::orchestration_topology::descendant_conversation_ids_in_spawn_order;
 use crate::ai::blocklist::{
     BlocklistAIContextModel, BlocklistAIController, BlocklistAIHistoryModel, PendingAttachment,
@@ -405,8 +402,8 @@ pub fn prepare_handoff(
         transfer_pending_attachments,
         environment_id: selected_environment_id,
         environment_required,
-        entry_point,
-        surface,
+        entry_point: _,
+        surface: _,
         cancellation_reason,
         require_in_progress_source,
     } = input;
@@ -560,26 +557,8 @@ pub fn prepare_handoff(
         worker_host: resolve_default_host_slug(&scope, ctx),
         ..Default::default()
     };
-    let snapshot_disabled = should_disable_snapshot(ctx);
-    let empty_prompt = prompt.is_empty();
-    let injection_path = if !empty_prompt {
-        HandoffInjectionPath::None
-    } else if source_conversation_active {
-        HandoffInjectionPath::Continue
-    } else {
-        HandoffInjectionPath::SnapshotRehydration
-    };
-    send_telemetry_from_ctx!(
-        CloudAgentTelemetryEvent::HandoffInitiated {
-            entry_point,
-            surface,
-            forked_existing_conversation: source_conversation.is_some(),
-            empty_prompt,
-            injection_path,
-        },
-        ctx
-    );
 
+    let snapshot_disabled = should_disable_snapshot(ctx);
     Ok(PendingHandoff {
         source_conversation,
         source_conversation_active,
@@ -647,6 +626,7 @@ pub enum HandoffCommitOutcome {
     Created(HandoffCreated),
 }
 
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub fn handoff_dispatch_error(issue: &CloudAgentStartupIssue) -> String {
     match issue {
         CloudAgentStartupIssue::Blocked(CloudAgentStartupBlocker::GitHubAuthRequired {

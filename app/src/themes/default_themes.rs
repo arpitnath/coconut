@@ -1,7 +1,7 @@
 use asset_macro::bundled_or_fetched_asset;
 use pathfinder_color::ColorU;
 use warp_core::ui::color::blend::Blend;
-use warp_core::ui::color::{OPAQUE, coloru_with_opacity};
+use warp_core::ui::color::coloru_with_opacity;
 use warp_core::ui::theme::color::CustomDetails;
 use warp_core::ui::theme::{
     AnsiColor, AnsiColors, Details, Fill, HorizontalGradient, Image, TerminalColors,
@@ -9,45 +9,45 @@ use warp_core::ui::theme::{
 };
 
 const DARK_MODE_NORMAL_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x616161FF),
-    AnsiColor::from_u32(0xFF8272FF),
-    AnsiColor::from_u32(0xB4FA72FF),
-    AnsiColor::from_u32(0xFEFDC2FF),
-    AnsiColor::from_u32(0xA5D5FEFF),
-    AnsiColor::from_u32(0xFF8FFDFF),
-    AnsiColor::from_u32(0xD0D1FEFF),
-    AnsiColor::from_u32(0xF1F1F1FF),
+    AnsiColor::from_u32(0x292E30FF),
+    AnsiColor::from_u32(0xEF7770FF),
+    AnsiColor::from_u32(0x0BD689FF),
+    AnsiColor::from_u32(0xE9AE68FF),
+    AnsiColor::from_u32(0x79B9E8FF),
+    AnsiColor::from_u32(0xB9A0F5FF),
+    AnsiColor::from_u32(0x8DDCC0FF),
+    AnsiColor::from_u32(0xF1F0E9FF),
 );
 const DARK_MODE_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x8E8E8EFF),
-    AnsiColor::from_u32(0xFFC4BDFF),
-    AnsiColor::from_u32(0xD6FCB9FF),
-    AnsiColor::from_u32(0xFEFDD5FF),
-    AnsiColor::from_u32(0xC1E3FEFF),
-    AnsiColor::from_u32(0xFFB1FEFF),
-    AnsiColor::from_u32(0xE5E6FEFF),
-    AnsiColor::from_u32(0xFEFFFFFF),
+    AnsiColor::from_u32(0x626B69FF),
+    AnsiColor::from_u32(0xF59A94FF),
+    AnsiColor::from_u32(0x72DDB0FF),
+    AnsiColor::from_u32(0xE9B58DFF),
+    AnsiColor::from_u32(0x9BCDF0FF),
+    AnsiColor::from_u32(0xC6A0F6FF),
+    AnsiColor::from_u32(0xA8E6D2FF),
+    AnsiColor::from_u32(0xFFFFFFFF),
 );
 
 const LIGHT_MODE_NORMAL_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x212121FF),
-    AnsiColor::from_u32(0xC30771FF),
-    AnsiColor::from_u32(0x10A778FF),
-    AnsiColor::from_u32(0xA89C14FF),
-    AnsiColor::from_u32(0x008EC4FF),
-    AnsiColor::from_u32(0x523C79FF),
-    AnsiColor::from_u32(0x20A5BAFF),
-    AnsiColor::from_u32(0xE0E0E0FF),
+    AnsiColor::from_u32(0x202722FF),
+    AnsiColor::from_u32(0xC43D37FF),
+    AnsiColor::from_u32(0x087D50FF),
+    AnsiColor::from_u32(0xA96516FF),
+    AnsiColor::from_u32(0x286EADFF),
+    AnsiColor::from_u32(0x7652BBFF),
+    AnsiColor::from_u32(0x277D68FF),
+    AnsiColor::from_u32(0xDCDDD5FF),
 );
 const LIGHT_MODE_BRIGHT_COLORS: AnsiColors = AnsiColors::new(
-    AnsiColor::from_u32(0x212121FF),
-    AnsiColor::from_u32(0xFB007AFF),
-    AnsiColor::from_u32(0x5FD7AFFF),
-    AnsiColor::from_u32(0xF3E430FF),
-    AnsiColor::from_u32(0x20BBFCFF),
-    AnsiColor::from_u32(0x6855DEFF),
-    AnsiColor::from_u32(0x4FB8CCFF),
-    AnsiColor::from_u32(0xF1F1F1FF),
+    AnsiColor::from_u32(0x929A92FF),
+    AnsiColor::from_u32(0xD9534FFF),
+    AnsiColor::from_u32(0x087D50FF),
+    AnsiColor::from_u32(0xA35C2EFF),
+    AnsiColor::from_u32(0x4A8AC8FF),
+    AnsiColor::from_u32(0x8157B9FF),
+    AnsiColor::from_u32(0x3E9A84FF),
+    AnsiColor::from_u32(0xFFFFFFFF),
 );
 
 const SOLARIZED_DARK_NORMAL_COLORS: AnsiColors = AnsiColors::new(
@@ -261,27 +261,32 @@ pub(super) fn adeberry_colors() -> TerminalColors {
 /// Default bundled themes
 pub fn dark_theme() -> WarpTheme {
     WarpTheme::new(
-        Fill::Solid(ColorU::from_u32(0x050505FF)),
-        ColorU::from_u32(0xffffffff),
-        Fill::Solid(ColorU::from_u32(0x19AAD8FF)),
-        None,
+        Fill::Solid(ColorU::from_u32(0x090A0CFF)),
+        ColorU::from_u32(0xF1F0E9FF),
+        Fill::Solid(ColorU::from_u32(0x0BD689FF)),
+        Some(Fill::Solid(ColorU::from_u32(0x24E6A0FF))),
         Some(Details::Darker),
         dark_mode_colors(),
         None,
-        Some("Dark".to_string()),
+        Some("Coconut Dark".to_string()),
     )
 }
 
 pub fn light_theme() -> WarpTheme {
+    let details = CustomDetails {
+        sub_text_opacity: 65,
+        hint_text_opacity: 45,
+        ..CustomDetails::lighter_details()
+    };
     WarpTheme::new(
-        Fill::Solid(ColorU::white()),
-        ColorU::new(17, 17, 17, OPAQUE),
-        Fill::Solid(ColorU::from_u32(0x00c2ffff)),
-        None,
-        Some(Details::Lighter),
+        Fill::Solid(ColorU::from_u32(0xF5F4EFFF)),
+        ColorU::from_u32(0x202722FF),
+        Fill::Solid(ColorU::from_u32(0x087D50FF)),
+        Some(Fill::Solid(ColorU::from_u32(0x066943FF))),
+        Some(Details::Custom(details)),
         light_mode_colors(),
         None,
-        Some("Light".to_string()),
+        Some("Coconut Light".to_string()),
     )
 }
 

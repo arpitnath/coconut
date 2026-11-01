@@ -8,7 +8,6 @@ use warpui::AppContext;
 use warpui::{Entity, ViewContext};
 
 use crate::ai::agent::AIAgentPtyWriteMode;
-use crate::server::telemetry::CloudAgentShellRecoveryFailureClass;
 #[cfg(unix)]
 use crate::terminal::event::AfterBlockCompletedEvent;
 use crate::terminal::model::completions::ShellCompletion;
@@ -86,7 +85,6 @@ where
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     fn on_cloud_shell_recovery_failed(
         &mut self,
-        _failure_class: CloudAgentShellRecoveryFailureClass,
         _error: anyhow::Error,
         _ctx: &mut ViewContext<Self>,
     ) {

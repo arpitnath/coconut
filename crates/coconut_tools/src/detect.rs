@@ -31,8 +31,13 @@ fn package_json_has_key(path: &Path, key: &str) -> bool {
 }
 
 /// Finds the tool's binary: `node_modules/.bin` from `start_dir` up to `project_root` for Node
-/// tools, then PATH.
-pub fn resolve_binary(tool: &Tool, start_dir: &Path, project_root: &Path) -> Option<PathBuf> {
+/// tools, then the directories of `path`.
+pub fn resolve_binary(
+    tool: &Tool,
+    start_dir: &Path,
+    project_root: &Path,
+    path: &str,
+) -> Option<PathBuf> {
     if tool.node_package.is_some() {
         let local = walk_up(start_dir, project_root)
             .map(|dir| dir.join("node_modules").join(".bin").join(tool.binary))
@@ -41,13 +46,13 @@ pub fn resolve_binary(tool: &Tool, start_dir: &Path, project_root: &Path) -> Opt
             return local;
         }
     }
-    find_on_path(tool.binary)
+    find_on_path(tool.binary, path)
 }
 
-/// Searches the current process's PATH for an executable file with this name.
-pub fn find_on_path(binary: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+/// Searches the directories of `path`, a PATH-style list, for a file with this name.
+pub fn find_on_path(binary: &str, path: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(binary))
         .find(|candidate| candidate.is_file())
 }

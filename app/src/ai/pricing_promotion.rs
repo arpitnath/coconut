@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 use strum_macros::{EnumDiscriminants, EnumIter};
-use warp_core::send_telemetry_from_ctx;
 use warp_core::telemetry::{EnablementState, TelemetryEvent, TelemetryEventDesc};
 use warp_core::user_preferences::GetUserPreferences;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
@@ -78,15 +77,9 @@ impl PricingPromotionState {
     pub fn record_displayed(
         &mut self,
         surface: PricingPromotionSurface,
-        ctx: &mut ModelContext<Self>,
+        _ctx: &mut ModelContext<Self>,
     ) {
-        if self.displayed_surfaces.insert(surface) {
-            send_telemetry_from_ctx!(PricingPromotionTelemetryEvent::Shown { surface }, ctx);
-        }
-    }
-
-    pub fn record_clicked(&self, surface: PricingPromotionSurface, ctx: &mut ModelContext<Self>) {
-        send_telemetry_from_ctx!(PricingPromotionTelemetryEvent::Clicked { surface }, ctx);
+        self.displayed_surfaces.insert(surface);
     }
 
     pub fn dismiss(&mut self, surface: PricingPromotionSurface, ctx: &mut ModelContext<Self>) {
@@ -100,7 +93,6 @@ impl PricingPromotionState {
         {
             log::warn!("Failed to persist pricing promotion dismissal: {error:#}");
         }
-        send_telemetry_from_ctx!(PricingPromotionTelemetryEvent::Dismissed { surface }, ctx);
         ctx.emit(PricingPromotionStateEvent::Updated);
         ctx.notify();
     }

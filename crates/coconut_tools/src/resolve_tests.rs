@@ -22,6 +22,9 @@ fn project(configs: &[&str], binaries: &[&str]) -> TempDir {
     root
 }
 
+/// A PATH with no directories, so only `node_modules/.bin` can supply a binary.
+const NO_PATH: &str = "";
+
 fn names(tools: &[ResolvedTool]) -> Vec<&str> {
     tools.iter().map(|tool| tool.name.as_str()).collect()
 }
@@ -37,6 +40,7 @@ fn prettier_only_project() {
         Path::new("src/a.ts"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert_eq!(names(&set.formatters), ["prettier"]);
     assert!(set.linters.is_empty());
@@ -50,6 +54,7 @@ fn eslint_only_project_formats_with_eslint_fix() {
         Path::new("src/a.js"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert_eq!(names(&set.formatters), ["eslint-fix"]);
     assert_eq!(names(&set.linters), ["eslint"]);
@@ -62,6 +67,7 @@ fn both_configs_run_prettier_then_eslint_fix() {
         Path::new("src/a.tsx"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert_eq!(names(&set.formatters), ["prettier", "eslint-fix"]);
     assert_eq!(names(&set.linters), ["eslint"]);
@@ -74,6 +80,7 @@ fn eslint_does_not_apply_to_markdown() {
         Path::new("README.md"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert_eq!(names(&set.formatters), ["prettier"]);
     assert!(set.linters.is_empty());
@@ -82,7 +89,12 @@ fn eslint_does_not_apply_to_markdown() {
 #[test]
 fn unknown_language_gets_nothing() {
     let root = project(&[".prettierrc"], &["prettier"]);
-    let set = resolve(Path::new("main.rs"), root.path(), &ToolsSettings::default());
+    let set = resolve(
+        Path::new("main.rs"),
+        root.path(),
+        &ToolsSettings::default(),
+        NO_PATH,
+    );
     assert!(set.is_empty());
 }
 
@@ -97,6 +109,7 @@ fn config_in_a_subpackage_is_found_for_files_under_it() {
         &package.join("src").join("a.ts"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert_eq!(names(&inside.linters), ["eslint"]);
 
@@ -104,6 +117,7 @@ fn config_in_a_subpackage_is_found_for_files_under_it() {
         Path::new("scripts/b.ts"),
         root.path(),
         &ToolsSettings::default(),
+        NO_PATH,
     );
     assert!(
         outside.is_empty(),
@@ -114,13 +128,61 @@ fn config_in_a_subpackage_is_found_for_files_under_it() {
 #[test]
 fn configured_but_missing_binary_is_a_warning() {
     let root = project(&[".prettierrc"], &[]);
-    // Only meaningful when no global prettier is on PATH.
-    if crate::detect::find_on_path("prettier").is_none() {
-        let set = resolve(Path::new("a.ts"), root.path(), &ToolsSettings::default());
-        assert!(set.formatters.is_empty());
-        assert_eq!(set.warnings.len(), 1);
-        assert!(set.warnings[0].contains("prettier"));
-    }
+    let set = resolve(
+        Path::new("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+        NO_PATH,
+    );
+    assert!(set.formatters.is_empty());
+    assert_eq!(set.warnings.len(), 1);
+    assert!(set.warnings[0].contains("prettier"));
+}
+
+#[test]
+fn binary_is_found_on_the_given_path_only() {
+    let root = project(&[".prettierrc"], &[]);
+    let bin = tempfile::tempdir().expect("tempdir");
+    let empty = tempfile::tempdir().expect("tempdir");
+    fs::write(bin.path().join("prettier"), "#!/bin/sh\n").unwrap();
+    let with_bin = std::env::join_paths([empty.path(), bin.path()]).unwrap();
+
+    let found = resolve(
+        Path::new("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+        with_bin.to_str().unwrap(),
+    );
+    assert_eq!(found.formatters[0].program, bin.path().join("prettier"));
+
+    let missing = resolve(
+        Path::new("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+        empty.path().to_str().unwrap(),
+    );
+    assert!(missing.formatters.is_empty());
+    assert_eq!(missing.warnings.len(), 1);
+}
+
+#[test]
+fn node_modules_binary_wins_over_path() {
+    let root = project(&[".prettierrc"], &["prettier"]);
+    let bin = tempfile::tempdir().expect("tempdir");
+    fs::write(bin.path().join("prettier"), "#!/bin/sh\n").unwrap();
+    let set = resolve(
+        Path::new("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+        bin.path().to_str().unwrap(),
+    );
+    assert_eq!(
+        set.formatters[0].program,
+        root.path()
+            .join("node_modules")
+            .join(".bin")
+            .join("prettier")
+    );
 }
 
 #[test]
@@ -137,12 +199,12 @@ fn user_settings_replace_detection_for_that_language() {
             linters: vec![],
         },
     );
-    let set = resolve(Path::new("a.ts"), root.path(), &settings);
+    let set = resolve(Path::new("a.ts"), root.path(), &settings, NO_PATH);
     assert_eq!(names(&set.formatters), ["eslint-fix"]);
     assert!(set.linters.is_empty(), "empty list disables linting");
 
     // Other languages still use detection.
-    let js = resolve(Path::new("a.js"), root.path(), &settings);
+    let js = resolve(Path::new("a.js"), root.path(), &settings, NO_PATH);
     assert_eq!(names(&js.formatters), ["prettier", "eslint-fix"]);
 }
 
@@ -168,14 +230,14 @@ linters = ["eslint"]
         },
     );
 
-    let set = resolve(Path::new("a.ts"), root.path(), &user);
+    let set = resolve(Path::new("a.ts"), root.path(), &user, NO_PATH);
     assert_eq!(names(&set.formatters), ["eslint-fix"]);
     assert_eq!(set.formatters[0].env, env("LINT_ALL", "1"));
     assert_eq!(names(&set.linters), ["eslint"]);
     assert!(set.warnings.is_empty());
 
     // Languages the project file does not mention fall through to user settings, then detection.
-    let md = resolve(Path::new("README.md"), root.path(), &user);
+    let md = resolve(Path::new("README.md"), root.path(), &user, NO_PATH);
     assert_eq!(names(&md.formatters), ["prettier"]);
 }
 
@@ -184,7 +246,12 @@ fn malformed_project_file_is_a_warning_and_falls_back() {
     let root = project(&[".prettierrc"], &["prettier"]);
     fs::create_dir_all(root.path().join(".coconut")).unwrap();
     fs::write(root.path().join(PROJECT_FILE), "this = [is not valid").unwrap();
-    let set = resolve(Path::new("a.ts"), root.path(), &ToolsSettings::default());
+    let set = resolve(
+        Path::new("a.ts"),
+        root.path(),
+        &ToolsSettings::default(),
+        NO_PATH,
+    );
     assert_eq!(names(&set.formatters), ["prettier"]);
     assert_eq!(set.warnings.len(), 1);
     assert!(set.warnings[0].contains("tools.toml"));
@@ -201,7 +268,7 @@ fn unknown_builtin_in_settings_is_a_warning() {
             linters: vec![],
         },
     );
-    let set = resolve(Path::new("a.js"), root.path(), &settings);
+    let set = resolve(Path::new("a.js"), root.path(), &settings, NO_PATH);
     assert!(set.formatters.is_empty());
     assert_eq!(set.warnings.len(), 1);
 }
@@ -225,7 +292,7 @@ fn custom_command_with_explicit_path() {
             linters: vec![],
         },
     );
-    let set = resolve(Path::new("data.json"), root.path(), &settings);
+    let set = resolve(Path::new("data.json"), root.path(), &settings, NO_PATH);
     assert_eq!(set.formatters.len(), 1);
     let invocation = set.formatters[0].invocation(Path::new("/p/data.json"), root.path());
     assert_eq!(invocation.program, script);
@@ -248,7 +315,7 @@ fn builtin_with_env_reaches_the_invocation() {
             linters: vec![],
         },
     );
-    let set = resolve(Path::new("a.ts"), root.path(), &settings);
+    let set = resolve(Path::new("a.ts"), root.path(), &settings, NO_PATH);
     let invocation = set.formatters[0].invocation(Path::new("/repo/a.ts"), root.path());
     assert_eq!(invocation.tool_name, "eslint-fix");
     assert_eq!(
@@ -261,7 +328,12 @@ fn builtin_with_env_reaches_the_invocation() {
 #[test]
 fn invocation_substitutes_file_and_keeps_exit_codes() {
     let root = project(&["eslint.config.js"], &["eslint"]);
-    let set = resolve(Path::new("a.js"), root.path(), &ToolsSettings::default());
+    let set = resolve(
+        Path::new("a.js"),
+        root.path(),
+        &ToolsSettings::default(),
+        NO_PATH,
+    );
     let lint = set.linters[0].invocation(Path::new("/repo/a.js"), root.path());
     assert_eq!(lint.tool_name, "eslint");
     assert_eq!(

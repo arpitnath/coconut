@@ -502,13 +502,6 @@ pub enum WorkerCommand {
     #[cfg(unix)]
     TerminalServer(TerminalServerArgs),
 
-    /// Run the minidump server.
-    #[clap(hide = true)]
-    MinidumpServer {
-        /// Socket name for the minidump server.
-        socket_name: std::path::PathBuf,
-    },
-
     /// Run the remote development server proxy over SSH stdio.
     /// Ensures the daemon is running, then bridges its stdin/stdout
     /// to the daemon via a Unix domain socket.
@@ -522,34 +515,6 @@ pub enum WorkerCommand {
     #[cfg(not(target_family = "wasm"))]
     #[clap(hide = true)]
     RemoteServerDaemon(RemoteServerIdentityArgs),
-
-    /// Connect an Agent Client Protocol agent's stdin/stdout to the loopback socket the agent
-    /// driver is listening on. Run from the driver's terminal session so the agent inherits the
-    /// shell state established by environment setup commands.
-    #[cfg(not(target_family = "wasm"))]
-    #[clap(hide = true)]
-    AcpBridge {
-        /// File the driver wrote with the address to connect to, the token to present, and the
-        /// agent command line.
-        #[clap(long = "launch-file")]
-        launch_file: std::path::PathBuf,
-    },
-
-    /// Run a headless ripgrep search worker.
-    #[cfg(not(target_family = "wasm"))]
-    #[clap(hide = true)]
-    RipgrepSearch {
-        #[clap(flatten)]
-        parent: ParentOpts,
-        #[clap(long = "ignore-case")]
-        ignore_case: bool,
-        #[clap(long = "multiline")]
-        multiline: bool,
-        /// Search pattern.
-        pattern: String,
-        /// Paths to search.
-        paths: Vec<std::path::PathBuf>,
-    },
 }
 
 /// CLI-related subcommands. The command-line interface to Warp isn't a full SDK (e.g. with language bindings),
@@ -700,11 +665,6 @@ pub enum Command {
         /// Write the schema to this path instead of standard output.
         output_path: Option<std::path::PathBuf>,
     },
-
-    /// Print telemetry events in production and exit.
-    #[clap(long_flag = "print-telemetry-events", hide = true)]
-    #[cfg(not(target_family = "wasm"))]
-    PrintTelemetryEvents,
 }
 
 impl Command {
@@ -716,8 +676,6 @@ impl Command {
             Command::Completions { .. } => true,
             #[cfg(not(target_family = "wasm"))]
             Command::DumpSettingsSchema { output_path } => output_path.is_none(),
-            #[cfg(not(target_family = "wasm"))]
-            Command::PrintTelemetryEvents => true,
         }
     }
 }
@@ -766,28 +724,6 @@ pub fn installation_detection_server_subcommand() -> String {
         .expect("installation-detection-server subcommand not found")
         .get_name()
         .to_string()
-}
-
-/// Returns the subcommand name to use for starting the ripgrep search worker.
-#[cfg(not(target_family = "wasm"))]
-pub fn ripgrep_search_subcommand() -> String {
-    <Args as CommandFactory>::command()
-        .find_subcommand("ripgrep-search")
-        .expect("ripgrep-search subcommand not found")
-        .get_name()
-        .to_string()
-}
-
-/// Returns the flag to use when finishing the auto-update process.
-pub fn finish_update_flag() -> String {
-    let command = <Args as CommandFactory>::command();
-    let flag = command
-        .get_arguments()
-        .find(|arg| arg.get_long() == Some("finish-update"))
-        .expect("finish-update flag not found")
-        .get_long()
-        .unwrap();
-    format!("--{flag}")
 }
 
 /// Returns the flag to use for the dump-debug-info subcommand.

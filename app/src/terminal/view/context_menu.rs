@@ -1,13 +1,12 @@
 use warpui::{SingletonEntity, UpdateView};
 
 use super::{
-    AIAgentExchangeId, AIConversationId, AgentModeRewindEntrypoint, AppContext,
-    BlocklistAIHistoryModel, CONTEXT_MENU_WIDTH, ChannelState, ClipboardContent, ContextMenuAction,
-    ContextMenuState, ContextMenuType, EntityId, FeatureFlag, ForkAIConversationParams,
-    ForkFromExchange, ForkedConversationDestination, MenuItem, MenuItemFields, RichContentLink,
-    ServerConversationToken, ServerOutputId, ShareableObject, TerminalAction, TerminalModel,
-    TerminalView, Tip, TipHint, Vector2F, ViewContext, fork_label_for_query,
-    mark_feature_used_and_write_to_user_defaults,
+    AIAgentExchangeId, AIConversationId, AppContext, BlocklistAIHistoryModel, CONTEXT_MENU_WIDTH,
+    ChannelState, ClipboardContent, ContextMenuAction, ContextMenuState, ContextMenuType, EntityId,
+    FeatureFlag, ForkAIConversationParams, ForkFromExchange, ForkedConversationDestination,
+    MenuItem, MenuItemFields, RichContentLink, ServerConversationToken, ServerOutputId,
+    ShareableObject, TerminalAction, TerminalModel, TerminalView, Vector2F, ViewContext,
+    fork_label_for_query,
 };
 
 impl TerminalView {
@@ -139,14 +138,6 @@ impl TerminalView {
                     .into_item(),
             );
         }
-        items.push(MenuItem::Separator);
-        items.push(
-            MenuItemFields::new("Save as prompt")
-                .with_on_select_action(TerminalAction::ContextMenu(
-                    ContextMenuAction::SavePromptAsAgentModeWorkflow { ai_block_view_id },
-                ))
-                .into_item(),
-        );
         items.push(MenuItem::Separator);
 
         if FeatureFlag::CloudConversations.is_enabled() {
@@ -470,7 +461,6 @@ impl TerminalView {
                         ai_block_view_id,
                         exchange_id: ai_exchange_id,
                         conversation_id: ai_conversation_id,
-                        entrypoint: AgentModeRewindEntrypoint::ContextMenu,
                     })
                     .into_item(),
             );
@@ -516,14 +506,5 @@ impl TerminalView {
         self.context_menu_state = Some(menu_state);
         ctx.focus(&self.context_menu);
         ctx.notify();
-
-        self.tips_completed.update(ctx, |tips, ctx| {
-            mark_feature_used_and_write_to_user_defaults(
-                Tip::Hint(TipHint::BlockAction),
-                tips,
-                ctx,
-            );
-            ctx.notify();
-        });
     }
 }

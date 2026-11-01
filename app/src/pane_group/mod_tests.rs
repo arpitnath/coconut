@@ -75,9 +75,7 @@ use crate::context_chips::prompt::Prompt;
 use crate::network::NetworkStatus;
 use crate::notebooks::editor::keys::NotebookKeybindings;
 use crate::notebooks::manager::NotebookManager;
-use crate::notebooks::notebook::NotebookView;
 use crate::pricing::PricingInfoModel;
-use crate::resource_center::TipsCompleted;
 use crate::search::files::model::FileSearchModel;
 use crate::server::cloud_objects::listener::Listener;
 use crate::server::cloud_objects::update_manager::UpdateManager;
@@ -86,7 +84,6 @@ use crate::server::server_api::ServerApiProvider;
 use crate::server::server_api::presigned_upload::HttpStatusError;
 use crate::server::sync_queue::SyncQueue;
 use crate::server::team_scope::RequestTeamScope;
-use crate::server::telemetry::context_provider::AppTelemetryContextProvider;
 use crate::settings::PrivacySettings;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::suggestions::ignored_suggestions_model::IgnoredSuggestionsModel;
@@ -117,9 +114,7 @@ use crate::workspaces::update_manager::TeamUpdateManager;
 use crate::workspaces::user_profiles::UserProfiles;
 use crate::workspaces::user_workspaces::UserWorkspaces;
 use crate::workspaces::workspace::Workspace;
-use crate::{
-    AgentNotificationsModel, GlobalResourceHandles, GlobalResourceHandlesProvider, experiments,
-};
+use crate::{AgentNotificationsModel, GlobalResourceHandles, GlobalResourceHandlesProvider};
 
 fn initialize_app(app: &mut App) {
     initialize_app_with_history(app, Vec::new());
@@ -141,7 +136,6 @@ fn initialize_app_with_history(app: &mut App, conversations: Vec<AgentConversati
     });
     app.add_singleton_model(|ctx| ChangelogModel::new(ServerApiProvider::as_ref(ctx).get()));
     app.add_singleton_model(|_| AuthStateProvider::new_for_test());
-    app.add_singleton_model(AppTelemetryContextProvider::new_context_provider);
     app.add_singleton_model(AuthManager::new_for_test);
     app.add_singleton_model(|_ctx| PtySpawner::new_for_test());
     app.add_singleton_model(|_| NetworkStatus::new());
@@ -219,7 +213,6 @@ fn initialize_app_with_history(app: &mut App, conversations: Vec<AgentConversati
     app.add_singleton_model(|_| crate::code_review::git_repo_model::GitRepoModels::new());
     app.add_singleton_model(RepoOutlines::new_for_test);
     crate::terminal::available_shells::register(app);
-    app.update(experiments::init);
     AltScreenReporting::register(app);
     app.add_singleton_model(|ctx| {
         CodebaseIndexManager::new_for_test(ServerApiProvider::as_ref(ctx).get(), ctx)
@@ -259,14 +252,12 @@ impl Default for MockOptions {
 }
 
 fn mock_pane_group(app: &mut App, options: MockOptions) -> ViewHandle<PaneGroup> {
-    let tips_model = app.add_model(|_| TipsCompleted::default());
     let (_, pane_group) =
         app.add_window_with_bounds(WindowStyle::NotStealFocus, options.window_bounds, |ctx| {
             let user_default_shell_changed_banner_dismissal_model_handle =
                 ctx.add_model(|_| BannerState::default());
             let block_lists = Arc::new(HashMap::new());
             PaneGroup::new_with_panes_layout(
-                tips_model,
                 user_default_shell_changed_banner_dismissal_model_handle,
                 ServerApiProvider::as_ref(ctx).get(),
                 options.layout,
@@ -296,8 +287,14 @@ fn is_active_session(panes: &PaneGroup, pane_id: PaneId, ctx: &AppContext) -> bo
     panes.active_session_id(ctx).map(Into::into) == Some(pane_id)
 }
 
-fn new_notebook(ctx: &mut ViewContext<PaneGroup>) -> ViewHandle<NotebookView> {
-    ctx.add_typed_action_view(NotebookView::new)
+fn new_file_pane(ctx: &mut ViewContext<PaneGroup>) -> FilePane {
+    FilePane::new(
+        None,
+        None,
+        #[cfg(feature = "local_fs")]
+        None,
+        ctx,
+    )
 }
 
 fn new_ambient_agent_task_id() -> AmbientAgentTaskId {
@@ -2219,7 +2216,6 @@ fn create_shared_session_viewer_with_cloud_mode_populates_ambient_agent_view_mod
 
         pane_group.update(&mut app, |panes, ctx| {
             let resources = TerminalViewResources {
-                tips_completed: panes.tips_completed.clone(),
                 server_api: panes.server_api.clone(),
                 model_event_sender: panes.model_event_sender.clone(),
             };
@@ -2251,7 +2247,6 @@ fn create_shared_session_viewer_without_cloud_mode_does_not_populate_ambient_age
 
         pane_group.update(&mut app, |panes, ctx| {
             let resources = TerminalViewResources {
-                tips_completed: panes.tips_completed.clone(),
                 server_api: panes.server_api.clone(),
                 model_event_sender: panes.model_event_sender.clone(),
             };
@@ -2568,7 +2563,7 @@ fn test_restore_closed_pane_restores_hidden_child_when_parent_is_already_fullscr
             let parent_pane_id = get_newly_created_pane_id(panes, &[]);
             panes.add_pane_with_direction(
                 Direction::Right,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 false,
                 ctx,
             );
@@ -2979,7 +2974,7 @@ fn test_active_session_id_reset_on_last_pane_close() {
             // Add a non-terminal pane (Notebook) so the pane group remains alive when terminal is closed.
             panes.add_pane_with_direction(
                 Direction::Right,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 false, /* focus_new_pane */
                 ctx,
             );
@@ -3055,7 +3050,7 @@ fn test_focus_notebook() {
             // Add a notebook to the left.
             panes.add_pane_with_direction(
                 Direction::Left,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 true, /* focus_new_pane */
                 ctx,
             );
@@ -3136,7 +3131,7 @@ fn test_group_without_terminals() {
             // Add a notebook to the left.
             panes.add_pane_with_direction(
                 Direction::Left,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 true, /* focus_new_pane */
                 ctx,
             );
@@ -3169,7 +3164,7 @@ fn test_close_active_session() {
             // Add a notebook to the left.
             panes.add_pane_with_direction(
                 Direction::Left,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 true, /* focus_new_pane */
                 ctx,
             );
@@ -3814,7 +3809,7 @@ fn test_terminal_pane_headers() {
         pane_group.update(&mut app, |pane_group, ctx| {
             pane_group.add_pane_with_direction(
                 Direction::Left,
-                NotebookPane::new(new_notebook(ctx), ctx),
+                new_file_pane(ctx),
                 true, /* focus_new_pane */
                 ctx,
             );
@@ -3994,7 +3989,6 @@ fn test_focused_pane_is_synchronized_with_application_focus() {
             ],
         });
 
-        let tips_model = app.add_model(|_| TipsCompleted::default());
         let (_, root_view) =
             app.add_window_with_bounds(WindowStyle::NotStealFocus, WindowBounds::Default, |ctx| {
                 let user_default_shell_changed_banner_dismissal_model_handle =
@@ -4002,7 +3996,6 @@ fn test_focused_pane_is_synchronized_with_application_focus() {
                 let block_lists = Arc::new(HashMap::new());
                 let pane_group = ctx.add_typed_action_view(|ctx| {
                     PaneGroup::new_with_panes_layout(
-                        tips_model,
                         user_default_shell_changed_banner_dismissal_model_handle,
                         ServerApiProvider::as_ref(ctx).get(),
                         panes_layout,

@@ -8,8 +8,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Not;
-#[cfg(feature = "local_fs")]
-use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -71,6 +69,7 @@ use super::{
     SettingActionPairContexts, SettingActionPairDescriptions, SettingsAction, SettingsSection,
     ToggleSettingActionPair, editor_text_colors, flags,
 };
+use crate::UserWorkspaces;
 use crate::ai::AIRequestUsageModel;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::aws_credentials::refresh_local_chain_aws_credentials;
@@ -89,9 +88,6 @@ use crate::editor::{
     SingleLineEditorOptions, TextColors, TextOptions,
 };
 use crate::modal::{Modal, ModalEvent, ModalViewState};
-use crate::server::telemetry::{
-    AgentModeAutoDetectionSettingOrigin, ToggleCodeSuggestionsSettingSource,
-};
 use crate::settings::{
     AIAutoDetectionEnabled, AICommandDenylist, AISettings, AISettingsChangedEvent,
     AgentModeQuerySuggestionsEnabled, AutoApproveBypassesCommandDenylist, AwsBedrockAutoLogin,
@@ -113,7 +109,6 @@ use crate::view_components::action_button::{
 use crate::view_components::{Dropdown, DropdownItem, FilterableDropdown};
 use crate::workspaces::user_workspaces::{ResolvedTeamScope, TeamContext, UserWorkspacesEvent};
 use crate::workspaces::workspace::{AdminEnablementSetting, CustomerType};
-use crate::{TelemetryEvent, UserWorkspaces, send_telemetry_from_ctx};
 
 const AI_SETTINGS_DROPDOWN_WIDTH: f32 = 250.;
 const AI_SETTINGS_DROPDOWN_MAX_HEIGHT: f32 = 250.;
@@ -664,12 +659,6 @@ pub struct WarpAgentPageView {
     #[cfg(feature = "local_fs")]
     conversation_layout_dropdown: ViewHandle<Dropdown<WarpAgentPageAction>>,
 
-    // Custom model router views (gated on FeatureFlag::CustomModelRouters)
-    #[cfg(feature = "local_fs")]
-    router_views: Vec<ViewHandle<super::custom_router_view::CustomRouterView>>,
-    #[cfg(feature = "local_fs")]
-    add_router_button: ViewHandle<ActionButton>,
-
     custom_endpoint_modal_state: CustomEndpointModalViewState,
     remove_custom_endpoint_confirmation_dialog: ViewHandle<RemoveCustomEndpointConfirmationDialog>,
     pending_remove_custom_endpoint_index: Option<usize>,
@@ -977,25 +966,6 @@ impl WarpAgentPageView {
             ctx.notify();
         });
 
-        #[cfg(feature = "local_fs")]
-        let router_views = Self::create_router_views(ctx);
-        #[cfg(feature = "local_fs")]
-        let add_router_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new("+ Add router", SecondaryTheme)
-                .with_size(ButtonSize::Small)
-                .on_click(|ctx| {
-                    ctx.dispatch_typed_action(WarpAgentPageAction::OpenAddCustomRouter);
-                })
-        });
-        #[cfg(feature = "local_fs")]
-        {
-            let is_enabled = warp_core::features::FeatureFlag::CustomModelRouters.is_enabled()
-                && is_any_ai_enabled;
-            add_router_button.update(ctx, |button, ctx| {
-                button.set_disabled(!is_enabled, ctx);
-            });
-        }
-
         let custom_inference_controls_enabled = Self::can_use_custom_inference_controls(ctx);
         let custom_inference_add_button = ctx.add_typed_action_view(|_| {
             ActionButton::new("+ Add custom model", SecondaryTheme)
@@ -1163,19 +1133,6 @@ impl WarpAgentPageView {
                 }
             });
         }
-        // Subscribe to WarpConfig to refresh router views when files change.
-        #[cfg(feature = "local_fs")]
-        ctx.subscribe_to_model(
-            &crate::user_config::WarpConfig::handle(ctx),
-            |me, _, event, ctx| {
-                use crate::user_config::WarpConfigUpdateEvent;
-                if matches!(event, WarpConfigUpdateEvent::ModelConfigs) {
-                    me.router_views = Self::create_router_views(ctx);
-                    ctx.notify();
-                }
-            },
-        );
-
         if FeatureFlag::ChatGPTSubscription.is_enabled() {
             // The connection lives on the server, so re-check it whenever the
             // page is opened rather than trusting whatever was last cached.
@@ -1225,10 +1182,6 @@ impl WarpAgentPageView {
             lrc_submission_mode_dropdown,
             #[cfg(feature = "local_fs")]
             conversation_layout_dropdown,
-            #[cfg(feature = "local_fs")]
-            router_views,
-            #[cfg(feature = "local_fs")]
-            add_router_button,
             custom_endpoint_modal_state,
             remove_custom_endpoint_confirmation_dialog,
             pending_remove_custom_endpoint_index: None,
@@ -1825,8 +1778,6 @@ impl WarpAgentPageView {
         use crate::view_components::{DismissibleToast, ToastLink};
         use crate::workspace::WorkspaceAction;
 
-        send_telemetry_from_ctx!(TelemetryEvent::SuperGrokSubscriptionConnectInitiated, ctx);
-
         // Binding before opening the browser lets a bind failure surface
         // without a dangling browser tab.
         let attempt = match oauth::OauthAttempt::start() {
@@ -1835,12 +1786,6 @@ impl WarpAgentPageView {
                 safe_error!(
                     safe: ("Failed to start Grok OAuth callback server"),
                     full: ("Failed to start Grok OAuth callback server: {err:#}")
-                );
-                send_telemetry_from_ctx!(
-                    TelemetryEvent::SuperGrokSubscriptionConnectFinished {
-                        error: Some("bind_failed".to_string()),
-                    },
-                    ctx
                 );
                 let window_id = ctx.window_id();
                 ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
@@ -1939,12 +1884,6 @@ impl WarpAgentPageView {
                     safe_error!(
                         safe: ("Grok OAuth loopback callback failed"),
                         full: ("Grok OAuth loopback callback failed: {err:#}")
-                    );
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::SuperGrokSubscriptionConnectFinished {
-                            error: Some("loopback_failed".to_string()),
-                        },
-                        ctx
                     );
                     let window_id = ctx.window_id();
                     ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
@@ -2139,12 +2078,6 @@ impl WarpAgentPageView {
         self.grok_code_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer(ctx);
         });
-        send_telemetry_from_ctx!(
-            TelemetryEvent::SuperGrokSubscriptionConnectFinished {
-                error: Some("cancelled".to_string()),
-            },
-            ctx
-        );
         let window_id = ctx.window_id();
         ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
             toast_stack.remove_toast_by_identifier(
@@ -2171,10 +2104,6 @@ impl WarpAgentPageView {
         self.grok_code_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer(ctx);
         });
-        send_telemetry_from_ctx!(
-            TelemetryEvent::SuperGrokSubscriptionConnectFinished { error: None },
-            ctx
-        );
         ApiKeyManager::handle(ctx).update(ctx, move |manager, ctx| {
             manager.store_grok_tokens(tokens, ctx);
         });
@@ -2260,12 +2189,6 @@ impl WarpAgentPageView {
                         safe_error!(
                             safe: ("Grok manual code exchange failed"),
                             full: ("Grok manual code exchange failed: {err:#}")
-                        );
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::SuperGrokSubscriptionConnectFinished {
-                                error: Some("manual_code_failed".to_string()),
-                            },
-                            ctx
                         );
                         let window_id = ctx.window_id();
                         ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
@@ -2387,18 +2310,6 @@ impl WarpAgentPageView {
             vec![Box::new(GeminiEnterpriseWidget::new(ctx))],
         ));
 
-        if FeatureFlag::CustomModelRouters.is_enabled() {
-            #[allow(clippy::vec_init_then_push)]
-            let custom_router_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = {
-                let mut widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = Vec::new();
-                #[cfg(feature = "local_fs")]
-                widgets.push(Box::new(AddCustomRouterWidget));
-                widgets.push(Box::new(CustomModelRoutersWidget));
-                widgets
-            };
-            categories.push(Category::new("Custom Routers", custom_router_widgets));
-        }
-
         categories.push(Category::new(
             "Agent Attribution",
             vec![Box::new(AgentAttributionWidget::default())],
@@ -2465,50 +2376,6 @@ impl WarpAgentPageView {
             _ => {}
         }
     }
-
-    #[cfg(feature = "local_fs")]
-    fn create_router_views(
-        ctx: &mut ViewContext<Self>,
-    ) -> Vec<ViewHandle<super::custom_router_view::CustomRouterView>> {
-        use super::custom_router_view::{CustomRouterView, CustomRouterViewEvent};
-        use crate::user_config::WarpConfig;
-        if !warp_core::features::FeatureFlag::CustomModelRouters.is_enabled() {
-            return Vec::new();
-        }
-        let routers: Vec<crate::ai::custom_model_routers::CustomModelRouter> =
-            WarpConfig::as_ref(ctx).custom_model_routers().clone();
-        routers
-            .into_iter()
-            .map(|router| {
-                let router_clone = router.clone();
-                let view = ctx.add_typed_action_view(|ctx| CustomRouterView::new(router, ctx));
-                ctx.subscribe_to_view(&view, move |me, _, event, ctx| match event {
-                    CustomRouterViewEvent::OpenFile(path) => {
-                        ctx.emit(WarpAgentPageEvent::OpenCustomRouterFile(path.clone()));
-                    }
-                    CustomRouterViewEvent::Edit => {
-                        let r = router_clone.clone();
-                        ctx.emit(WarpAgentPageEvent::OpenCustomRouterEditor(Some(r)));
-                    }
-                    CustomRouterViewEvent::Delete => {
-                        if let Some(path) = &router_clone.source_path {
-                            #[cfg(feature = "local_fs")]
-                            {
-                                if let Err(e) =
-                                    crate::user_config::WarpConfig::delete_custom_model_router(path)
-                                {
-                                    log::warn!("Failed to delete custom router: {e:?}");
-                                }
-                            }
-                            me.router_views = Self::create_router_views(ctx);
-                            ctx.notify();
-                        }
-                    }
-                });
-                view
-            })
-            .collect()
-    }
 }
 
 impl View for WarpAgentPageView {
@@ -2524,10 +2391,6 @@ impl View for WarpAgentPageView {
 #[allow(clippy::large_enum_variant)]
 pub enum WarpAgentPageEvent {
     FocusModal,
-    #[cfg(feature = "local_fs")]
-    OpenCustomRouterEditor(Option<crate::ai::custom_model_routers::CustomModelRouter>),
-    #[cfg(feature = "local_fs")]
-    OpenCustomRouterFile(PathBuf),
     SignupAnonymousUser,
     ShowModal,
     HideModal,
@@ -2575,10 +2438,6 @@ pub enum WarpAgentPageAction {
     ToggleIncludeAgentCommandsInHistory,
     ToggleAutoApproveBypassesCommandDenylist,
     ToggleAgentAttribution,
-
-    // Custom model routers
-    #[cfg(feature = "local_fs")]
-    OpenAddCustomRouter,
 
     // Custom inference
     OpenAddCustomEndpointModal,
@@ -2628,14 +2487,7 @@ impl TypedActionView for WarpAgentPageView {
                 match AISettings::handle(ctx).update(ctx, |settings, ctx| {
                     settings.is_any_ai_enabled.toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleGlobalAI {
-                                is_ai_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Global AI setting: {e:?}");
                     }
@@ -2648,14 +2500,7 @@ impl TypedActionView for WarpAgentPageView {
                         .is_active_ai_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleActiveAI {
-                                is_active_ai_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Active AI setting: {e:?}");
                     }
@@ -2668,14 +2513,7 @@ impl TypedActionView for WarpAgentPageView {
                         .intelligent_autosuggestions_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleIntelligentAutosuggestionsSetting {
-                                is_intelligent_autosuggestions_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Next Command setting: {e:?}");
                     }
@@ -2691,14 +2529,7 @@ impl TypedActionView for WarpAgentPageView {
                         .prompt_suggestions_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::TogglePromptSuggestionsSetting {
-                                is_prompt_suggestions_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Prompt Suggestions setting: {e:?}");
                     }
@@ -2711,15 +2542,7 @@ impl TypedActionView for WarpAgentPageView {
                         .code_suggestions_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleCodeSuggestionsSetting {
-                                source: ToggleCodeSuggestionsSettingSource::Settings,
-                                is_code_suggestions_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Code Suggestions setting: {e:?}");
                     }
@@ -2732,14 +2555,7 @@ impl TypedActionView for WarpAgentPageView {
                         .natural_language_autosuggestions_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleNaturalLanguageAutosuggestionsSetting {
-                                is_natural_language_autosuggestions_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!(
                             "Failed to set value for Natural Language Autosuggestions setting: {e:?}"
@@ -2754,14 +2570,7 @@ impl TypedActionView for WarpAgentPageView {
                         .shared_block_title_generation_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(_new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleSharedBlockTitleGenerationSetting {
-                                is_shared_block_title_generation_enabled: true,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!(
                             "Failed to set value for Shared Block Title Generation setting: {e:?}"
@@ -2779,14 +2588,7 @@ impl TypedActionView for WarpAgentPageView {
                         .git_operations_autogen_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleGitOperationsAutogenSetting {
-                                is_git_operations_autogen_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Git Operations Autogen setting: {e:?}");
                     }
@@ -2799,15 +2601,7 @@ impl TypedActionView for WarpAgentPageView {
                         .ai_autodetection_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::AgentModeToggleAutoDetectionSetting {
-                                is_autodetection_enabled: new_value,
-                                origin: AgentModeAutoDetectionSettingOrigin::SettingsPage
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Input Auto-detection: {e:?}");
                     }
@@ -2833,14 +2627,7 @@ impl TypedActionView for WarpAgentPageView {
                         .should_render_use_agent_footer_for_user_commands
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleUseAgentToolbarSetting {
-                                is_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Use Agent Footer setting: {e:?}");
                     }
@@ -2853,14 +2640,7 @@ impl TypedActionView for WarpAgentPageView {
                         .voice_input_enabled_internal
                         .toggle_and_save_value(ctx)
                 }) {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleVoiceInputSetting {
-                                is_voice_input_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Voice Input: {e:?}");
                     }
@@ -2884,14 +2664,6 @@ impl TypedActionView for WarpAgentPageView {
             WarpAgentPageAction::ToggleShowInputHintText => {
                 InputSettings::handle(ctx).update(ctx, |input_settings, ctx| {
                     report_if_error!(input_settings.show_hint_text.toggle_and_save_value(ctx));
-                    send_telemetry_from_ctx!(
-                        // We purposely keep the FeaturesPageAction event, even though we have moved the setting to AI settings.
-                        TelemetryEvent::FeaturesPageAction {
-                            action: "ToggleShowInputHintText".to_string(),
-                            value: format!("{}", *input_settings.show_hint_text),
-                        },
-                        ctx
-                    );
                 });
             }
             WarpAgentPageAction::ToggleAiCommandSearchHashTrigger => {
@@ -2901,16 +2673,6 @@ impl TypedActionView for WarpAgentPageView {
                             .enable_ai_command_search_hash_trigger
                             .toggle_and_save_value(ctx)
                     );
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::FeaturesPageAction {
-                            action: "ToggleAiCommandSearchHashTrigger".to_string(),
-                            value: format!(
-                                "{}",
-                                *input_settings.enable_ai_command_search_hash_trigger
-                            ),
-                        },
-                        ctx
-                    );
                 });
             }
             WarpAgentPageAction::ToggleShowAgentTips => {
@@ -2918,14 +2680,7 @@ impl TypedActionView for WarpAgentPageView {
                     .show_agent_tips
                     .toggle_and_save_value(ctx)
                 {
-                    Ok(new_value) => {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::ToggleShowAgentTips {
-                                is_enabled: new_value,
-                            },
-                            ctx
-                        );
-                    }
+                    Ok(_new_value) => {}
                     Err(e) => {
                         log::warn!("Failed to set value for Show Agent Tips setting: {e:?}");
                     }
@@ -3069,13 +2824,6 @@ impl TypedActionView for WarpAgentPageView {
                         );
                     },
                 );
-                send_telemetry_from_ctx!(
-                    TelemetryEvent::FeaturesPageAction {
-                        action: "SetConversationLayout".to_string(),
-                        value: format!("{layout:?}")
-                    },
-                    ctx
-                );
                 ctx.notify();
             }
             WarpAgentPageAction::ToggleShowConversationHistory => {
@@ -3087,10 +2835,6 @@ impl TypedActionView for WarpAgentPageView {
                     );
                 });
                 ctx.notify();
-            }
-            #[cfg(feature = "local_fs")]
-            WarpAgentPageAction::OpenAddCustomRouter => {
-                ctx.emit(WarpAgentPageEvent::OpenCustomRouterEditor(None));
             }
             WarpAgentPageAction::OpenAddCustomEndpointModal => {
                 self.show_add_custom_endpoint_modal(ctx);
@@ -6809,108 +6553,5 @@ impl SettingsWidget for GeminiEnterpriseWidget {
         ))
         .with_margin_bottom(HEADER_PADDING)
         .finish()
-    }
-}
-
-/// Stable `&'static str` id for the custom model routers settings widget,
-/// exposed for the `warp://settings?widget=custom_router` deeplink (see
-/// `settings_widget_deeplink_target`).
-pub(crate) fn custom_model_routers_widget_id() -> &'static str {
-    CustomModelRoutersWidget::static_widget_id()
-}
-
-#[cfg(feature = "local_fs")]
-#[derive(Default)]
-struct AddCustomRouterWidget;
-
-#[cfg(feature = "local_fs")]
-impl SettingsWidget for AddCustomRouterWidget {
-    type View = WarpAgentPageView;
-
-    fn search_terms(&self) -> &str {
-        "add new custom model router create"
-    }
-
-    fn should_render(&self, _app: &AppContext) -> bool {
-        FeatureFlag::CustomModelRouters.is_enabled()
-    }
-
-    fn render(
-        &self,
-        view: &Self::View,
-        _appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        Container::new(view.add_router_button.as_ref(app).render(app))
-            .with_padding_bottom(HEADER_PADDING)
-            .finish()
-    }
-}
-
-#[derive(Default)]
-struct CustomModelRoutersWidget;
-
-impl SettingsWidget for CustomModelRoutersWidget {
-    type View = WarpAgentPageView;
-
-    fn search_terms(&self) -> &str {
-        "custom model router complexity prompt auto model routing"
-    }
-
-    fn should_render(&self, _app: &AppContext) -> bool {
-        FeatureFlag::CustomModelRouters.is_enabled()
-    }
-
-    #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
-    fn render(
-        &self,
-        view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let is_any_ai_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
-
-        let mut column = Flex::column();
-
-        column.add_child(render_ai_setting_description(
-            "Automatically route tasks to specific models based on task complexity or custom rules. Custom routers will appear in your model selector menu.",
-            is_any_ai_enabled,
-            app,
-        ));
-
-        // Error cards and router summary cards (local_fs only)
-        #[cfg(feature = "local_fs")]
-        {
-            use super::custom_router_view::render_router_error_card;
-            use crate::user_config::WarpConfig;
-            // Error cards (files that failed to parse) — shown first
-            let errors = WarpConfig::as_ref(app).custom_model_router_errors();
-            for error in errors.iter() {
-                column.add_child(
-                    Container::new(render_router_error_card(
-                        &error.file_name,
-                        &error.error_message,
-                        appearance,
-                    ))
-                    .with_margin_top(8.)
-                    .finish(),
-                );
-            }
-            // Router summary cards
-            for view_handle in &view.router_views {
-                column.add_child(
-                    Container::new(warpui::elements::ChildView::new(view_handle).finish())
-                        .with_margin_top(8.)
-                        .finish(),
-                );
-            }
-        }
-
-        // Add trailing space beneath this section (matching sibling sections
-        // like AWS Bedrock) so the following section's title isn't crowded
-        // against the router cards.
-        Container::new(column.finish())
-            .with_margin_bottom(HEADER_PADDING)
-            .finish()
     }
 }

@@ -27,8 +27,8 @@ use warp::tui_export::{
     BlocklistAIActionModel, BlocklistAIContextModel, BlocklistAIController,
     BlocklistAIHistoryEvent, BlocklistAIHistoryModel, BlocklistAIInputModel,
     BlocklistOrchestrationTelemetryEvent, CLISubagentController, CLISubagentEvent,
-    CLISubagentTarget, COMMAND_REGISTRY, CancellationReason, ChangelogModel, ChangelogRequestType,
-    CloudConversationData, CommandExecutionSource, ConversationFileExport, ConversationSelection,
+    CLISubagentTarget, COMMAND_REGISTRY, CancellationReason, ChangelogModel, CloudConversationData,
+    CommandExecutionSource, ConversationFileExport, ConversationSelection,
     ConversationSelectionHandle, ExecuteCommandEvent, FORK_PREFIX, ForkConversationError,
     GetRelevantFilesController, GitHubRepoModel, GitRepoStatusModel, LLMId, LLMPreferences,
     LLMPreferencesEvent, LOCAL_SKILLS_REMOTE_EXECUTION_ERROR_MESSAGE, LinkedWorkflowData,
@@ -2109,7 +2109,7 @@ impl TuiTerminalSessionView {
         // Trigger the changelog fetch once at startup so `TuiZeroStateView`
         // has data to display.  The re-render subscription lives in the view.
         ChangelogModel::handle(ctx).update(ctx, |changelog, ctx| {
-            changelog.check_for_changelog(ChangelogRequestType::WindowLaunch, ctx);
+            changelog.check_for_changelog(ctx);
         });
 
         // Bridge shared shell-tool executor events into terminal-manager PTY intents.
@@ -2151,8 +2151,8 @@ impl TuiTerminalSessionView {
             | ModelEvent::BlockWorkingDirectoryUpdated(_)
             | ModelEvent::TerminalClear
             | ModelEvent::PromptUpdated
-            | ModelEvent::Handler(_)
-            | ModelEvent::FinishUpdate(_) => ctx.notify(),
+            | ModelEvent::Handler(_) => ctx.notify(),
+
             ModelEvent::BackgroundBlockStarted => {
                 warp::send_telemetry_from_ctx!(TelemetryEvent::BackgroundBlockStarted, ctx);
                 ctx.notify();
@@ -4914,7 +4914,6 @@ impl TuiTerminalSessionView {
             | SlashCommandKind::CreateEnvironment
             | SlashCommandKind::CreateDockerSandbox
             | SlashCommandKind::EditSkill
-            | SlashCommandKind::AddPrompt
             | SlashCommandKind::AddRule
             | SlashCommandKind::Edit
             | SlashCommandKind::RenameTab
@@ -4926,7 +4925,6 @@ impl TuiTerminalSessionView {
             | SlashCommandKind::OpenProjectRules
             | SlashCommandKind::OpenMcpServers
             | SlashCommandKind::OpenSettingsFile
-            | SlashCommandKind::Changelog
             | SlashCommandKind::Feedback
             | SlashCommandKind::OpenRepo
             | SlashCommandKind::OpenRules

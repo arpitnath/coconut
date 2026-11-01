@@ -490,9 +490,7 @@ impl TypedActionView for AgentMessageBar {
                 });
             }
             AgentMessageBarAction::UpgradePricingPromotion => {
-                PricingPromotionState::handle(ctx).update(ctx, |state, ctx| {
-                    state.record_clicked(PricingPromotionSurface::AgentMessageBar, ctx);
-                });
+                PricingPromotionState::handle(ctx).update(ctx, |_state, _ctx| {});
                 let upgrade_url = AuthManager::handle(ctx)
                     .update(ctx, |auth_manager, _| auth_manager.upgrade_url());
                 ctx.open_url(&upgrade_url);

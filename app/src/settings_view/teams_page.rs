@@ -64,10 +64,8 @@ use crate::menu::{self, Menu, MenuItem, MenuItemFields};
 use crate::modal::{Modal, ModalEvent, ModalViewState};
 use crate::network::NetworkStatus;
 use crate::pricing::PricingInfoModel;
-use crate::send_telemetry_from_ctx;
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::ServerId;
-use crate::server::telemetry::TelemetryEvent;
 use crate::themes::theme::Blend;
 use crate::themes::{self};
 use crate::ui_components::buttons::icon_button;
@@ -225,7 +223,6 @@ pub enum TeamsPageAction {
     SendEmailInvites {
         team_uid: ServerId,
     },
-    OpenWarpDrive,
     GenerateUpgradeLink {
         team_uid: ServerId,
     },
@@ -333,29 +330,9 @@ impl From<&TeamsPageAction> for LoginGatedFeature {
     }
 }
 
-impl TryFrom<&TeamsPageAction> for TelemetryEvent {
-    type Error = anyhow::Error;
-    fn try_from(action: &TeamsPageAction) -> Result<Self, Self::Error> {
-        match action {
-            TeamsPageAction::CopyLink(_) => Ok(TelemetryEvent::TeamLinkCopied),
-            TeamsPageAction::ChangeInviteViewOption(option) => {
-                Ok(TelemetryEvent::ChangedInviteViewOption(*option))
-            }
-            TeamsPageAction::SendEmailInvites { .. } => Ok(TelemetryEvent::SendEmailInvites),
-            // Some Team events are logged from the server so we do not want to log
-            // them from the client as well. For more details see:
-            // https://docs.google.com/document/d/1va3_qfkHtDFKZqYaMgNUn5nwU4f8NByzyhg1uolHlck/edit
-            _ => Err(anyhow::anyhow!(
-                "We do not log this telemetry event from the client."
-            )),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub enum TeamsPageViewEvent {
     TeamsChanged,
-    OpenWarpDrive,
     ShowToast {
         message: String,
         flavor: ToastFlavor,
@@ -769,7 +746,6 @@ impl TypedActionView for TeamsPageView {
                 self.join_workspace_from_discovery(*workspace_uid, *team_uid, ctx);
                 ctx.notify();
             }
-            TeamsPageAction::OpenWarpDrive => ctx.emit(TeamsPageViewEvent::OpenWarpDrive),
             TeamsPageAction::ShowLeaveTeamConfirmationDialog => {
                 let variant = self.leave_team_confirmation_variant(ctx);
                 self.show_team_action_confirmation(
@@ -872,10 +848,6 @@ impl TypedActionView for TeamsPageView {
                 self.set_team_member_role(*user_uid, *team_uid, *role, ctx);
             }
         };
-
-        if let Ok(event) = TelemetryEvent::try_from(action) {
-            send_telemetry_from_ctx!(event, ctx);
-        }
     }
 }
 
@@ -2054,7 +2026,6 @@ impl TeamsPageView {
                 ctx,
             );
         });
-        ctx.dispatch_typed_action(&WorkspaceAction::OpenWarpDrive);
     }
 
     fn set_team_member_role(

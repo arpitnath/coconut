@@ -33,6 +33,7 @@ use warp_core::r#async::debounce;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::theme::Fill as ThemeFill;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::render::model::{Decoration, LineCount};
@@ -41,11 +42,12 @@ use warp_util::file::{FileId, FileLoadError, FileSaveError};
 #[cfg(feature = "local_fs")]
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
+use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, DropShadow, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
-    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
-    Rect, Shrinkable, Stack, Text,
+    Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container,
+    CornerRadius, CrossAxisAlignment, DropShadow, Flex, FormattedTextElement, HighlightedHyperlink,
+    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, Radius, Rect, Shrinkable, Stack, Text,
 };
 use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
@@ -65,16 +67,18 @@ use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
-use crate::code::editor::model::HoverableLink;
+use crate::code::editor::model::{CodeEditorModel, HoverableLink};
 use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
-use crate::code::format_service::{self, FormatOutcome};
+use crate::code::format_service::{self, FileTools, FormatOutcome};
+use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
+use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::settings::{AISettings, CodeSettings};
 use crate::terminal::TerminalView;
@@ -96,6 +100,10 @@ const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+const COMPLETION_DOCS_WIDTH: f32 = 360.;
+const COMPLETION_DOCS_GAP: f32 = 4.;
+/// Selection pause before the selected completion item is resolved.
+const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
 const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
 const CODE_ACTIONS_MENU_WIDTH: f32 = 420.;
@@ -103,15 +111,12 @@ const CODE_ACTIONS_MENU_MAX_HEIGHT: f32 = 240.;
 /// Rows the code actions menu can draw; servers rarely offer more at one spot.
 const CODE_ACTION_ROWS: usize = 12;
 
-use warp_core::send_telemetry_from_ctx;
-
 use super::ImmediateSaveError;
 use super::diff_viewer::DiffViewer;
 use super::editor::scroll::{ScrollPosition, ScrollTrigger};
 use super::editor::view::{CodeEditorEvent, CodeEditorView};
 use super::find_references_view::{FindReferencesView, FindReferencesViewEvent};
 use super::language_server_extension::ProcessedDiagnostic;
-use super::lsp_telemetry::LspTelemetryEvent;
 
 type SaveCallback =
     Box<dyn FnOnce(SaveOutcome, &mut ViewContext<LocalCodeEditorView>) + Send + Sync + 'static>;
@@ -353,12 +358,21 @@ pub struct LocalCodeEditorView {
     /// The in-flight completion request, aborted when a newer one supersedes it.
     completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
     completion_row_mouse_states: Vec<MouseStateHandle>,
+    /// The pending resolve of the selected completion item, superseded by a newer selection.
+    completion_resolve: Option<(completion::ResolveKey, warpui::r#async::SpawnedFutureHandle)>,
     /// The in-flight signature help request, aborted when a newer one supersedes it.
     signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
     code_actions_request: Option<warpui::r#async::SpawnedFutureHandle>,
     code_action_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
+    /// Whether the diff base follows the file's committed version, set for plain editors.
+    git_gutter: bool,
+    /// The committed text last set as the diff base.
+    git_base: Option<String>,
+    git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// Status of the file's repository, held to refresh the base when `HEAD` moves.
+    git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
 }
 
 impl LocalCodeEditorView {
@@ -410,7 +424,10 @@ impl LocalCodeEditorView {
             CodeEditorEvent::CompletionsRequested(request) => {
                 me.request_completions(request.clone(), ctx);
             }
-            CodeEditorEvent::CompletionMenuChanged => ctx.notify(),
+            CodeEditorEvent::CompletionMenuChanged => {
+                me.schedule_completion_resolve(ctx);
+                ctx.notify();
+            }
             CodeEditorEvent::SignatureHelpRequested(request) => {
                 me.request_signature_help(request.clone(), ctx);
             }
@@ -608,6 +625,7 @@ impl LocalCodeEditorView {
             lint_debounce_tx,
             lint_failure_shown: None,
             completion_request: None,
+            completion_resolve: None,
             signature_help_request: None,
             code_actions_request: None,
             code_action_row_mouse_states: (0..CODE_ACTION_ROWS)
@@ -617,6 +635,10 @@ impl LocalCodeEditorView {
                 .map(|_| MouseStateHandle::default())
                 .collect(),
             find_references_view: None,
+            git_gutter: false,
+            git_base: None,
+            git_base_request: None,
+            git_repo_status: None,
         };
 
         if let Some(display_mode) = display_mode {
@@ -858,16 +880,6 @@ impl LocalCodeEditorView {
         request_offset: CharOffset,
         ctx: &mut ViewContext<Self>,
     ) {
-        if let Some(server) = &self.lsp_server {
-            send_telemetry_from_ctx!(
-                LspTelemetryEvent::FindReferencesShown {
-                    server_type: server.as_ref(ctx).server_name(),
-                    num_references: references.len(),
-                },
-                ctx
-            );
-        }
-
         // Get workspace root for relative path display from the LSP server
         let workspace_root = self
             .lsp_server
@@ -978,6 +990,50 @@ impl LocalCodeEditorView {
             });
         });
         self.completion_request = Some(handle);
+    }
+
+    /// Resolves the selected completion item after a short pause, so documentation and edits the
+    /// server computes lazily reach the menu. A newer selection aborts the pending resolve.
+    fn schedule_completion_resolve(&mut self, ctx: &mut ViewContext<Self>) {
+        let target = self
+            .editor
+            .as_ref(ctx)
+            .completion_menu()
+            .resolve_target()
+            .map(|(key, item)| (key, item.clone()));
+        let pending = self.completion_resolve.as_ref().map(|(key, _)| *key);
+        if pending == target.as_ref().map(|(key, _)| *key) {
+            return;
+        }
+        if let Some((_, handle)) = self.completion_resolve.take() {
+            handle.abort();
+        }
+        let (Some((key, item)), Some(lsp_server)) = (target, self.lsp_server.clone()) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() || !server.supports_completion_resolve() {
+            return;
+        }
+        let Ok(future) = server.resolve_completion_item(item) else {
+            return;
+        };
+        let handle = ctx.spawn(
+            async move {
+                Timer::after(COMPLETION_RESOLVE_DELAY).await;
+                future.await
+            },
+            move |me, result, ctx| {
+                me.completion_resolve = None;
+                let resolved = result
+                    .inspect_err(|error| log::warn!("completionItem/resolve failed: {error}"))
+                    .ok();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.merge_resolved_completion(key, resolved, ctx)
+                });
+            },
+        );
+        self.completion_resolve = Some((key, handle));
     }
 
     fn request_signature_help(
@@ -1322,29 +1378,157 @@ impl LocalCodeEditorView {
         )
     }
 
-    /// Below the word being completed when it fits, else above it.
-    fn completion_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
+    /// The menu below the word being completed when it fits, else above it, with the selected
+    /// item's documentation beside it: to the right, or to the left when the right has no room.
+    fn render_completion_overlay(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, OffsetPositioning)> {
+        let menu = self.render_completion_menu(app)?;
         let editor = self.editor.as_ref(app);
         let anchor = editor.completion_menu().anchor()?;
         let bounds = editor.character_bounds_in_viewport(anchor, app)?;
         let viewport_height = editor.viewport_height(app)?;
         let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
             || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
-        Some(if fits_below {
+
+        let docs = self.render_completion_docs(app);
+        let docs_extent = COMPLETION_DOCS_WIDTH + COMPLETION_DOCS_GAP;
+        let docs_on_left = docs.is_some()
+            && bounds.origin_x() + COMPLETION_MENU_WIDTH + docs_extent > editor.viewport_width(app)
+            && bounds.origin_x() >= docs_extent;
+
+        let mut row = Flex::row().with_cross_axis_alignment(if fits_below {
+            CrossAxisAlignment::Start
+        } else {
+            CrossAxisAlignment::End
+        });
+        match docs {
+            Some(docs) if docs_on_left => {
+                row.add_child(
+                    Container::new(docs)
+                        .with_margin_right(COMPLETION_DOCS_GAP)
+                        .finish(),
+                );
+                row.add_child(menu);
+            }
+            Some(docs) => {
+                row.add_child(menu);
+                row.add_child(
+                    Container::new(docs)
+                        .with_margin_left(COMPLETION_DOCS_GAP)
+                        .finish(),
+                );
+            }
+            None => row.add_child(menu),
+        }
+
+        let x = if docs_on_left {
+            bounds.origin_x() - docs_extent
+        } else {
+            bounds.origin_x()
+        };
+        let positioning = if fits_below {
             OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.max_y()),
+                Vector2F::new(x, bounds.max_y()),
                 ParentOffsetBounds::ParentByPosition,
                 ParentAnchor::TopLeft,
                 ChildAnchor::TopLeft,
             )
         } else {
             OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
+                Vector2F::new(x, bounds.origin_y()),
                 ParentOffsetBounds::ParentByPosition,
                 ParentAnchor::TopLeft,
                 ChildAnchor::BottomLeft,
             )
-        })
+        };
+        Some((row.finish(), positioning))
+    }
+
+    /// The selected item's detail (first line, monospace) and documentation, clipped to the
+    /// card's size. `None` when the item has neither.
+    fn render_completion_docs(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let item = self.editor.as_ref(app).completion_menu().selected_item()?;
+        let detail = item
+            .detail
+            .as_deref()
+            .and_then(|detail| detail.lines().next())
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        let documentation = item.documentation.as_ref().and_then(|documentation| {
+            let (value, is_markdown) = match documentation {
+                lsp_types::Documentation::String(text) => (text, false),
+                lsp_types::Documentation::MarkupContent(content) => (
+                    &content.value,
+                    content.kind == lsp_types::MarkupKind::Markdown,
+                ),
+            };
+            let value = value.trim();
+            (!value.is_empty()).then(|| {
+                let plain = || {
+                    FormattedText::new([markdown_parser::FormattedTextLine::Line(vec![
+                        markdown_parser::FormattedTextFragment::plain_text(value),
+                    ])])
+                };
+                if is_markdown {
+                    markdown_parser::parse_markdown(value).unwrap_or_else(|_| plain())
+                } else {
+                    plain()
+                }
+            })
+        });
+        if detail.is_none() && documentation.is_none() {
+            return None;
+        }
+
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if let Some(detail) = detail {
+            column.add_child(
+                Text::new_inline(
+                    detail.to_string(),
+                    appearance.monospace_font_family(),
+                    appearance.monospace_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            );
+        }
+        if let Some(documentation) = documentation {
+            let mut text = Container::new(
+                FormattedTextElement::new(
+                    documentation,
+                    appearance.ui_font_size(),
+                    appearance.ui_font_family(),
+                    appearance.monospace_font_family(),
+                    theme.disabled_ui_text_color().into(),
+                    HighlightedHyperlink::default(),
+                )
+                .finish(),
+            );
+            if detail.is_some() {
+                text = text.with_margin_top(4.);
+            }
+            column.add_child(text.finish());
+        }
+
+        Some(
+            ConstrainedBox::new(
+                Container::new(Clipped::new(column.finish()).finish())
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(6.)
+                    .with_background(theme.background())
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                    .finish(),
+            )
+            .with_width(COMPLETION_DOCS_WIDTH)
+            .with_max_height(COMPLETION_MENU_MAX_HEIGHT)
+            .finish(),
+        )
     }
 
     fn render_completion_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
@@ -1355,13 +1539,37 @@ impl LocalCodeEditorView {
         }
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
+        let syntax = CodeEditorModel::syntax_highlighting_color_map(app);
+        let muted: ColorU = theme.disabled_ui_text_color().into();
+        let icon_size = appearance.monospace_font_size();
 
         let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         for ((row, item, selected), mouse_state) in
             menu.visible_rows().zip(&self.completion_row_mouse_states)
         {
+            let (icon, role) = completion::icon_for_kind(item.kind);
+            let icon_color = match role {
+                completion::ColourRole::Function => syntax.function_color,
+                completion::ColourRole::Type => syntax.type_color,
+                completion::ColourRole::Keyword => syntax.keyword_color,
+                completion::ColourRole::Property => syntax.property_color,
+                completion::ColourRole::Constant => syntax.number_color,
+                completion::ColourRole::Muted => muted,
+            };
             let mut line = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Container::new(
+                        ConstrainedBox::new(
+                            icon.to_warpui_icon(ThemeFill::Solid(icon_color)).finish(),
+                        )
+                        .with_width(icon_size)
+                        .with_height(icon_size)
+                        .finish(),
+                    )
+                    .with_margin_right(6.)
+                    .finish(),
+                )
                 .with_child(
                     Text::new_inline(
                         item.label.clone(),
@@ -1619,17 +1827,29 @@ impl LocalCodeEditorView {
         };
 
         let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
-        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
-        else {
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
             self.format_with_lsp_and_save(file_id, ctx);
             return;
         };
-        for warning in &tools.warnings {
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.format_with_tools_and_save(file_id, &file_path, tools, ctx);
+        });
+    }
+
+    fn format_with_tools_and_save(
+        &mut self,
+        file_id: FileId,
+        file_path: &Path,
+        tools: FileTools,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        for warning in &tools.set.warnings {
             ctx.emit(LocalCodeEditorEvent::FormatFailed {
                 message: warning.clone(),
             });
         }
-        if tools.formatters.is_empty() {
+        if tools.set.formatters.is_empty() {
             log::info!(
                 "No project formatter for {}; falling back to the language server",
                 file_path.display()
@@ -1638,11 +1858,7 @@ impl LocalCodeEditorView {
             return;
         }
 
-        let invocations: Vec<_> = tools
-            .formatters
-            .iter()
-            .map(|tool| tool.invocation(file_path, &project_root))
-            .collect();
+        let invocations = tools.invocations(&tools.set.formatters, file_path);
         let editor = self.editor.as_ref(ctx);
         let text = editor.text(ctx).into_string();
         let version = editor.version(ctx);
@@ -1687,11 +1903,17 @@ impl LocalCodeEditorView {
             return;
         };
         let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
-        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
-        else {
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
             return;
         };
-        if tools.linters.is_empty() {
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.lint_with_tools(&file_path, tools, ctx);
+        });
+    }
+
+    fn lint_with_tools(&mut self, file_path: &Path, tools: FileTools, ctx: &mut ViewContext<Self>) {
+        if tools.set.linters.is_empty() {
             if !self.lint_diagnostics.is_empty() {
                 self.lint_diagnostics.clear();
                 self.refresh_diagnostics(ctx);
@@ -1699,11 +1921,7 @@ impl LocalCodeEditorView {
             return;
         }
 
-        let invocations: Vec<_> = tools
-            .linters
-            .iter()
-            .map(|tool| tool.invocation(file_path, &project_root))
-            .collect();
+        let invocations = tools.invocations(&tools.set.linters, file_path);
         let editor = self.editor.as_ref(ctx);
         let text = editor.text(ctx).into_string();
         let version = editor.version(ctx);
@@ -2073,6 +2291,7 @@ impl LocalCodeEditorView {
         self.apply_diffs_if_any(ctx);
         self.file_loaded.set();
         self.run_lint(ctx);
+        self.refresh_git_base(ctx);
 
         // Apply any pending scroll position that was set before the file finished loading.
         if let Some(position) = self.pending_scroll_on_load.take() {
@@ -2081,6 +2300,56 @@ impl LocalCodeEditorView {
                 editor.set_pending_scroll(ScrollTrigger::new(position, version));
             });
         }
+    }
+
+    /// Shows hunk marks against the file's committed version, kept current as `HEAD` moves.
+    pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
+        self.git_gutter = true;
+        if self.file_loaded(ctx) {
+            self.refresh_git_base(ctx);
+        }
+        self
+    }
+
+    /// Reloads the committed version of the file in the background and sets it as the diff base.
+    fn refresh_git_base(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.git_gutter || !*CodeSettings::as_ref(ctx).git_gutter {
+            return;
+        }
+        let Some(path) = self.file_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Some(previous) = self.git_base_request.take() {
+            previous.abort();
+        }
+        let handle = ctx.spawn(git_base::load_head_base(path), |me, base, ctx| {
+            me.git_base_request = None;
+            let Some(base) = base else {
+                return;
+            };
+            if me.git_repo_status.is_none() {
+                me.watch_git_repo(base.repo_root, ctx);
+            }
+            if me.git_base.as_ref() != Some(&base.text) {
+                me.editor
+                    .update(ctx, |editor, ctx| editor.set_base(&base.text, true, ctx));
+                me.git_base = Some(base.text);
+            }
+        });
+        self.git_base_request = Some(handle);
+    }
+
+    fn watch_git_repo(&mut self, repo_root: PathBuf, ctx: &mut ViewContext<Self>) {
+        let repo = BufferFileLocation::Local(repo_root);
+        let Ok(status) =
+            GitRepoModels::handle(ctx).update(ctx, |models, ctx| models.subscribe(&repo, ctx))
+        else {
+            return;
+        };
+        ctx.subscribe_to_model(&status, |me, _, event, ctx| match event {
+            GitRepoStatusEvent::MetadataChanged => me.refresh_git_base(ctx),
+        });
+        self.git_repo_status = Some(status);
     }
 
     /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
@@ -2372,6 +2641,8 @@ impl LocalCodeEditorView {
                     me.has_remote_conflict = false;
                     if me.base_content_version.is_some() {
                         me.base_content_version = Some(*content_version);
+                        me.git_base = None;
+                        me.refresh_git_base(ctx);
                         ctx.notify();
                     } else {
                         me.base_content_version = Some(*content_version);
@@ -2407,6 +2678,9 @@ impl LocalCodeEditorView {
                     let auto_saved = std::mem::take(&mut me.auto_save_in_flight);
                     me.base_content_version = Some(*content_version);
                     me.has_remote_conflict = false;
+                    if me.git_repo_status.is_none() {
+                        me.refresh_git_base(ctx);
+                    }
                     if let (Some(lsp_server), Some(path)) =
                         (&me.lsp_server, me.file_path().map(Path::to_path_buf))
                         && let Ok(future) = lsp_server.as_ref(ctx).did_save_document(path)
@@ -2631,6 +2905,9 @@ impl LocalCodeEditorView {
 
         // Re-subscribe to GlobalBufferModel events for the new file_id.
         Self::subscribe_to_global_buffer_events(file_id, ctx);
+        self.git_repo_status = None;
+        self.git_base = None;
+        self.refresh_git_base(ctx);
     }
 
     pub fn editor(&self) -> &ViewHandle<CodeEditorView> {
@@ -2872,40 +3149,21 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let server_type_name = self
-            .lsp_server
-            .as_ref()
-            .map(|s| s.as_ref(ctx).server_name());
-
         self.call_goto_definition(
             lsp_position,
-            move |_me, result, ctx| {
-                let had_result = matches!(&result, Ok(locations) if !locations.is_empty());
-
-                if let Some(server_type) = server_type_name {
-                    send_telemetry_from_ctx!(
-                        LspTelemetryEvent::GotoDefinition {
-                            server_type,
-                            had_result,
-                        },
-                        ctx
-                    );
+            move |_me, result, ctx| match result {
+                Ok(locations) => {
+                    if let Some(location) = locations.first() {
+                        ctx.emit(LocalCodeEditorEvent::GotoDefinition {
+                            path: location.target.path.clone(),
+                            line: location.target.location.line,
+                            column: location.target.location.column,
+                            source_server_id,
+                        });
+                    }
                 }
-
-                match result {
-                    Ok(locations) => {
-                        if let Some(location) = locations.first() {
-                            ctx.emit(LocalCodeEditorEvent::GotoDefinition {
-                                path: location.target.path.clone(),
-                                line: location.target.location.line,
-                                column: location.target.location.column,
-                                source_server_id,
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        log::debug!("Failed to get goto definition: {e}");
-                    }
+                Err(e) => {
+                    log::debug!("Failed to get goto definition: {e}");
                 }
             },
             ctx,
@@ -3099,11 +3357,8 @@ impl View for LocalCodeEditorView {
             stack.add_positioned_overlay_child(hover_tooltip, positioning);
         }
 
-        if let (Some(menu), Some(positioning)) = (
-            self.render_completion_menu(app),
-            self.completion_menu_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(menu, positioning);
+        if let Some((overlay, positioning)) = self.render_completion_overlay(app) {
+            stack.add_positioned_overlay_child(overlay, positioning);
         }
 
         if let (Some(card), Some(positioning)) = (

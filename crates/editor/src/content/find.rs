@@ -70,6 +70,7 @@ pub struct SearchConfig<'a> {
     query: &'a str,
     case_sensitive: bool,
     regex: bool,
+    whole_word: bool,
     skip_hidden: bool,
     hidden_ranges: Option<&'a RangeSet<CharOffset>>,
 }
@@ -82,6 +83,7 @@ impl<'a> SearchConfig<'a> {
             query,
             case_sensitive: true,
             regex: false,
+            whole_word: false,
             skip_hidden: false,
             hidden_ranges: None,
         }
@@ -94,6 +96,7 @@ impl<'a> SearchConfig<'a> {
             query: pattern,
             case_sensitive: true,
             regex: true,
+            whole_word: false,
             skip_hidden: false,
             hidden_ranges: None,
         }
@@ -109,6 +112,37 @@ impl<'a> SearchConfig<'a> {
     pub fn with_regex(mut self, regex: bool) -> Self {
         self.regex = regex;
         self
+    }
+
+    /// Set whether matches must start and end on word boundaries.
+    pub fn with_whole_word(mut self, whole_word: bool) -> Self {
+        self.whole_word = whole_word;
+        self
+    }
+
+    /// The regex pattern this configuration searches for.
+    fn pattern(&self) -> Cow<'a, str> {
+        let pattern = if self.regex {
+            Cow::Borrowed(self.query)
+        } else {
+            Cow::Owned(regex_syntax::escape(self.query))
+        };
+        if !self.whole_word {
+            return pattern;
+        }
+        // ASCII boundaries keep the lazy DFA out of its Unicode-boundary quit state. A literal
+        // only gets a boundary on a side that is a word character, so `foo(` still matches.
+        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let (start, end) = if self.regex {
+            (true, true)
+        } else {
+            (
+                is_word(self.query.chars().next()),
+                is_word(self.query.chars().next_back()),
+            )
+        };
+        let boundary = |on: bool| if on { r"(?-u:\b)" } else { "" };
+        Cow::Owned(format!("{}(?:{pattern}){}", boundary(start), boundary(end)))
     }
 
     /// Set whether or not to skip hidden content during search. When enabled, text within
@@ -153,11 +187,7 @@ impl Engine {
             )
             .configure(DFA::config().unicode_word_boundary(true));
 
-        let query = if config.regex {
-            Cow::Borrowed(config.query)
-        } else {
-            Cow::Owned(regex_syntax::escape(config.query))
-        };
+        let query = config.pattern();
 
         let forward_dfa = builder.clone().build(query.as_ref())?;
         // See https://github.com/rust-lang/regex/blob/837fd85e79fac2a4ea64030411b9a4a7b17dfa42/regex-automata/src/hybrid/regex.rs#L793-L802

@@ -264,22 +264,6 @@ pub static INVOKE_SKILL: LazyLock<StaticCommand> = LazyLock::new(|| StaticComman
     argument: None,
 });
 
-pub static ADD_PROMPT: LazyLock<StaticCommand> = LazyLock::new(|| StaticCommand {
-    name: "/add-prompt",
-    description: "Add new Agent prompt",
-    kind: SlashCommandKind::AddPrompt,
-    supported_surfaces: SlashCommandSurfaces::GuiOnly {
-        icon_path: if FeatureFlag::AgentView.is_enabled() {
-            "bundled/svg/prompt.svg"
-        } else {
-            "bundled/svg/agentmode.svg"
-        },
-    },
-    availability: Availability::AI_ENABLED,
-    auto_enter_ai_mode: false,
-    argument: None,
-});
-
 pub const ADD_RULE: StaticCommand = StaticCommand {
     name: "/add-rule",
     description: "Add a new global rule for the agent",
@@ -463,18 +447,6 @@ pub const OPEN_SETTINGS_FILE: StaticCommand = StaticCommand {
         icon_path: "bundled/svg/file-code-02.svg",
     },
     availability: Availability::LOCAL,
-    auto_enter_ai_mode: false,
-    argument: None,
-};
-
-pub const CHANGELOG: StaticCommand = StaticCommand {
-    name: "/changelog",
-    description: "Open the latest changelog",
-    kind: SlashCommandKind::Changelog,
-    supported_surfaces: SlashCommandSurfaces::GuiOnly {
-        icon_path: "bundled/svg/book-open.svg",
-    },
-    availability: Availability::ALWAYS,
     auto_enter_ai_mode: false,
     argument: None,
 };
@@ -973,7 +945,6 @@ fn all_commands(settings_mode: settings::SettingsMode) -> Vec<StaticCommand> {
 fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
     let mut commands = vec![
         ADD_MCP,
-        ADD_PROMPT.clone(),
         ADD_RULE,
         AUTO_APPROVE,
         COST,
@@ -1021,10 +992,6 @@ fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
         && FeatureFlag::HOARemoteControl.is_enabled()
     {
         commands.push(REMOTE_CONTROL);
-    }
-
-    if FeatureFlag::Changelog.is_enabled() {
-        commands.push(CHANGELOG);
     }
 
     if FeatureFlag::AgentView.is_enabled() {

@@ -18,11 +18,8 @@ use crate::cloud_object::{
     ObjectsToUpdate, Owner, Revision, RevisionAndLastEditor, ServerCloudObject, ServerCreationInfo,
     ServerFolder, ServerMetadata, ServerNotebook, ServerPermissions, ServerWorkflow, Space,
 };
+use crate::drive::CloudObjectTypeAndId;
 use crate::drive::folders::{CloudFolder, CloudFolderModel};
-use crate::drive::{
-    CloudObjectTypeAndId, DriveIndexVariant, should_auto_open_welcome_folder,
-    write_has_auto_opened_welcome_folder_to_user_defaults,
-};
 use crate::env_vars::{CloudEnvVarCollection, CloudEnvVarCollectionModel, EnvVarCollection};
 use crate::notebooks::CloudNotebook;
 use crate::persistence::ModelEvent;
@@ -927,85 +924,6 @@ impl CloudModel {
         self.set_folder_open_state(folder_id, FolderOpenState::Reversed, ctx)
     }
 
-    /// Collapses all folders for a given location, including the folder provided
-    /// (if location is a CloudObjectLocation::Folder).
-    pub fn collapse_all_in_location(
-        &mut self,
-        location: CloudObjectLocation,
-        index_variant: DriveIndexVariant,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let mut folder_ids: Vec<SyncId> = Vec::new();
-        self.collapse_all_in_location_helper(location, index_variant, &mut folder_ids, ctx);
-
-        folder_ids.iter().for_each(|folder_id| {
-            self.set_folder_open_state(*folder_id, FolderOpenState::Closed, ctx)
-        });
-
-        ctx.notify();
-    }
-
-    /// Helper function for collapse_all_in_location. Recursively traverses through descendents,
-    /// adding IDs of any folders found to the folder_ids mutable vector reference.
-    fn collapse_all_in_location_helper(
-        &self,
-        location: CloudObjectLocation,
-        index_variant: DriveIndexVariant,
-        folder_ids: &mut Vec<SyncId>,
-        app: &AppContext,
-    ) {
-        if let CloudObjectLocation::Folder(folder_id) = location {
-            folder_ids.push(folder_id);
-        }
-
-        match index_variant {
-            DriveIndexVariant::MainIndex => self
-                .active_cloud_objects_in_location_without_descendents(location, app)
-                .for_each(|object| {
-                    let folder: Option<&CloudFolder> = object.into();
-                    if let Some(folder) = folder {
-                        self.collapse_all_in_location_helper(
-                            CloudObjectLocation::Folder(folder.id),
-                            index_variant,
-                            folder_ids,
-                            app,
-                        );
-                    }
-                }),
-            DriveIndexVariant::Trash => {
-                if let CloudObjectLocation::Space(space) = location {
-                    self.directly_trashed_cloud_objects_in_space(space, app)
-                        .for_each(|object| {
-                            let folder: Option<&CloudFolder> = object.into();
-                            if let Some(folder) = folder {
-                                self.collapse_all_in_location_helper(
-                                    CloudObjectLocation::Folder(folder.id),
-                                    index_variant,
-                                    folder_ids,
-                                    app,
-                                );
-                            }
-                        })
-                } else {
-                    self.indirectly_trashed_cloud_objects_in_location_without_descendents(
-                        location, app,
-                    )
-                    .for_each(|object| {
-                        let folder: Option<&CloudFolder> = object.into();
-                        if let Some(folder) = folder {
-                            self.collapse_all_in_location_helper(
-                                CloudObjectLocation::Folder(folder.id),
-                                index_variant,
-                                folder_ids,
-                                app,
-                            );
-                        }
-                    })
-                }
-            }
-        }
-    }
-
     /// Force expands the object identified by `hash_id` and any of its ancestors. If an object is
     /// identified by `id`, [`CloudModelEvent::ObjectForceExpanded`] is emitted.
     pub fn force_expand_object_and_ancestors(&mut self, id: SyncId, ctx: &mut ModelContext<Self>) {
@@ -1723,7 +1641,6 @@ impl CloudModel {
                     ctx,
                 );
                 self.update_object_permissions_internal(&sync_id.uid(), permissions);
-                self.maybe_open_welcome_folder(&sync_id, ctx);
                 self.get_object_of_type(&sync_id).cloned()
             })
             .collect();
@@ -1733,20 +1650,6 @@ impl CloudModel {
     }
 
     // If the object is a folder and a welcome object, open it if we haven't opened a welcome folder before.
-    fn maybe_open_welcome_folder(&mut self, object_id: &SyncId, ctx: &mut ModelContext<Self>) {
-        if let Some(object) = self.get_by_uid(&object_id.uid()) {
-            let folder: Option<&CloudFolder> = object.into();
-            if let Some(folder) = folder
-                && folder.metadata().is_welcome_object
-            {
-                // Doing this as a nested check as a slight optimization
-                if should_auto_open_welcome_folder(ctx) {
-                    self.set_folder_open_state(folder.id, FolderOpenState::Open, ctx);
-                    write_has_auto_opened_welcome_folder_to_user_defaults(ctx);
-                }
-            }
-        }
-    }
 
     #[cfg(test)]
     pub fn update_objects<K, M>(

@@ -1,9 +1,13 @@
-use lsp_types::{CompletionItem, CompletionTextEdit, InsertTextFormat, Position, Range, TextEdit};
+use lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionTextEdit, Documentation, InsertTextFormat,
+    Position, Range, TextEdit,
+};
 use string_offset::CharOffset;
+use warp_core::ui::icons::Icon;
 
 use super::{
-    CompletionMenu, VISIBLE_ROWS, cursor_after_insertion, edit_range, insertion_text, rank,
-    strip_snippet,
+    ColourRole, CompletionMenu, VISIBLE_ROWS, cursor_after_insertion, edit_range, icon_for_kind,
+    insertion_text, merge_resolved_item, rank, strip_snippet,
 };
 
 fn item(label: &str) -> CompletionItem {
@@ -191,4 +195,101 @@ fn cursor_lands_after_the_inserted_text_accounting_for_earlier_edits() {
         cursor_after_insertion(primary_start, "value", &[import, later]),
         CharOffset::from(20 + 5 + 10)
     );
+}
+
+fn import_edit() -> TextEdit {
+    TextEdit {
+        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+        new_text: "import { map } from './map';\n".to_string(),
+    }
+}
+
+#[test]
+fn merge_resolved_item_fills_lazy_fields_and_keeps_the_rest() {
+    let mut original = item("map");
+    original.detail = Some("list detail".to_string());
+    original.sort_text = Some("0".to_string());
+    let resolved = CompletionItem {
+        label: "map".to_string(),
+        documentation: Some(Documentation::String("Maps each item.".to_string())),
+        additional_text_edits: Some(vec![import_edit()]),
+        ..Default::default()
+    };
+    merge_resolved_item(&mut original, resolved);
+    assert_eq!(
+        original.documentation,
+        Some(Documentation::String("Maps each item.".to_string()))
+    );
+    assert_eq!(original.additional_text_edits, Some(vec![import_edit()]));
+    assert_eq!(original.detail.as_deref(), Some("list detail"));
+    assert_eq!(original.sort_text.as_deref(), Some("0"));
+}
+
+#[test]
+fn resolve_targets_the_selection_once_and_drops_stale_answers() {
+    let mut menu = CompletionMenu::default();
+    let request = menu.begin_request(
+        CharOffset::from(0),
+        CharOffset::from(0),
+        String::new(),
+        None,
+    );
+    let mut documented = item("b");
+    documented.documentation = Some(Documentation::String("docs".to_string()));
+    menu.receive(request.id, vec![item("a"), documented], false);
+
+    let (key, target) = menu.resolve_target().expect("undocumented selection");
+    assert_eq!(target.label, "a");
+
+    let resolved = CompletionItem {
+        additional_text_edits: Some(vec![import_edit()]),
+        ..item("a")
+    };
+    assert!(menu.merge_resolved(key, Some(resolved)));
+    assert_eq!(
+        menu.selected_item().unwrap().additional_text_edits,
+        Some(vec![import_edit()])
+    );
+    assert!(menu.resolve_target().is_none(), "resolved once");
+
+    menu.select_next();
+    assert!(menu.resolve_target().is_none(), "already documented");
+
+    let requery = menu.begin_request(CharOffset::from(0), CharOffset::from(1), "a".into(), None);
+    menu.receive(requery.id, vec![item("a")], false);
+    assert!(!menu.merge_resolved(key, Some(item("a"))), "stale list");
+    assert!(menu.resolve_target().is_some());
+}
+
+#[test]
+fn icon_for_kind_colours_by_syntax_role() {
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::METHOD)),
+        (Icon::Code2, ColourRole::Function)
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FUNCTION)),
+        icon_for_kind(Some(CompletionItemKind::METHOD))
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::INTERFACE)).1,
+        ColourRole::Type
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::KEYWORD)).1,
+        ColourRole::Keyword
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FIELD)).1,
+        ColourRole::Property
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::SNIPPET)).1,
+        ColourRole::Muted
+    );
+    assert_eq!(
+        icon_for_kind(Some(CompletionItemKind::FOLDER)),
+        (Icon::Folder, ColourRole::Muted)
+    );
+    assert_eq!(icon_for_kind(None), (Icon::Circle, ColourRole::Muted));
 }

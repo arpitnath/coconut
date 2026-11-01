@@ -123,6 +123,7 @@ impl AuthContext {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn snapshot(&self) -> Option<CredentialSnapshot> {
         self.token_store.valid_snapshot()
     }
@@ -178,6 +179,8 @@ impl TokenStore {
         (snapshot.expires_at > Utc::now()).then(|| snapshot.authorization_header.clone())
     }
 
+    /// Atomically replaces the current snapshot only with a usable unexpired credential.
+    #[cfg(test)]
     fn valid_snapshot(&self) -> Option<CredentialSnapshot> {
         let snapshot = self.inner.read().unwrap_or_else(|err| err.into_inner());
         if snapshot.expires_at <= Utc::now() {
@@ -194,7 +197,6 @@ impl TokenStore {
         })
     }
 
-    /// Atomically replaces the current snapshot only with a usable unexpired credential.
     fn replace(&self, token: String, expires_at: DateTime<Utc>) -> anyhow::Result<()> {
         anyhow::ensure!(
             expires_at > Utc::now(),

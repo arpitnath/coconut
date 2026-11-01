@@ -4,6 +4,9 @@ use warp_util::local_or_remote_path::LocalOrRemotePath;
 pub struct SearchConfig {
     pub use_regex: bool,
     pub use_case_sensitivity: bool,
+    pub whole_word: bool,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
 }
 
 /// A single global search match: one line in one file, which may live on

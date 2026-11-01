@@ -6,7 +6,6 @@ use anyhow::Context as _;
 #[cfg(not(feature = "agent_mode_evals"))]
 use indexmap::IndexMap;
 use settings::Setting as _;
-use uuid::Uuid;
 use warp_core::channel::ChannelState;
 use warp_core::features::FeatureFlag;
 use warp_core::user_preferences::GetUserPreferences;
@@ -17,7 +16,7 @@ use super::{
     AIExecutionProfile, ActionPermission, CloudAIExecutionProfileModel, ExecutionProfileId,
     ExecutionProfilesConfig, WriteToPtyPermission,
 };
-use crate::ai::llms::{LLMId, LLMPreferences};
+use crate::ai::llms::LLMId;
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::mcp::templatable_manager::TemplatableMCPServerManagerEvent;
 use crate::auth::AuthStateProvider;
@@ -39,7 +38,7 @@ use crate::settings::{
     AISettings, AISettingsChangedEvent, AgentModeCommandExecutionPredicate, ExecutionProfiles,
 };
 use crate::workspaces::user_workspaces::UserWorkspaces;
-use crate::{CloudModel, LaunchMode, TelemetryEvent, send_telemetry_from_ctx};
+use crate::{CloudModel, LaunchMode};
 
 #[derive(Clone, Debug)]
 pub struct AIExecutionProfileInfo {
@@ -840,132 +839,6 @@ impl AIExecutionProfilesModel {
         }
     }
 
-    pub fn create_profile(&mut self, ctx: &mut ModelContext<Self>) -> Option<ExecutionProfileId> {
-        let profile_id = ExecutionProfileId::new();
-        if self.settings_migration_state == SettingsMigrationState::PendingLegacyImport {
-            let mut profiles = self.pending_legacy_profiles(ctx);
-            let mut new_profile = self.default_profile(ctx).data().clone();
-            new_profile.name = String::new();
-            new_profile.is_default_profile = false;
-            new_profile.autosync_plans_to_warp_drive = true;
-            profiles.insert(profile_id.clone(), new_profile);
-            if !self.activate_pending_settings_collection(profiles, ctx) {
-                return None;
-            }
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
-            return Some(profile_id);
-        }
-
-        if self.settings_are_authoritative() {
-            let mut profiles = AISettings::as_ref(ctx).execution_profiles.value().clone();
-            let mut new_profile = self.default_profile(ctx).data().clone();
-            new_profile.name = String::new();
-            new_profile.is_default_profile = false;
-            new_profile.autosync_plans_to_warp_drive = true;
-            profiles.insert(profile_id.clone(), new_profile);
-            if let Err(error) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                settings.execution_profiles.set_value(profiles, ctx)
-            }) {
-                report_error!(error.context("Failed to create execution profile in settings"));
-                return None;
-            }
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
-            return Some(profile_id);
-        }
-
-        let Some(owner) = UserWorkspaces::as_ref(ctx).personal_drive(ctx) else {
-            report_error!("Failed to create AI execution profile: personal drive not available");
-            return None;
-        };
-
-        let mut new_profile = self.default_profile(ctx).data().clone();
-        new_profile.name = "".to_string();
-        new_profile.is_default_profile = false;
-        new_profile.autosync_plans_to_warp_drive = true;
-
-        let update_manager = UpdateManager::handle(ctx);
-        let client_id = ClientId::default();
-        update_manager.update(ctx, |update_manager, ctx| {
-            update_manager.create_ai_execution_profile(new_profile, client_id, owner, ctx);
-        });
-
-        self.profile_id_to_sync_id
-            .insert(profile_id.clone(), SyncId::ClientId(client_id));
-
-        send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
-
-        ctx.emit(AIExecutionProfilesModelEvent::ProfileCreated);
-
-        Some(profile_id)
-    }
-
-    pub fn delete_profile(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        if self.settings_migration_state == SettingsMigrationState::PendingLegacyImport {
-            if profile_id == &self.default_profile_state.id() {
-                log::warn!("Attempted to delete default profile (id: {profile_id})");
-                return;
-            }
-            let mut profiles = self.pending_legacy_profiles(ctx);
-            if profiles.remove(profile_id).is_none() {
-                return;
-            }
-            if !self.activate_pending_settings_collection(profiles, ctx) {
-                return;
-            }
-            self.active_profiles_per_session
-                .retain(|_, active_profile_id| active_profile_id != profile_id);
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
-            return;
-        }
-        if self.settings_are_authoritative() {
-            if profile_id.is_default() {
-                log::warn!("Attempted to delete default profile (id: {profile_id})");
-                return;
-            }
-            let mut profiles = AISettings::as_ref(ctx).execution_profiles.value().clone();
-            if profiles.remove(profile_id).is_none() {
-                return;
-            }
-            if let Err(error) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                settings.execution_profiles.set_value(profiles, ctx)
-            }) {
-                report_error!(error.context("Failed to delete execution profile from settings"));
-                return;
-            }
-            self.active_profiles_per_session
-                .retain(|_, active_profile_id| active_profile_id != profile_id);
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
-            return;
-        }
-
-        let id = self.default_profile_state.id();
-        if id == *profile_id {
-            log::warn!("Attempted to delete default profile (id: {profile_id})");
-            return;
-        }
-
-        let Some(sync_id) = self.profile_id_to_sync_id.get(profile_id).cloned() else {
-            return;
-        };
-
-        self.active_profiles_per_session
-            .retain(|_, active_profile_id| active_profile_id != profile_id);
-
-        self.profile_id_to_sync_id.remove(profile_id);
-
-        let update_manager = UpdateManager::handle(ctx);
-        update_manager.update(ctx, |update_manager, ctx| {
-            update_manager.delete_ai_execution_profile(sync_id, ctx);
-        });
-
-        send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
-        ctx.emit(AIExecutionProfilesModelEvent::ProfileDeleted);
-    }
-
     // On logout, we need to clear any existing profile state.
     pub fn reset(&mut self, settings_profiles_are_explicit: bool) {
         self.session_computer_use.clear();
@@ -1099,33 +972,6 @@ impl AIExecutionProfilesModel {
         terminal_view_id: EntityId,
     ) -> Option<&SessionComputerUse> {
         self.session_computer_use.get(&terminal_view_id)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn set_session_computer_use(
-        &mut self,
-        terminal_view_id: EntityId,
-        enabled: bool,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.session_computer_use
-            .insert(terminal_view_id, SessionComputerUse { enabled });
-        ctx.emit(AIExecutionProfilesModelEvent::UpdatedActiveProfile { terminal_view_id });
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn clear_session_computer_use(
-        &mut self,
-        terminal_view_id: EntityId,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        if self
-            .session_computer_use
-            .remove(&terminal_view_id)
-            .is_some()
-        {
-            ctx.emit(AIExecutionProfilesModelEvent::UpdatedActiveProfile { terminal_view_id });
-        }
     }
 
     /// Returns a profile by its client ID.
@@ -1275,16 +1121,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &llm_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "base".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_coding_model(
@@ -1304,16 +1140,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "coding".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_cli_agent_model(
@@ -1333,16 +1159,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "cli_agent".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_computer_use_model(
@@ -1362,16 +1178,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "computer_use".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_context_window_limit(
@@ -1396,26 +1202,9 @@ impl AIExecutionProfilesModel {
         // reconciliation, which runs inside an `LLMPreferences` update where the
         // `LLMPreferences::as_ref` read below would panic.
         if changed && limit.is_some() {
-            let Some(profile) = self.get_profile_by_id(profile_id, ctx) else {
+            let Some(_profile) = self.get_profile_by_id(profile_id, ctx) else {
                 return;
             };
-            let llm_preferences = LLMPreferences::as_ref(ctx);
-            let team_uid = UserWorkspaces::as_ref(ctx).inherited_or_default_team_uid(None);
-            let model_info = profile
-                .data()
-                .base_model
-                .as_ref()
-                .and_then(|id| llm_preferences.get_llm_info(id, ctx))
-                .unwrap_or_else(|| {
-                    llm_preferences.get_default_base_model_for_team_uid(team_uid, ctx)
-                });
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileContextWindowSelected {
-                    tokens: limit,
-                    model_id: model_info.id.to_string(),
-                },
-                ctx
-            );
         }
     }
 
@@ -1436,14 +1225,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "apply_code_diffs".to_string(),
-                setting_value: format!("{apply_code_diffs:?}"),
-            },
-            ctx
-        );
     }
 
     pub fn set_read_files(
@@ -1462,14 +1243,6 @@ impl AIExecutionProfilesModel {
                 false
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "read_files".to_string(),
-                setting_value: format!("{read_files:?}"),
-            },
-            ctx
         );
     }
 
@@ -1490,14 +1263,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "execute_commands".to_string(),
-                setting_value: format!("{execute_commands:?}"),
-            },
-            ctx
-        );
     }
 
     pub fn set_write_to_pty(
@@ -1516,13 +1281,6 @@ impl AIExecutionProfilesModel {
                 false
             },
             ctx,
-        );
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "write_to_pty".to_string(),
-                setting_value: format!("{write_to_pty:?}"),
-            },
-            ctx
         );
     }
 
@@ -1549,47 +1307,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "mcp_permissions".to_string(),
-                setting_value: format!("{mcp_permissions:?}"),
-            },
-            ctx
-        );
-    }
-
-    pub fn set_computer_use(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        permission: &super::ComputerUsePermission,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let current_value = self
-            .get_profile_by_id(profile_id, ctx)
-            .map(|p| p.data().computer_use);
-
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if profile.computer_use != *permission {
-                    profile.computer_use = *permission;
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        if current_value != Some(*permission) {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileSettingUpdated {
-                    setting_type: "computer_use".to_string(),
-                    setting_value: format!("{permission:?}"),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_ask_user_question(
@@ -1598,10 +1315,6 @@ impl AIExecutionProfilesModel {
         permission: super::AskUserQuestionPermission,
         ctx: &mut ModelContext<Self>,
     ) {
-        let current_value = self
-            .get_profile_by_id(profile_id, ctx)
-            .map(|p| p.data().ask_user_question);
-
         self.edit_profile_internal(
             profile_id,
             |profile| {
@@ -1613,18 +1326,169 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if current_value != Some(permission) {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileSettingUpdated {
-                    setting_type: "ask_user_question".to_string(),
-                    setting_value: format!("{permission:?}"),
-                },
-                ctx
-            );
-        }
     }
 
+    pub fn add_to_command_allowlist(
+        &mut self,
+        profile_id: &ExecutionProfileId,
+        predicate: &AgentModeCommandExecutionPredicate,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| {
+                if !profile.command_allowlist.contains(predicate) {
+                    profile.command_allowlist.push(predicate.clone());
+                    return true;
+                }
+                false
+            },
+            ctx,
+        );
+    }
+
+    #[cfg(test)]
+    pub fn create_profile(&mut self, ctx: &mut ModelContext<Self>) -> Option<ExecutionProfileId> {
+        let profile_id = ExecutionProfileId::new();
+        if self.settings_migration_state == SettingsMigrationState::PendingLegacyImport {
+            let mut profiles = self.pending_legacy_profiles(ctx);
+            let mut new_profile = self.default_profile(ctx).data().clone();
+            new_profile.name = String::new();
+            new_profile.is_default_profile = false;
+            new_profile.autosync_plans_to_warp_drive = true;
+            profiles.insert(profile_id.clone(), new_profile);
+            if !self.activate_pending_settings_collection(profiles, ctx) {
+                return None;
+            }
+            return Some(profile_id);
+        }
+
+        if self.settings_are_authoritative() {
+            let mut profiles = AISettings::as_ref(ctx).execution_profiles.value().clone();
+            let mut new_profile = self.default_profile(ctx).data().clone();
+            new_profile.name = String::new();
+            new_profile.is_default_profile = false;
+            new_profile.autosync_plans_to_warp_drive = true;
+            profiles.insert(profile_id.clone(), new_profile);
+            if let Err(error) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                settings.execution_profiles.set_value(profiles, ctx)
+            }) {
+                report_error!(error.context("Failed to create execution profile in settings"));
+                return None;
+            }
+            return Some(profile_id);
+        }
+
+        let Some(owner) = UserWorkspaces::as_ref(ctx).personal_drive(ctx) else {
+            report_error!("Failed to create AI execution profile: personal drive not available");
+            return None;
+        };
+
+        let mut new_profile = self.default_profile(ctx).data().clone();
+        new_profile.name = "".to_string();
+        new_profile.is_default_profile = false;
+        new_profile.autosync_plans_to_warp_drive = true;
+
+        let update_manager = UpdateManager::handle(ctx);
+        let client_id = ClientId::default();
+        update_manager.update(ctx, |update_manager, ctx| {
+            update_manager.create_ai_execution_profile(new_profile, client_id, owner, ctx);
+        });
+
+        self.profile_id_to_sync_id
+            .insert(profile_id.clone(), SyncId::ClientId(client_id));
+
+        ctx.emit(AIExecutionProfilesModelEvent::ProfileCreated);
+
+        Some(profile_id)
+    }
+
+    #[cfg(test)]
+    pub fn delete_profile(
+        &mut self,
+        profile_id: &ExecutionProfileId,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if self.settings_migration_state == SettingsMigrationState::PendingLegacyImport {
+            if profile_id == &self.default_profile_state.id() {
+                log::warn!("Attempted to delete default profile (id: {profile_id})");
+                return;
+            }
+            let mut profiles = self.pending_legacy_profiles(ctx);
+            if profiles.remove(profile_id).is_none() {
+                return;
+            }
+            if !self.activate_pending_settings_collection(profiles, ctx) {
+                return;
+            }
+            self.active_profiles_per_session
+                .retain(|_, active_profile_id| active_profile_id != profile_id);
+            return;
+        }
+        if self.settings_are_authoritative() {
+            if profile_id.is_default() {
+                log::warn!("Attempted to delete default profile (id: {profile_id})");
+                return;
+            }
+            let mut profiles = AISettings::as_ref(ctx).execution_profiles.value().clone();
+            if profiles.remove(profile_id).is_none() {
+                return;
+            }
+            if let Err(error) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
+                settings.execution_profiles.set_value(profiles, ctx)
+            }) {
+                report_error!(error.context("Failed to delete execution profile from settings"));
+                return;
+            }
+            self.active_profiles_per_session
+                .retain(|_, active_profile_id| active_profile_id != profile_id);
+            return;
+        }
+
+        let id = self.default_profile_state.id();
+        if id == *profile_id {
+            log::warn!("Attempted to delete default profile (id: {profile_id})");
+            return;
+        }
+
+        let Some(sync_id) = self.profile_id_to_sync_id.get(profile_id).cloned() else {
+            return;
+        };
+
+        self.active_profiles_per_session
+            .retain(|_, active_profile_id| active_profile_id != profile_id);
+
+        self.profile_id_to_sync_id.remove(profile_id);
+
+        let update_manager = UpdateManager::handle(ctx);
+        update_manager.update(ctx, |update_manager, ctx| {
+            update_manager.delete_ai_execution_profile(sync_id, ctx);
+        });
+
+        ctx.emit(AIExecutionProfilesModelEvent::ProfileDeleted);
+    }
+
+    #[cfg(test)]
+    pub fn set_profile_name(
+        &mut self,
+        profile_id: &ExecutionProfileId,
+        name: &str,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.edit_profile_internal(
+            profile_id,
+            |profile| {
+                if profile.name != name {
+                    profile.name = name.to_string();
+                    return true;
+                }
+                false
+            },
+            ctx,
+        );
+    }
+
+    #[cfg(test)]
     pub fn set_run_agents(
         &mut self,
         profile_id: &ExecutionProfileId,
@@ -1646,123 +1510,74 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
+    }
 
-        if current_value != Some(permission) {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileSettingUpdated {
-                    setting_type: "run_agents".to_string(),
-                    setting_value: format!("{permission:?}"),
-                },
-                ctx
-            );
+    #[cfg(not(target_family = "wasm"))]
+    #[cfg(test)]
+    pub(crate) fn set_session_computer_use(
+        &mut self,
+        terminal_view_id: EntityId,
+        enabled: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.session_computer_use
+            .insert(terminal_view_id, SessionComputerUse { enabled });
+        ctx.emit(AIExecutionProfilesModelEvent::UpdatedActiveProfile { terminal_view_id });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[cfg(test)]
+    pub(crate) fn clear_session_computer_use(
+        &mut self,
+        terminal_view_id: EntityId,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        if self
+            .session_computer_use
+            .remove(&terminal_view_id)
+            .is_some()
+        {
+            ctx.emit(AIExecutionProfilesModelEvent::UpdatedActiveProfile { terminal_view_id });
         }
     }
 
-    pub fn set_web_search_enabled(
+    #[cfg(test)]
+    pub fn add_to_mcp_allowlist(
         &mut self,
         profile_id: &ExecutionProfileId,
-        enabled: bool,
+        id: &uuid::Uuid,
         ctx: &mut ModelContext<Self>,
     ) {
         self.edit_profile_internal(
             profile_id,
             |profile| {
-                if profile.web_search_enabled != enabled {
-                    profile.web_search_enabled = enabled;
+                if !profile.mcp_allowlist.contains(id) {
+                    profile.mcp_allowlist.push(*id);
                     return true;
                 }
                 false
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "web_search_enabled".to_string(),
-                setting_value: format!("{enabled}"),
-            },
-            ctx
         );
     }
 
-    pub fn set_autosync_plans_to_warp_drive(
+    #[cfg(test)]
+    pub fn add_to_mcp_denylist(
         &mut self,
         profile_id: &ExecutionProfileId,
-        enabled: bool,
+        id: &uuid::Uuid,
         ctx: &mut ModelContext<Self>,
     ) {
         self.edit_profile_internal(
             profile_id,
             |profile| {
-                if profile.autosync_plans_to_warp_drive != enabled {
-                    profile.autosync_plans_to_warp_drive = enabled;
+                if !profile.mcp_denylist.contains(id) {
+                    profile.mcp_denylist.push(*id);
                     return true;
                 }
                 false
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "plan_auto_sync".to_string(),
-                setting_value: format!("{enabled}"),
-            },
-            ctx
-        );
-    }
-
-    pub fn set_profile_name(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        name: &str,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if profile.name != name {
-                    profile.name = name.to_string();
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "name".to_string(),
-                setting_value: name.to_string(),
-            },
-            ctx
-        );
-    }
-
-    pub fn add_to_command_allowlist(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        predicate: &AgentModeCommandExecutionPredicate,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if !profile.command_allowlist.contains(predicate) {
-                    profile.command_allowlist.push(predicate.clone());
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
         );
     }
 
@@ -1780,14 +1595,6 @@ impl AIExecutionProfilesModel {
                 profile.command_allowlist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromAllowlist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
         );
     }
 
@@ -1808,14 +1615,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "directory".to_string(),
-                value: path.to_string_lossy().to_string(),
-            },
-            ctx
-        );
     }
 
     pub fn remove_from_directory_allowlist(
@@ -1832,14 +1631,6 @@ impl AIExecutionProfilesModel {
                 profile.directory_allowlist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromAllowlist {
-                list_type: "directory".to_string(),
-                value: path.to_string_lossy().to_string(),
-            },
-            ctx
         );
     }
 
@@ -1860,14 +1651,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToDenylist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
-        );
     }
 
     pub fn remove_from_command_denylist(
@@ -1884,118 +1667,6 @@ impl AIExecutionProfilesModel {
                 profile.command_denylist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromDenylist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
-        );
-    }
-
-    pub fn add_to_mcp_allowlist(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        id: &Uuid,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if !profile.mcp_allowlist.contains(id) {
-                    profile.mcp_allowlist.push(*id);
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
-        );
-    }
-
-    pub fn remove_from_mcp_allowlist(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        id: &Uuid,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                let original_len = profile.mcp_allowlist.len();
-                profile.mcp_allowlist.retain(|p| p != id);
-                profile.mcp_allowlist.len() != original_len
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromAllowlist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
-        );
-    }
-
-    pub fn add_to_mcp_denylist(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        id: &Uuid,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                if !profile.mcp_denylist.contains(id) {
-                    profile.mcp_denylist.push(*id);
-                    return true;
-                }
-                false
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToDenylist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
-        );
-    }
-
-    pub fn remove_from_mcp_denylist(
-        &mut self,
-        profile_id: &ExecutionProfileId,
-        id: &Uuid,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        self.edit_profile_internal(
-            profile_id,
-            |profile| {
-                let original_len = profile.mcp_denylist.len();
-                profile.mcp_denylist.retain(|p| p != id);
-                profile.mcp_denylist.len() != original_len
-            },
-            ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromDenylist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
         );
     }
 

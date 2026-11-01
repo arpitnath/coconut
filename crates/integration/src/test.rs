@@ -1692,16 +1692,7 @@ pub fn test_open_and_close_context_menu_with_keybinding() -> Builder {
         .with_step(
             new_step_with_default_assertions("Press keybinding again to close context menu")
                 .with_keystrokes(&["ctrl-m"])
-                .add_assertion(|app, window_id| {
-                    let views = app.views_of_type(window_id).unwrap();
-                    let workspace: &ViewHandle<Workspace> = views.first().unwrap();
-                    let is_overflow_menu_showing =
-                        workspace.read(app, |workspace, _| workspace.is_overflow_menu_showing());
-                    async_assert!(
-                        !is_overflow_menu_showing,
-                        "Expected overflow menu not to be showing",
-                    )
-                }),
+                .add_assertion(assert_context_menu_is_open(false)),
         )
 }
 
@@ -2077,43 +2068,6 @@ pub fn test_add_and_close_session() -> Builder {
                 .with_hover_over_saved_position("close_tab_button:0")
                 .with_click_on_saved_position("close_tab_button:0")
                 .add_assertion(assert_tab_count(1)),
-        )
-}
-
-pub fn test_open_and_close_resource_center() -> Builder {
-    new_builder()
-        .with_step(wait_until_bootstrapped_single_pane_for_tab(0))
-        .with_step(
-            new_step_with_default_assertions("Click the resource center button to show the menu")
-                .with_hover_over_saved_position("resource_center_button")
-                .with_click_on_saved_position("resource_center_button")
-                .add_assertion(|app, window_id| {
-                    let views = app.views_of_type(window_id).expect("No workspace found");
-                    let workspace: &ViewHandle<Workspace> =
-                        views.first().expect("No workspace in views");
-                    let is_resource_center_showing =
-                        workspace.read(app, |workspace, _| workspace.is_resource_center_showing());
-                    async_assert!(
-                        is_resource_center_showing,
-                        "Expected resource center to be showing",
-                    )
-                }),
-        )
-        .with_step(
-            new_step_with_default_assertions("Click the resource center button to hide the menu")
-                .with_hover_over_saved_position("resource_center_button")
-                .with_click_on_saved_position("resource_center_button")
-                .add_assertion(|app, window_id| {
-                    let views = app.views_of_type(window_id).expect("No workspace found");
-                    let workspace: &ViewHandle<Workspace> =
-                        views.first().expect("No workspace in views");
-                    let is_resource_center_showing =
-                        workspace.read(app, |workspace, _| workspace.is_resource_center_showing());
-                    async_assert!(
-                        !is_resource_center_showing,
-                        "Expected resource center not to be showing",
-                    )
-                }),
         )
 }
 

@@ -1400,36 +1400,22 @@ impl CodeEditorModel {
         }
     }
 
-    fn syntax_highlighting_color_map(ctx: &mut ModelContext<Self>) -> ColorMap {
+    pub fn syntax_highlighting_color_map(ctx: &AppContext) -> ColorMap {
         let appearance = Appearance::as_ref(ctx);
-        let terminal_color = appearance.theme().terminal_colors().normal;
+        let colors = appearance.theme().terminal_colors();
+        let normal = colors.normal;
+        let bright = colors.bright;
 
-        // TODO: This mapping is not finalized. We still need to double check with design.
+        // The bright slots hold the syntax palette; the normal slots the semantic one.
         ColorMap {
-            keyword_color: AnsiColorIdentifier::Magenta
-                .to_ansi_color(&terminal_color)
-                .into(),
-            function_color: AnsiColorIdentifier::Blue
-                .to_ansi_color(&terminal_color)
-                .into(),
-            string_color: AnsiColorIdentifier::Green
-                .to_ansi_color(&terminal_color)
-                .into(),
-            type_color: AnsiColorIdentifier::Red
-                .to_ansi_color(&terminal_color)
-                .into(),
-            number_color: AnsiColorIdentifier::Green
-                .to_ansi_color(&terminal_color)
-                .into(),
-            comment_color: AnsiColorIdentifier::Yellow
-                .to_ansi_color(&terminal_color)
-                .into(),
-            property_color: AnsiColorIdentifier::Cyan
-                .to_ansi_color(&terminal_color)
-                .into(),
-            tag_color: AnsiColorIdentifier::Red
-                .to_ansi_color(&terminal_color)
-                .into(),
+            keyword_color: AnsiColorIdentifier::Magenta.to_ansi_color(&bright).into(),
+            function_color: AnsiColorIdentifier::Green.to_ansi_color(&bright).into(),
+            string_color: AnsiColorIdentifier::Yellow.to_ansi_color(&bright).into(),
+            type_color: AnsiColorIdentifier::Cyan.to_ansi_color(&normal).into(),
+            number_color: AnsiColorIdentifier::Yellow.to_ansi_color(&normal).into(),
+            comment_color: AnsiColorIdentifier::Black.to_ansi_color(&bright).into(),
+            property_color: AnsiColorIdentifier::Blue.to_ansi_color(&normal).into(),
+            tag_color: AnsiColorIdentifier::Red.to_ansi_color(&normal).into(),
         }
     }
 

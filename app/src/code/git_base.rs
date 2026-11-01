@@ -1,0 +1,65 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+
+use warp_util::git::run_git_command;
+
+#[cfg(test)]
+#[path = "git_base_tests.rs"]
+mod tests;
+
+/// The content of `path` (repo-relative) at `HEAD`.
+pub async fn content_at_head(repo_path: &Path, path: &str) -> Option<String> {
+    log::debug!("[GIT OPERATION] git_base.rs content_at_head git show HEAD:{path}");
+    run_git_command(repo_path, &["show", &format!("HEAD:{path}")])
+        .await
+        .ok()
+}
+
+/// A local file's committed version, used as the editor's diff base.
+pub struct HeadBase {
+    pub repo_root: PathBuf,
+    pub text: String,
+}
+
+/// Parses `git rev-parse --show-toplevel --show-prefix` run in the file's directory into the
+/// repo root and the file's repo-relative path.
+pub fn parse_repo_location(rev_parse_output: &str, file_name: &str) -> Option<(PathBuf, String)> {
+    let mut lines = rev_parse_output.lines();
+    let root = lines.next().filter(|root| !root.is_empty())?;
+    let prefix = lines.next().unwrap_or_default();
+    Some((PathBuf::from(root), format!("{prefix}{file_name}")))
+}
+
+/// The diff base of a file inside a repo: its `HEAD` content when committed, empty when git
+/// knows the file but `HEAD` does not (untracked or newly added), none when git ignores it.
+pub fn base_text(at_head: Option<String>, known_to_git: bool) -> Option<String> {
+    at_head.or_else(|| known_to_git.then(String::new))
+}
+
+/// Loads the diff base for a local file. `None` when the file is outside a repo or ignored.
+pub async fn load_head_base(file: PathBuf) -> Option<HeadBase> {
+    let dir = file.parent()?;
+    let file_name = file.file_name()?.to_str()?;
+    let rev_parse = run_git_command(dir, &["rev-parse", "--show-toplevel", "--show-prefix"])
+        .await
+        .ok()?;
+    let (repo_root, path) = parse_repo_location(&rev_parse, file_name)?;
+    let at_head = content_at_head(&repo_root, &path).await;
+    let known_to_git = at_head.is_none()
+        && run_git_command(
+            &repo_root,
+            &[
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                &format!(":(literal){path}"),
+            ],
+        )
+        .await
+        .is_ok_and(|listed| !listed.trim().is_empty());
+    let text = base_text(at_head, known_to_git)?;
+    Some(HeadBase { repo_root, text })
+}

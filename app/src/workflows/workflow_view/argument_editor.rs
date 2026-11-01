@@ -10,7 +10,6 @@ use warpui::elements::{
     MainAxisSize, ParentElement, Shrinkable,
 };
 use warpui::text_layout::TextStyle;
-use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{AppContext, Element, SingletonEntity as _, ViewContext, ViewHandle};
 
@@ -32,7 +31,6 @@ use crate::pane_group::PaneEvent;
 use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;
 use crate::workflows::workflow::Workflow;
-use crate::workspace::WorkspaceAction;
 
 const ARGUMENT_INPUT_HEIGHT: f32 = 30.;
 const ARGUMENT_LABEL_TEXT: &str = "Arguments";
@@ -547,8 +545,9 @@ impl WorkflowView {
                 ArgumentEditorMode::WorkflowDefinition | ArgumentEditorMode::Alias
             )
             && !self.is_for_agent_mode
+            && self.env_vars_selector.as_ref(app).has_env_vars(app)
         {
-            arguments_section.add_child(self.render_env_vars_selector(appearance, app));
+            arguments_section.add_child(self.render_env_vars_selector(appearance));
         }
 
         Some(arguments_section.finish())
@@ -804,29 +803,9 @@ impl WorkflowView {
         arguments.finish()
     }
 
-    fn render_env_vars_selector(
-        &self,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let action_element = if self.env_vars_selector.as_ref(app).has_env_vars(app) {
-            Shrinkable::new(1., ChildView::new(&self.env_vars_selector).finish()).finish()
-        } else {
-            appearance
-                .ui_builder()
-                .button(
-                    ButtonVariant::Secondary,
-                    self.ui_state_handles
-                        .add_environment_variables_mouse_state
-                        .clone(),
-                )
-                .with_centered_text_label("Add environment variables".to_string())
-                .build()
-                .on_click(|ctx, _, _| {
-                    ctx.dispatch_typed_action(WorkspaceAction::CreatePersonalEnvVarCollection);
-                })
-                .finish()
-        };
+    fn render_env_vars_selector(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let action_element =
+            Shrinkable::new(1., ChildView::new(&self.env_vars_selector).finish()).finish();
 
         Flex::row()
             .with_children([

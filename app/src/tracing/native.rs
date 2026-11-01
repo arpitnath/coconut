@@ -68,7 +68,6 @@ use url::{Host, Url};
 use warpui::AppContext;
 
 use super::Initialization;
-use super::child_process::ChildProcessTracingConfig;
 use super::cloud_agent_auth::{self, AuthContext};
 use crate::channel::ChannelState;
 use crate::server::server_api::managed_secrets::AppManagedSecretsClient;
@@ -92,7 +91,6 @@ const EXPORT_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 static AUTH_CONTEXT: OnceLock<ParentTracingContext> = OnceLock::new();
 
 struct ParentTracingContext {
-    endpoint: String,
     auth: AuthContext,
 }
 
@@ -117,34 +115,9 @@ pub fn init() -> anyhow::Result<Initialization> {
 
     let initialization = init_exporter(base_endpoint.trim(), &auth_context)?;
     if initialization.provider.is_some() {
-        let _ = AUTH_CONTEXT.set(ParentTracingContext {
-            endpoint: base_endpoint.trim().to_owned(),
-            auth: auth_context,
-        });
+        let _ = AUTH_CONTEXT.set(ParentTracingContext { auth: auth_context });
     }
     Ok(initialization)
-}
-
-pub(super) fn child_process_snapshot() -> Option<ChildProcessTracingConfig> {
-    let context = AUTH_CONTEXT.get()?;
-    Some(ChildProcessTracingConfig::capture(
-        context.endpoint.clone(),
-        context.auth.snapshot()?,
-    ))
-}
-
-pub(super) fn init_child_process(
-    config: Option<ChildProcessTracingConfig>,
-) -> anyhow::Result<(Initialization, OtelContext)> {
-    if let Some(config) = config {
-        let parent_context = config.parent_context();
-        if let Ok(auth_context) = AuthContext::from_snapshot(config.credential) {
-            return init_exporter(&config.endpoint, &auth_context)
-                .map(|initialization| (initialization, parent_context));
-        }
-    }
-    install_no_subscriber()?;
-    Ok((Initialization::default(), OtelContext::new()))
 }
 
 fn init_exporter(
