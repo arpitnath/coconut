@@ -78,6 +78,7 @@ use crate::code::lint_service;
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
+use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::settings::{AISettings, CodeSettings};
 use crate::terminal::TerminalView;
@@ -373,6 +374,8 @@ pub struct LocalCodeEditorView {
     /// The committed text last set as the diff base.
     git_base: Option<String>,
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// Status of the file's repository, held to refresh the base when `HEAD` moves.
+    git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
 }
 
 impl LocalCodeEditorView {
@@ -638,6 +641,7 @@ impl LocalCodeEditorView {
             git_gutter: false,
             git_base: None,
             git_base_request: None,
+            git_repo_status: None,
         };
 
         if let Some(display_mode) = display_mode {
@@ -2311,7 +2315,7 @@ impl LocalCodeEditorView {
         }
     }
 
-    /// Shows hunk marks against the file's committed version.
+    /// Shows hunk marks against the file's committed version, kept current as `HEAD` moves.
     pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
         self.git_gutter = true;
         if self.file_loaded(ctx) {
@@ -2336,6 +2340,9 @@ impl LocalCodeEditorView {
             let Some(base) = base else {
                 return;
             };
+            if me.git_repo_status.is_none() {
+                me.watch_git_repo(base.repo_root, ctx);
+            }
             if me.git_base.as_ref() != Some(&base.text) {
                 me.editor
                     .update(ctx, |editor, ctx| editor.set_base(&base.text, true, ctx));
@@ -2343,6 +2350,19 @@ impl LocalCodeEditorView {
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    fn watch_git_repo(&mut self, repo_root: PathBuf, ctx: &mut ViewContext<Self>) {
+        let repo = BufferFileLocation::Local(repo_root);
+        let Ok(status) =
+            GitRepoModels::handle(ctx).update(ctx, |models, ctx| models.subscribe(&repo, ctx))
+        else {
+            return;
+        };
+        ctx.subscribe_to_model(&status, |me, _, event, ctx| match event {
+            GitRepoStatusEvent::MetadataChanged => me.refresh_git_base(ctx),
+        });
+        self.git_repo_status = Some(status);
     }
 
     /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
@@ -2671,6 +2691,9 @@ impl LocalCodeEditorView {
                     let auto_saved = std::mem::take(&mut me.auto_save_in_flight);
                     me.base_content_version = Some(*content_version);
                     me.has_remote_conflict = false;
+                    if me.git_repo_status.is_none() {
+                        me.refresh_git_base(ctx);
+                    }
                     if let (Some(lsp_server), Some(path)) =
                         (&me.lsp_server, me.file_path().map(Path::to_path_buf))
                         && let Ok(future) = lsp_server.as_ref(ctx).did_save_document(path)
@@ -2895,6 +2918,7 @@ impl LocalCodeEditorView {
 
         // Re-subscribe to GlobalBufferModel events for the new file_id.
         Self::subscribe_to_global_buffer_events(file_id, ctx);
+        self.git_repo_status = None;
         self.git_base = None;
         self.refresh_git_base(ctx);
     }
