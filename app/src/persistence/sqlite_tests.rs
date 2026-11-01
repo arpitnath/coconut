@@ -28,6 +28,7 @@ use crate::persistence::model::ObjectPermissions;
 use crate::persistence::{
     BlockCompleted, ModelEvent, PersistedDataScope, PersistenceScope, StartedCommandMetadata,
 };
+use crate::projects::ProjectId;
 use crate::server::ids::{ClientId, ServerId};
 use crate::tab::SelectedTabColor;
 use crate::terminal::ShellLaunchData;
@@ -746,6 +747,7 @@ fn test_sqlite_round_trips_tab_groups() {
                 color: SelectedTabColor::Color(AnsiColorIdentifier::Blue),
                 collapsed: true,
                 pinned: false,
+                project: None,
             }],
         }],
         active_window_index: Some(0),
@@ -905,6 +907,7 @@ fn test_sqlite_round_trips_pinned_state() {
                     color: SelectedTabColor::default(),
                     collapsed: false,
                     pinned: true,
+                    project: None,
                 },
                 TabGroupSnapshot {
                     id: unpinned_group_id,
@@ -912,6 +915,7 @@ fn test_sqlite_round_trips_pinned_state() {
                     color: SelectedTabColor::default(),
                     collapsed: false,
                     pinned: false,
+                    project: Some(ProjectId("loose".to_string())),
                 },
             ],
         }],

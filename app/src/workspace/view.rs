@@ -3539,6 +3539,7 @@ impl Workspace {
                     // Mirrors the session-restore path: only honor pinned
                     // state while the Pinned Tabs feature is enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled() && group_template.pinned,
+                    project: None,
                 };
                 let id = group.id;
                 self.tab_groups.insert(id, group);
@@ -3673,6 +3674,7 @@ impl Workspace {
                                     // Pinned Tabs feature is enabled.
                                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                                         && group_snapshot.pinned,
+                                    project: group_snapshot.project.clone(),
                                 },
                             )
                         })
@@ -10495,6 +10497,7 @@ impl Workspace {
                     color: group.color,
                     collapsed: group.collapsed,
                     pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
+                    project: group.project.clone(),
                 })
                 .collect()
         } else {

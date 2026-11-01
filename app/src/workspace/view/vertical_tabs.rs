@@ -50,6 +50,7 @@ use crate::drive::cloud_object_styling::warp_drive_icon_color;
 use crate::editor::EditorView;
 use crate::pane_group::pane::IPaneType;
 use crate::pane_group::{CodePane, PaneGroup, PaneId, TabBarHoverIndex, TerminalPane};
+use crate::projects::ProjectsModel;
 use crate::safe_triangle::SafeTriangle;
 use crate::tab::{
     SelectedTabColor, TAB_INDICATOR_SYNCED_COLOR, TabData, reveals_tab_shortcut_hints,
@@ -2761,6 +2762,7 @@ fn render_grouped_tabs_header(
     group: &TabGroup,
     search_query: &str,
     member_count: usize,
+    project_subtitle: Option<String>,
     mouse_states: &TabGroupMouseStates,
     is_collapsed: bool,
     is_header_selected: bool,
@@ -2821,11 +2823,13 @@ fn render_grouped_tabs_header(
                 )
                 .finish()
         };
-    let subtitle_text = if member_count == 1 {
-        "1 tab".to_string()
-    } else {
-        format!("{member_count} tabs")
-    };
+    let subtitle_text = project_subtitle.unwrap_or_else(|| {
+        if member_count == 1 {
+            "1 tab".to_string()
+        } else {
+            format!("{member_count} tabs")
+        }
+    });
     let subtitle = Text::new_inline(subtitle_text, font_family, 10.)
         .with_clip(ClipConfig::ellipsis())
         .with_color(sub_text_color.into())
@@ -3039,6 +3043,7 @@ fn render_grouped_tab_container(
             &group,
             &state.search_query,
             member_count,
+            project_group_subtitle(workspace, &group, members, app),
             &mouse_states,
             is_collapsed,
             is_header_selected,
@@ -4013,6 +4018,39 @@ fn should_show_tab_group_header(
     visible_pane_count: usize,
 ) -> bool {
     has_custom_title || is_being_renamed || visible_pane_count > 1
+}
+
+/// "<repo> · <branch>" for a project group's primary root. The branch comes from a member
+/// terminal sitting in that repo.
+fn project_group_subtitle(
+    workspace: &Workspace,
+    group: &TabGroup,
+    members: &[(usize, Option<Vec<PaneId>>)],
+    app: &AppContext,
+) -> Option<String> {
+    let project = group.project.as_ref()?;
+    let root = ProjectsModel::as_ref(app)
+        .get(project)?
+        .primary_root()?
+        .to_path_buf();
+    let repo = root.file_name()?.to_string_lossy().into_owned();
+    let branch = members.iter().find_map(|(tab_index, _)| {
+        let view = workspace
+            .tabs
+            .get(*tab_index)?
+            .pane_group
+            .as_ref(app)
+            .active_session_view(app)?;
+        let view = view.as_ref(app);
+        if view.current_local_repo_path()? != root.as_path() {
+            return None;
+        }
+        view.current_git_branch(app)
+    });
+    Some(match branch {
+        Some(branch) => format!("{repo} · {branch}"),
+        None => repo,
+    })
 }
 
 /// Header text for a tab group the user has never named.

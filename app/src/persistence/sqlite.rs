@@ -95,6 +95,7 @@ use crate::persistence::model::{
     CODE_REVIEW_PANE_KIND, GET_STARTED_PANE_KIND, NewPersistedObjectAction, NewTeamSettings,
     ProjectRules, UserProfile,
 };
+use crate::projects::ProjectId;
 use crate::safe_info;
 use crate::server::experiments::ServerExperiment;
 use crate::server::ids::{ServerId, SyncId};
@@ -962,6 +963,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         },
                         collapsed: group.collapsed,
                         pinned: group.pinned,
+                        project: group.project.as_ref().map(|id| id.as_str().to_string()),
                     })
                     .collect();
                 diesel::insert_into(schema::tab_groups::dsl::tab_groups)
@@ -2416,6 +2418,7 @@ fn read_sqlite_data(
                             color,
                             collapsed: group.collapsed,
                             pinned: group.pinned,
+                            project: group.project.map(ProjectId),
                         });
                     }
                     let saved_tabs: Vec<_> = tabs_for_window

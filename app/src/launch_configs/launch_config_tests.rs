@@ -608,6 +608,7 @@ fn group(name: &str, id: TabGroupId) -> TabGroupSnapshot {
         color: SelectedTabColor::Color(AnsiColorIdentifier::Blue),
         collapsed: false,
         pinned: false,
+        project: None,
     }
 }
 
