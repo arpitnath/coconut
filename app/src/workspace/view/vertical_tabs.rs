@@ -3885,6 +3885,17 @@ impl<'a> PaneProps<'a> {
             pane_configuration.title().trim(),
             pane_configuration.title_secondary().trim(),
         );
+        let display_subtitle = match (&typed, &pane_group.editor_root) {
+            (TypedPane::Code(_), Some(root)) => {
+                let home_dir = dirs::home_dir();
+                warp_util::path::user_friendly_path(
+                    &root.to_string_lossy(),
+                    home_dir.as_ref().and_then(|path| path.to_str()),
+                )
+                .to_string()
+            }
+            _ => display_subtitle,
+        };
 
         Some(Self {
             pane_id,
