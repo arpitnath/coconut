@@ -94,12 +94,22 @@ impl ProjectsModel {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {dir:?}"))?;
         let path = dir.join(format!("{}.toml", id.as_str()));
         std::fs::write(&path, config.to_toml()?).with_context(|| format!("writing {path:?}"))?;
-        if let Some(git) = &config.git {
-            write_git_identity(id.as_str(), &git.user, &config.roots, ctx)?;
-        }
-        self.projects.insert(id, config);
+        self.projects.insert(id.clone(), config);
+        self.sync_git_identity(&id, ctx)?;
         ctx.notify();
         Ok(())
+    }
+
+    /// Ensures the global git config includes the project's `[git]` identity for each root.
+    /// Idempotent; does nothing when `[git]` is unset.
+    pub fn sync_git_identity(&self, id: &ProjectId, ctx: &mut ModelContext<Self>) -> Result<()> {
+        let Some(config) = self.projects.get(id) else {
+            return Ok(());
+        };
+        let Some(git) = &config.git else {
+            return Ok(());
+        };
+        write_git_identity(id.as_str(), &git.user, &config.roots, ctx)
     }
 }
 

@@ -6907,6 +6907,11 @@ impl Workspace {
             log::warn!("Unknown project {}", id.as_str());
             return;
         };
+        if let Err(err) =
+            ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.sync_git_identity(&id, ctx))
+        {
+            log::warn!("Failed to write git identity for {}: {err:#}", id.as_str());
+        }
         let group = TabGroup {
             name: Some(config.name.clone()),
             project: Some(id),
