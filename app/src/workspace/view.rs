@@ -3756,12 +3756,6 @@ impl Workspace {
                             saved_tab.view_root.clone(),
                             ctx,
                         );
-                        let project = self.tabs[tab_index]
-                            .group_id
-                            .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
-                        self.tabs[tab_index]
-                            .pane_group
-                            .update(ctx, |pane_group, _| pane_group.set_project(project));
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -3777,6 +3771,7 @@ impl Workspace {
                             );
                         }
                     });
+                self.sync_tab_projects(ctx);
 
                 if self.tab_count() == 0 {
                     if self.should_trigger_get_started_onboarding(ctx) {
