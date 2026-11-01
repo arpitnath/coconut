@@ -20803,6 +20803,8 @@ impl TypedActionView for Workspace {
         match action {
             ActivateTab(index) => self.activate_tab(*index, ctx),
             ActivateTabByNumber(num) => self.activate_tab(num.saturating_sub(1), ctx),
+            FocusView(n) => self.focus_view(*n, ctx),
+            ToggleEditorTerminal => self.toggle_editor_terminal(ctx),
             SetTabShortcutModifierKey { key_code, pressed } => {
                 TabShortcutModifierState::handle(ctx).update(ctx, |state, ctx| {
                     state.set_key_held(*key_code, *pressed, ctx);

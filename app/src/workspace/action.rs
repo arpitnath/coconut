@@ -279,6 +279,10 @@ pub enum WorkspaceAction {
     DecreaseZoom,
     ResetZoom,
     ActivateTabByNumber(usize),
+    /// Flips between the group's Editor view and its last-used Terminal view.
+    ToggleEditorTerminal,
+    /// Jumps to the nth (1-based) view of the active group, or the nth tab outside a group.
+    FocusView(usize),
     SetTabShortcutModifierKey {
         key_code: KeyCode,
         pressed: bool,
@@ -858,8 +862,10 @@ impl WorkspaceAction {
         match self {
             #[cfg(not(target_family = "wasm"))]
             ContinueConversationLocally { .. } => true,
+            ToggleEditorTerminal => true,
             ActivateTab(_)
             | ActivateTabByNumber(_)
+            | FocusView(_)
             | SetTabShortcutModifierKey { .. }
             | ActivatePrevTab
             | ActivateNextTab

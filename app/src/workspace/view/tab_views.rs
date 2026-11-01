@@ -6,7 +6,7 @@ use super::Workspace;
 use super::left_panel::LeftPanelAction;
 use crate::code::editor_management::CodeSource;
 use crate::pane_group::CodePane;
-use crate::tab::{FileOpenRoute, PlusAction, ViewKind};
+use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::tab_group::TabGroupId;
 
 impl Workspace {
@@ -177,6 +177,33 @@ impl Workspace {
                 }
                 true
             }
+        }
+    }
+
+    pub(super) fn toggle_editor_terminal(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        let Some(group_id) = tab.group_id else {
+            return;
+        };
+        let target = match tab.kind {
+            ViewKind::Editor => ViewKind::Terminal,
+            ViewKind::Terminal | ViewKind::Review => ViewKind::Editor,
+        };
+        self.open_view_in_group(group_id, target, ctx);
+    }
+
+    pub(super) fn focus_view(&mut self, n: usize, ctx: &mut ViewContext<Self>) {
+        let members = self
+            .tabs
+            .get(self.active_tab_index)
+            .and_then(|tab| tab.group_id)
+            .map(|group_id| self.group_views(group_id));
+        match route_focus_view(n, members.as_deref()) {
+            ViewKeyRoute::Tab(index) => self.activate_tab(index, ctx),
+            ViewKeyRoute::TabNumber(n) => self.activate_tab(n.saturating_sub(1), ctx),
+            ViewKeyRoute::None => {}
         }
     }
 }

@@ -535,36 +535,44 @@ pub fn init(app: &mut AppContext) {
         .with_linux_or_windows_key_binding("ctrl-alt-shift-T"),
         EditableBinding::new(
             "workspace:activate_first_tab",
-            "Switch to 1st tab",
-            WorkspaceAction::ActivateTabByNumber(1),
+            "Switch to 1st view in group, or 1st tab",
+            WorkspaceAction::FocusView(1),
         )
         .with_context_predicate(id!("Workspace"))
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_key_binding("cmdorctrl-1"),
         EditableBinding::new(
             "workspace:activate_second_tab",
-            "Switch to 2nd tab",
-            WorkspaceAction::ActivateTabByNumber(2),
+            "Switch to 2nd view in group, or 2nd tab",
+            WorkspaceAction::FocusView(2),
         )
         .with_context_predicate(id!("Workspace"))
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_key_binding("cmdorctrl-2"),
         EditableBinding::new(
             "workspace:activate_third_tab",
-            "Switch to 3rd tab",
-            WorkspaceAction::ActivateTabByNumber(3),
+            "Switch to 3rd view in group, or 3rd tab",
+            WorkspaceAction::FocusView(3),
         )
         .with_context_predicate(id!("Workspace"))
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_key_binding("cmdorctrl-3"),
         EditableBinding::new(
             "workspace:activate_fourth_tab",
-            "Switch to 4th tab",
-            WorkspaceAction::ActivateTabByNumber(4),
+            "Switch to 4th view in group, or 4th tab",
+            WorkspaceAction::FocusView(4),
         )
         .with_context_predicate(id!("Workspace"))
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_key_binding("cmdorctrl-4"),
+        EditableBinding::new(
+            "workspace:toggle_editor_terminal",
+            "Toggle between Editor and Terminal view",
+            WorkspaceAction::ToggleEditorTerminal,
+        )
+        .with_context_predicate(id!("Workspace"))
+        .with_group(bindings::BindingGroup::Navigation.as_str())
+        .with_key_binding("ctrl-shift-~"),
         EditableBinding::new(
             "workspace:activate_fifth_tab",
             "Switch to 5th tab",
