@@ -10,6 +10,7 @@ use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::conversation_details_panel::{
     ConversationDetailsData, ConversationDetailsPanel, ConversationDetailsPanelEvent,
 };
+use crate::server::ids::SyncId;
 use crate::terminal::TerminalView;
 use crate::ui_components::icons;
 use crate::uri::browser_url_handler::parse_current_url;
@@ -18,7 +19,7 @@ use crate::view_components::action_button::{
 };
 use crate::wasm_nux_dialog::{WasmNUXDialog, WasmNUXDialogEvent};
 use crate::workspace::action::WorkspaceAction;
-use crate::workspace::view::{NotebookSource, OpenWarpDriveObjectSettings, Workspace};
+use crate::workspace::view::Workspace;
 
 const TRANSCRIPT_PANEL_WIDTH: f32 = 280.0;
 
@@ -96,12 +97,7 @@ impl Workspace {
                 ctx.notify();
             }
             ConversationDetailsPanelEvent::OpenPlanNotebook { notebook_uid } => {
-                me.open_notebook(
-                    &NotebookSource::Existing((*notebook_uid).into()),
-                    &OpenWarpDriveObjectSettings::default(),
-                    ctx,
-                    true,
-                );
+                me.open_plan_notebook(SyncId::ServerId((*notebook_uid).into()), ctx);
             }
         });
 

@@ -1,15 +1,11 @@
-use warpui::elements::{Container, Flex, MouseStateHandle, ParentElement};
-use warpui::fonts::Weight;
-use warpui::ui_components::components::{UiComponent, UiComponentStyles};
-use warpui::{AppContext, Element};
+use warpui::Element;
+use warpui::elements::MouseStateHandle;
 
 use super::{WarpDriveItem, WarpDriveItemId};
 use crate::ai::facts::{AIFact, AIMemory, CloudAIFact};
 use crate::appearance::Appearance;
 use crate::cloud_object::CloudObjectMetadata;
-use crate::drive::index::DriveIndexAction;
 use crate::drive::{CloudObjectTypeAndId, DriveObjectType};
-use crate::themes::theme::Fill;
 
 #[derive(Clone)]
 pub struct WarpDriveAIFact {
@@ -47,43 +43,6 @@ impl WarpDriveItem for WarpDriveAIFact {
         Some(DriveObjectType::AIFact)
     }
 
-    fn secondary_icon(&self, _color: Option<Fill>) -> Option<Box<dyn Element>> {
-        None
-    }
-
-    fn click_action(&self) -> Option<DriveIndexAction> {
-        Some(DriveIndexAction::OpenAIFactCollection)
-    }
-
-    fn preview(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
-        let title_to_render = match &self.ai_fact.model().string_model {
-            AIFact::Memory(AIMemory { content, .. }) => content.clone(),
-        };
-
-        let title = appearance
-            .ui_builder()
-            .wrappable_text(title_to_render, true)
-            .with_style(UiComponentStyles {
-                font_color: Some(
-                    appearance
-                        .theme()
-                        .main_text_color(appearance.theme().background())
-                        .into(),
-                ),
-                font_size: Some(14.),
-                font_weight: Some(Weight::Bold),
-                ..Default::default()
-            })
-            .build()
-            .finish();
-
-        Some(
-            Flex::column()
-                .with_child(Container::new(title).finish())
-                .finish(),
-        )
-    }
-
     fn warp_drive_id(&self) -> WarpDriveItemId {
         WarpDriveItemId::Object(self.id)
     }
@@ -99,10 +58,6 @@ impl WarpDriveItem for WarpDriveAIFact {
             hover_state,
             appearance,
         )
-    }
-
-    fn action_summary(&self, _app: &AppContext) -> Option<String> {
-        None
     }
 
     fn clone_box(&self) -> Box<dyn WarpDriveItem> {

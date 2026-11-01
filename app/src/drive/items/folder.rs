@@ -1,13 +1,12 @@
 use warp_core::features::FeatureFlag;
+use warpui::Element;
 use warpui::elements::MouseStateHandle;
-use warpui::{AppContext, Element};
 
 use super::{WarpDriveItem, WarpDriveItemId};
 use crate::appearance::Appearance;
 use crate::cloud_object::CloudObjectMetadata;
 use crate::drive::cloud_object_styling::warp_drive_icon_color;
 use crate::drive::folders::CloudFolder;
-use crate::drive::index::DriveIndexAction;
 use crate::drive::{CloudObjectTypeAndId, DriveObjectType};
 use crate::themes::theme::Fill;
 use crate::ui_components::icons::Icon;
@@ -53,22 +52,6 @@ impl WarpDriveItem for WarpDriveFolder {
         Some(icon.to_warpui_icon(icon_fill).finish())
     }
 
-    fn secondary_icon(&self, _color: Option<Fill>) -> Option<Box<dyn Element>> {
-        None
-    }
-
-    fn is_folder_open(&self) -> Option<bool> {
-        Some(self.folder.model().is_open)
-    }
-
-    fn click_action(&self) -> Option<DriveIndexAction> {
-        Some(DriveIndexAction::ToggleFolderOpen(self.folder.id))
-    }
-
-    fn preview(&self, _: &Appearance) -> Option<Box<dyn Element>> {
-        None
-    }
-
     fn warp_drive_id(&self) -> WarpDriveItemId {
         WarpDriveItemId::Object(self.id)
     }
@@ -84,10 +67,6 @@ impl WarpDriveItem for WarpDriveFolder {
             hover_state,
             appearance,
         )
-    }
-
-    fn action_summary(&self, _app: &AppContext) -> Option<String> {
-        None
     }
 
     fn clone_box(&self) -> Box<dyn WarpDriveItem> {
