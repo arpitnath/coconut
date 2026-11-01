@@ -179,26 +179,13 @@ impl UriHost {
                 }
             }
             UriHost::Team => {
-                match url.path_segments().into_iter().flatten().last() {
-                    // If the last segment of the URL is "settings", open the team settings page.
-                    Some("settings") => {
-                        open_window_with_action(
-                            primary_window_id,
-                            "root_view:open_team_settings_page",
-                            ctx,
-                        );
-                    }
-                    // Otherwise default to previous behavior.
-                    _ => {
-                        // TODO: Parse URL to ensure the user is logged into the right account
-                        // Shows the user the settings view of their newly joined team within the app.
-                        open_window_with_action(
-                            primary_window_id,
-                            "root_view:handle_team_intent_link_action",
-                            ctx,
-                        );
-                    }
-                };
+                if url.path_segments().into_iter().flatten().last() == Some("settings") {
+                    open_window_with_action(
+                        primary_window_id,
+                        "root_view:open_team_settings_page",
+                        ctx,
+                    );
+                }
             }
             UriHost::Action => {
                 match Action::parse(url) {

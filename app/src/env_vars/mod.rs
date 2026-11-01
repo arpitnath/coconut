@@ -4,8 +4,6 @@ pub use cloud_object_models::{
 use itertools::Itertools;
 use warp_util::path::ShellFamily;
 
-pub mod manager;
-
 #[cfg(test)]
 pub mod view {
     pub mod command_dialog {
