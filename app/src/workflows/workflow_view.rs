@@ -279,7 +279,6 @@ struct UiStateHandles {
     copy_content_button_mouse_state: MouseStateHandle,
     execute_command_mouse_state: MouseStateHandle,
     alias_header_tool_tip: MouseStateHandle,
-    add_environment_variables_mouse_state: MouseStateHandle,
     clipped_scroll_state: ClippedScrollStateHandle,
 }
 
