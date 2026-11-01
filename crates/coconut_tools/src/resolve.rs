@@ -66,8 +66,14 @@ impl ToolSet {
 }
 
 /// Precedence per language: the project's `.coconut/tools.toml`, then `user_settings`, then
-/// detection from the project's config files.
-pub fn resolve(file: &Path, project_root: &Path, user_settings: &ToolsSettings) -> ToolSet {
+/// detection from the project's config files. Binaries not in `node_modules/.bin` are searched for
+/// in `path`, a PATH-style list.
+pub fn resolve(
+    file: &Path,
+    project_root: &Path,
+    user_settings: &ToolsSettings,
+    path: &str,
+) -> ToolSet {
     let Some(language) = Language::from_path(file) else {
         return ToolSet::default();
     };
@@ -88,8 +94,8 @@ pub fn resolve(file: &Path, project_root: &Path, user_settings: &ToolsSettings) 
         .or_else(|| user_settings.languages.get(language.as_str()));
 
     let mut set = match configured {
-        Some(configured) => from_settings(configured, &file_dir, project_root),
-        None => detected(language, &file_dir, project_root),
+        Some(configured) => from_settings(configured, &file_dir, project_root, path),
+        None => detected(language, &file_dir, project_root, path),
     };
     warnings.append(&mut set.warnings);
     set.warnings = warnings;
@@ -110,7 +116,7 @@ fn file_dir(file: &Path, project_root: &Path) -> PathBuf {
         .unwrap_or_else(|| project_root.to_path_buf())
 }
 
-fn detected(language: Language, file_dir: &Path, project_root: &Path) -> ToolSet {
+fn detected(language: Language, file_dir: &Path, project_root: &Path, path: &str) -> ToolSet {
     let mut set = ToolSet::default();
     for tool in tool::builtins() {
         if !tool.languages.contains(&language) {
@@ -119,7 +125,7 @@ fn detected(language: Language, file_dir: &Path, project_root: &Path) -> ToolSet
         let Some(config_dir) = config_dir(tool, file_dir, project_root) else {
             continue;
         };
-        match resolve_binary(tool, &config_dir, project_root) {
+        match resolve_binary(tool, &config_dir, project_root, path) {
             Some(program) => {
                 let resolved = ResolvedTool::from_builtin(tool, program, BTreeMap::new());
                 match tool.kind {
@@ -136,16 +142,21 @@ fn detected(language: Language, file_dir: &Path, project_root: &Path) -> ToolSet
     set
 }
 
-fn from_settings(configured: &LanguageTools, file_dir: &Path, project_root: &Path) -> ToolSet {
+fn from_settings(
+    configured: &LanguageTools,
+    file_dir: &Path,
+    project_root: &Path,
+    path: &str,
+) -> ToolSet {
     let mut set = ToolSet::default();
     for spec in &configured.formatters {
-        match from_spec(spec, ToolKind::Formatter, file_dir, project_root) {
+        match from_spec(spec, ToolKind::Formatter, file_dir, project_root, path) {
             Ok(resolved) => set.formatters.push(resolved),
             Err(warning) => set.warnings.push(warning),
         }
     }
     for spec in &configured.linters {
-        match from_spec(spec, ToolKind::Linter, file_dir, project_root) {
+        match from_spec(spec, ToolKind::Linter, file_dir, project_root, path) {
             Ok(resolved) => set.linters.push(resolved),
             Err(warning) => set.warnings.push(warning),
         }
@@ -158,13 +169,14 @@ fn from_spec(
     kind: ToolKind,
     file_dir: &Path,
     project_root: &Path,
+    path: &str,
 ) -> Result<ResolvedTool, String> {
     match spec {
         ToolSpec::Name(name) => {
-            builtin_with_env(name, kind, file_dir, project_root, BTreeMap::new())
+            builtin_with_env(name, kind, file_dir, project_root, path, BTreeMap::new())
         }
         ToolSpec::Builtin { tool, env } => {
-            builtin_with_env(tool, kind, file_dir, project_root, env.clone())
+            builtin_with_env(tool, kind, file_dir, project_root, path, env.clone())
         }
         ToolSpec::Command {
             command,
@@ -176,7 +188,8 @@ fn from_spec(
             let program = if command.contains(std::path::MAIN_SEPARATOR) {
                 PathBuf::from(command)
             } else {
-                find_on_path(command).ok_or_else(|| format!("{command}: not found on PATH"))?
+                find_on_path(command, path)
+                    .ok_or_else(|| format!("{command}: not found on PATH"))?
             };
             Ok(ResolvedTool {
                 name: command.clone(),
@@ -196,6 +209,7 @@ fn builtin_with_env(
     kind: ToolKind,
     file_dir: &Path,
     project_root: &Path,
+    path: &str,
     env: BTreeMap<String, String>,
 ) -> Result<ResolvedTool, String> {
     let kind_label = match kind {
@@ -204,7 +218,7 @@ fn builtin_with_env(
     };
     let tool = tool::builtin(name, kind)
         .ok_or_else(|| format!("unknown built-in {kind_label}: {name}"))?;
-    let program = resolve_binary(tool, file_dir, project_root)
+    let program = resolve_binary(tool, file_dir, project_root, path)
         .ok_or_else(|| format!("{name}: binary not found in node_modules/.bin or PATH"))?;
     Ok(ResolvedTool::from_builtin(tool, program, env))
 }

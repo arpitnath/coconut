@@ -95,22 +95,23 @@ fn prefers_the_nearest_node_modules_binary() {
     fs::write(package_bin.join("prettier"), "#!/bin/sh\n").unwrap();
 
     assert_eq!(
-        resolve_binary(&PRETTIER, &package, root.path()),
+        resolve_binary(&PRETTIER, &package, root.path(), ""),
         Some(package_bin.join("prettier"))
     );
     // A package without its own install uses the hoisted one at the root.
     let other = root.path().join("packages").join("api");
     fs::create_dir_all(&other).unwrap();
     assert_eq!(
-        resolve_binary(&PRETTIER, &other, root.path()),
+        resolve_binary(&PRETTIER, &other, root.path(), ""),
         Some(root_bin.join("prettier"))
     );
 }
 
 #[test]
-fn missing_binary_resolves_to_none_or_path_install() {
+fn missing_binary_resolves_to_none() {
     let root = project();
-    if let Some(found) = resolve_binary(&ESLINT_LINT, root.path(), root.path()) {
-        assert!(!found.starts_with(root.path()));
-    }
+    assert_eq!(
+        resolve_binary(&ESLINT_LINT, root.path(), root.path(), ""),
+        None
+    );
 }
