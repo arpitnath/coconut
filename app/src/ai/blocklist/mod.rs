@@ -42,10 +42,6 @@ pub(crate) mod view_util;
 #[cfg_attr(not(feature = "tui"), allow(unused_imports))]
 pub use action_model::AIActionStatus;
 pub(crate) use action_model::recording_controller::{RecordingController, video_recording_enabled};
-#[cfg(not(target_family = "wasm"))]
-pub(crate) use action_model::recording_finalize::{
-    FinalizeReason, finalize_recording_for_conversation,
-};
 // Consumed by `tui_export` for the `warp_tui` frontend.
 #[cfg(feature = "tui")]
 pub use action_model::{
@@ -95,10 +91,6 @@ pub use context_model::{
     PendingFile,
 };
 pub use controller::BlocklistAIController;
-#[cfg_attr(target_family = "wasm", allow(unused_imports))]
-pub(in crate::ai) use controller::external_harness::ExternalHarnessPrompt;
-#[cfg_attr(target_family = "wasm", allow(unused_imports))]
-pub(crate) use controller::external_harness::{ExternalHarnessCancel, ExternalHarnessTurn};
 pub use controller::input_context::{
     BLOCK_CONTEXT_ATTACHMENT_REGEX, DIFF_HUNK_ATTACHMENT_REGEX, DRIVE_OBJECT_ATTACHMENT_REGEX,
 };
@@ -129,14 +121,9 @@ pub(crate) use passive_suggestions::{
     LegacyPassiveSuggestionsEvent, LegacyPassiveSuggestionsModel, MaaPassiveSuggestionsEvent,
     MaaPassiveSuggestionsModel, PassiveSuggestionsModels,
 };
+pub use permissions::BlocklistAIPermissions;
 #[cfg(test)]
 pub(crate) use permissions::is_agent_mode_autonomy_allowed;
-pub use permissions::{BlocklistAIPermissions, CommandExecutionPermissionAllowedReason};
-#[cfg_attr(target_family = "wasm", allow(unused_imports))]
-pub(crate) use permissions::{
-    CommandExecutionPermission, CommandExecutionPermissionDeniedReason, FileWritePermission,
-    FileWritePermissionDeniedReason,
-};
 #[cfg_attr(target_family = "wasm", allow(unused))]
 pub(crate) use persistence::PersistedAIInputType;
 #[cfg_attr(target_family = "wasm", allow(unused))]

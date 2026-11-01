@@ -16,7 +16,7 @@ use super::{
     AIExecutionProfile, ActionPermission, CloudAIExecutionProfileModel, ExecutionProfileId,
     ExecutionProfilesConfig, WriteToPtyPermission,
 };
-use crate::ai::llms::{LLMId, LLMPreferences};
+use crate::ai::llms::LLMId;
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::mcp::templatable_manager::TemplatableMCPServerManagerEvent;
 use crate::auth::AuthStateProvider;
@@ -38,7 +38,7 @@ use crate::settings::{
     AISettings, AISettingsChangedEvent, AgentModeCommandExecutionPredicate, ExecutionProfiles,
 };
 use crate::workspaces::user_workspaces::UserWorkspaces;
-use crate::{CloudModel, LaunchMode, TelemetryEvent, send_telemetry_from_ctx};
+use crate::{CloudModel, LaunchMode};
 
 #[derive(Clone, Debug)]
 pub struct AIExecutionProfileInfo {
@@ -1121,16 +1121,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &llm_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "base".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_coding_model(
@@ -1150,16 +1140,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "coding".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_cli_agent_model(
@@ -1179,16 +1159,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "cli_agent".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_computer_use_model(
@@ -1208,16 +1178,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if let Some(model_id) = &model_id {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileModelSelected {
-                    model_type: "computer_use".to_string(),
-                    model_value: model_id.to_string(),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn set_context_window_limit(
@@ -1242,26 +1202,9 @@ impl AIExecutionProfilesModel {
         // reconciliation, which runs inside an `LLMPreferences` update where the
         // `LLMPreferences::as_ref` read below would panic.
         if changed && limit.is_some() {
-            let Some(profile) = self.get_profile_by_id(profile_id, ctx) else {
+            let Some(_profile) = self.get_profile_by_id(profile_id, ctx) else {
                 return;
             };
-            let llm_preferences = LLMPreferences::as_ref(ctx);
-            let team_uid = UserWorkspaces::as_ref(ctx).inherited_or_default_team_uid(None);
-            let model_info = profile
-                .data()
-                .base_model
-                .as_ref()
-                .and_then(|id| llm_preferences.get_llm_info(id, ctx))
-                .unwrap_or_else(|| {
-                    llm_preferences.get_default_base_model_for_team_uid(team_uid, ctx)
-                });
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileContextWindowSelected {
-                    tokens: limit,
-                    model_id: model_info.id.to_string(),
-                },
-                ctx
-            );
         }
     }
 
@@ -1282,14 +1225,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "apply_code_diffs".to_string(),
-                setting_value: format!("{apply_code_diffs:?}"),
-            },
-            ctx
-        );
     }
 
     pub fn set_read_files(
@@ -1308,14 +1243,6 @@ impl AIExecutionProfilesModel {
                 false
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "read_files".to_string(),
-                setting_value: format!("{read_files:?}"),
-            },
-            ctx
         );
     }
 
@@ -1336,14 +1263,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "execute_commands".to_string(),
-                setting_value: format!("{execute_commands:?}"),
-            },
-            ctx
-        );
     }
 
     pub fn set_write_to_pty(
@@ -1362,13 +1281,6 @@ impl AIExecutionProfilesModel {
                 false
             },
             ctx,
-        );
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "write_to_pty".to_string(),
-                setting_value: format!("{write_to_pty:?}"),
-            },
-            ctx
         );
     }
 
@@ -1395,14 +1307,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "mcp_permissions".to_string(),
-                setting_value: format!("{mcp_permissions:?}"),
-            },
-            ctx
-        );
     }
 
     pub fn set_ask_user_question(
@@ -1411,10 +1315,6 @@ impl AIExecutionProfilesModel {
         permission: super::AskUserQuestionPermission,
         ctx: &mut ModelContext<Self>,
     ) {
-        let current_value = self
-            .get_profile_by_id(profile_id, ctx)
-            .map(|p| p.data().ask_user_question);
-
         self.edit_profile_internal(
             profile_id,
             |profile| {
@@ -1426,16 +1326,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if current_value != Some(permission) {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileSettingUpdated {
-                    setting_type: "ask_user_question".to_string(),
-                    setting_value: format!("{permission:?}"),
-                },
-                ctx
-            );
-        }
     }
 
     pub fn add_to_command_allowlist(
@@ -1455,14 +1345,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
-        );
     }
 
     #[cfg(test)]
@@ -1478,7 +1360,6 @@ impl AIExecutionProfilesModel {
             if !self.activate_pending_settings_collection(profiles, ctx) {
                 return None;
             }
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
             return Some(profile_id);
         }
 
@@ -1495,7 +1376,6 @@ impl AIExecutionProfilesModel {
                 report_error!(error.context("Failed to create execution profile in settings"));
                 return None;
             }
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
             return Some(profile_id);
         }
 
@@ -1517,8 +1397,6 @@ impl AIExecutionProfilesModel {
 
         self.profile_id_to_sync_id
             .insert(profile_id.clone(), SyncId::ClientId(client_id));
-
-        send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileCreated, ctx);
 
         ctx.emit(AIExecutionProfilesModelEvent::ProfileCreated);
 
@@ -1545,7 +1423,6 @@ impl AIExecutionProfilesModel {
             }
             self.active_profiles_per_session
                 .retain(|_, active_profile_id| active_profile_id != profile_id);
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
             return;
         }
         if self.settings_are_authoritative() {
@@ -1565,7 +1442,6 @@ impl AIExecutionProfilesModel {
             }
             self.active_profiles_per_session
                 .retain(|_, active_profile_id| active_profile_id != profile_id);
-            send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
             return;
         }
 
@@ -1589,7 +1465,6 @@ impl AIExecutionProfilesModel {
             update_manager.delete_ai_execution_profile(sync_id, ctx);
         });
 
-        send_telemetry_from_ctx!(TelemetryEvent::AIExecutionProfileDeleted, ctx);
         ctx.emit(AIExecutionProfilesModelEvent::ProfileDeleted);
     }
 
@@ -1610,14 +1485,6 @@ impl AIExecutionProfilesModel {
                 false
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileSettingUpdated {
-                setting_type: "name".to_string(),
-                setting_value: name.to_string(),
-            },
-            ctx
         );
     }
 
@@ -1643,16 +1510,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        if current_value != Some(permission) {
-            send_telemetry_from_ctx!(
-                TelemetryEvent::AIExecutionProfileSettingUpdated {
-                    setting_type: "run_agents".to_string(),
-                    setting_value: format!("{permission:?}"),
-                },
-                ctx
-            );
-        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1702,14 +1559,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
-        );
     }
 
     #[cfg(test)]
@@ -1730,14 +1579,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToDenylist {
-                list_type: "mcp".to_string(),
-                value: id.to_string(),
-            },
-            ctx
-        );
     }
 
     pub fn remove_from_command_allowlist(
@@ -1754,14 +1595,6 @@ impl AIExecutionProfilesModel {
                 profile.command_allowlist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromAllowlist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
         );
     }
 
@@ -1782,14 +1615,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToAllowlist {
-                list_type: "directory".to_string(),
-                value: path.to_string_lossy().to_string(),
-            },
-            ctx
-        );
     }
 
     pub fn remove_from_directory_allowlist(
@@ -1806,14 +1631,6 @@ impl AIExecutionProfilesModel {
                 profile.directory_allowlist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromAllowlist {
-                list_type: "directory".to_string(),
-                value: path.to_string_lossy().to_string(),
-            },
-            ctx
         );
     }
 
@@ -1834,14 +1651,6 @@ impl AIExecutionProfilesModel {
             },
             ctx,
         );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileAddedToDenylist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
-        );
     }
 
     pub fn remove_from_command_denylist(
@@ -1858,14 +1667,6 @@ impl AIExecutionProfilesModel {
                 profile.command_denylist.len() != original_len
             },
             ctx,
-        );
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::AIExecutionProfileRemovedFromDenylist {
-                list_type: "command".to_string(),
-                value: predicate.to_string(),
-            },
-            ctx
         );
     }
 

@@ -18,8 +18,6 @@ mod publication;
 pub use publication::HarnessUsageCapability;
 #[cfg(test)]
 use publication::parse_harness_usage_retry_after;
-#[cfg(not(target_family = "wasm"))]
-pub use publication::{HarnessUsageError, HarnessUsageErrorKind, HarnessUsagePublicationStatus};
 
 use super::ServerApi;
 #[cfg(feature = "local_fs")]

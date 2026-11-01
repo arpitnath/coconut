@@ -28,7 +28,7 @@ use crate::ai::agent::conversation::AIConversationId;
 use crate::ai::blocklist::agent_view::AgentViewEntryOrigin;
 use crate::ai::blocklist::codebase_index_speedbump_banner::CodebaseIndexSpeedbumpBannerAction;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
-use crate::server::telemetry::{AgentModeRewindEntrypoint, PaletteSource, ToggleBlockFilterSource};
+use crate::search::command_palette::PaletteSource;
 use crate::terminal::available_shells::AvailableShell;
 use crate::terminal::block_list_element::{
     BlockHoverAction, BlockListMenuSource, BlockSelectAction, BlockTextSelectAction,
@@ -232,8 +232,6 @@ pub enum TerminalAction {
         ai_block_view_id: EntityId,
         exchange_id: AIAgentExchangeId,
         conversation_id: AIConversationId,
-        /// The entrypoint from which this action was triggered (for telemetry).
-        entrypoint: AgentModeRewindEntrypoint,
     },
     /// Actually execute the rewind (called after user confirms in the dialog)
     ExecuteRewindAIConversation {
@@ -295,7 +293,7 @@ pub enum TerminalAction {
     OpenSharedSessionOnDesktop {
         source: SharedSessionActionSource,
     },
-    ToggleBlockFilterOnSelectedOrLastBlock(ToggleBlockFilterSource),
+    ToggleBlockFilterOnSelectedOrLastBlock,
     OpenShareSessionModal {
         source: SharedSessionActionSource,
     },
@@ -618,7 +616,7 @@ impl fmt::Debug for TerminalAction {
             OpenSharedSessionOnDesktop { source } => {
                 write!(f, "OpenSharedSessionOnDesktop({source:?})")
             }
-            ToggleBlockFilterOnSelectedOrLastBlock(_) => {
+            ToggleBlockFilterOnSelectedOrLastBlock => {
                 f.write_str("ToggleBlockFilterOnSelectedOrLastBlock")
             }
             OpenShareSessionModal { source } => write!(f, "OpenShareSessionModal({source:?})"),

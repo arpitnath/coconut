@@ -2,7 +2,6 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
 use serde_json::Value;
 use strum_macros::{EnumDiscriminants, EnumIter};
-use warp_core::send_telemetry_from_ctx;
 use warp_core::telemetry::{EnablementState, TelemetryEvent, TelemetryEventDesc};
 use warp_core::ui::theme::Fill;
 use warpui::elements::{
@@ -283,11 +282,9 @@ impl TypedActionView for ChatGPTPlanModal {
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
             ChatGPTPlanModalAction::Close => {
-                send_telemetry_from_ctx!(ChatGPTPlanModalTelemetryEvent::Dismissed, ctx);
                 ctx.emit(ChatGPTPlanModalEvent::Close);
             }
             ChatGPTPlanModalAction::ManageUsage => {
-                send_telemetry_from_ctx!(ChatGPTPlanModalTelemetryEvent::ManageUsageClicked, ctx);
                 ctx.open_url(CHATGPT_USAGE_URL);
             }
         }

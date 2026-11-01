@@ -54,7 +54,6 @@ use crate::pane_group::child_agent::{
 use crate::pane_group::{self, Direction, PaneGroup};
 use crate::persistence::{BlockCompleted, ModelEvent};
 use crate::server::team_scope::RequestTeamScope;
-use crate::server::telemetry::CloudAgentShellRecoveryFailureClass;
 use crate::session_management::SessionNavigationData;
 use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::terminal::general_settings::GeneralSettings;
@@ -966,7 +965,6 @@ fn handle_terminal_view_event(
                 if !accepted && let Some(terminal_view) = terminal_view.upgrade(ctx) {
                     terminal_view.update(ctx, |view, ctx| {
                         view.fail_cloud_shell_recovery(
-                            CloudAgentShellRecoveryFailureClass::Unsupported,
                             anyhow::anyhow!("this shell cannot be respawned"),
                             ctx,
                         );

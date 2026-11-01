@@ -35,9 +35,7 @@ use crate::ai::execution_profiles::AIExecutionProfileAppExt;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::{LLMId, LLMPreferences};
 use crate::ai::mcp::TemplatableMCPServerManager;
-use crate::send_telemetry_from_app_ctx;
 use crate::server::server_api::AIApiError;
-use crate::server::telemetry::TelemetryEvent;
 use crate::settings::AISettings;
 use crate::terminal::safe_mode_settings::get_secret_obfuscation_mode;
 use crate::workspaces::user_workspaces::{TeamScope, UserWorkspaces};
@@ -467,7 +465,11 @@ impl RequestParams {
 /// Reports that computer use was enabled for a run but is unavailable on this host, at most once
 /// per run for the lifetime of the process. Request params are rebuilt for every request, so
 /// emitting unconditionally would produce one event per turn.
-fn report_computer_use_unavailable(task_id: AmbientAgentTaskId, sandboxed: bool, app: &AppContext) {
+fn report_computer_use_unavailable(
+    task_id: AmbientAgentTaskId,
+    _sandboxed: bool,
+    _app: &AppContext,
+) {
     static REPORTED_TASKS: LazyLock<Mutex<HashSet<AmbientAgentTaskId>>> =
         LazyLock::new(Default::default);
     let newly_reported = REPORTED_TASKS
@@ -476,11 +478,4 @@ fn report_computer_use_unavailable(task_id: AmbientAgentTaskId, sandboxed: bool,
     if !newly_reported {
         return;
     }
-    send_telemetry_from_app_ctx!(
-        TelemetryEvent::ComputerUseUnavailable {
-            ambient_agent_task_id: task_id,
-            sandboxed,
-        },
-        app
-    );
 }

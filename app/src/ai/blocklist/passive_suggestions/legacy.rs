@@ -32,7 +32,6 @@ use crate::network::NetworkStatus;
 use crate::safe_warn;
 use crate::server::server_api::ServerApiProvider;
 use crate::server::team_scope::RequestTeamScope;
-use crate::server::telemetry::PromptSuggestionFallbackReason;
 use crate::settings::AISettings;
 use crate::terminal::event::{BlockType, UserBlockCompleted};
 use crate::terminal::model::block::BlockId;
@@ -65,9 +64,7 @@ pub enum PassiveSuggestionsEvent {
         code_exchange_id: Option<AIAgentExchangeId>,
         block_id: BlockId,
     },
-    PassiveCodeDiffFailed {
-        reason: PromptSuggestionFallbackReason,
-    },
+    PassiveCodeDiffFailed,
 }
 
 pub struct PassiveSuggestionsModel {
@@ -435,12 +432,7 @@ impl PassiveSuggestionsModel {
             .map(|session_type| matches!(session_type, SessionType::WarpifiedRemote { .. }))
             .unwrap_or(true);
         if !can_read_file || should_skip_for_remote {
-            let reason = if !can_read_file {
-                PromptSuggestionFallbackReason::NoReadFilesPermission
-            } else {
-                PromptSuggestionFallbackReason::SSHRemoteSession
-            };
-            ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed { reason });
+            ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
             return;
         }
 
@@ -472,18 +464,14 @@ impl PassiveSuggestionsModel {
                                     content.failed_files
                                 )
                             );
-                            ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed {
-                                reason: PromptSuggestionFallbackReason::MissingFile,
-                            });
+                            ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
                             return;
                         }
                         content
                     }
                     Err(err) => {
                         log::warn!("Failed to retrieve file content for suggested code diffs: {err}");
-                        ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed {
-                            reason: PromptSuggestionFallbackReason::FailedToRetrieveFile,
-                        });
+                        ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
                         return;
                     }
                 };
@@ -505,15 +493,7 @@ impl PassiveSuggestionsModel {
                     || total_lines >= PASSIVE_CODE_DIFF_TOTAL_LINE_LIMIT
                     || total_bytes >= PASSIVE_CODE_DIFF_TOTAL_BYTE_LIMIT
                 {
-                    let reason =
-                        if has_large_file && total_lines >= PASSIVE_CODE_DIFF_LONG_FILE_LINE_LIMIT {
-                            PromptSuggestionFallbackReason::FileTooManyLines
-                        } else {
-                            PromptSuggestionFallbackReason::FileTooManyBytes
-                        };
-                    ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed {
-                        reason,
-                    });
+                    ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
                     return;
                 }
 
@@ -541,9 +521,7 @@ impl PassiveSuggestionsModel {
                         me.start_code_diff_timeout(stream_id, ctx);
                     }
                     Err(_) => {
-                        ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed {
-                            reason: PromptSuggestionFallbackReason::FailedToSendAIRequest,
-                        });
+                        ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
                     }
                 }
             },
@@ -581,9 +559,7 @@ impl PassiveSuggestionsModel {
                         );
                     });
                     me.pending_code_diff_stream_id = None;
-                    ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed {
-                        reason: PromptSuggestionFallbackReason::AIQueryTimeout,
-                    });
+                    ctx.emit(PassiveSuggestionsEvent::PassiveCodeDiffFailed);
                 }
             },
         ));

@@ -12,7 +12,6 @@ pub mod workflows;
 use std::fmt;
 
 pub use cloud_objects::drive::CloudObjectTypeAndId;
-use serde::{Deserialize, Serialize};
 
 use crate::server::ids::ServerId;
 use crate::ui_components::icons::Icon;
@@ -77,36 +76,4 @@ impl fmt::Display for DriveObjectType {
             DriveObjectType::MCPServerCollection => write!(f, "mcp server collection"),
         }
     }
-}
-
-/// Enum used for sorting elements in the Warp Drive Index (and potentially other places).
-/// In the future it can be used to add other options (like, by name or by author), and exposed to
-/// users in the index.
-#[derive(
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    Clone,
-    Copy,
-    Debug,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema,
-    settings_value::SettingsValue,
-)]
-#[schemars(
-    description = "Sort order for Warp Drive items.",
-    rename_all = "snake_case"
-)]
-pub enum DriveSortOrder {
-    /// Sort by newest revision first in main index, most recently trashed in trash index
-    #[default]
-    ByTimestamp,
-    /// A => Z
-    AlphabeticalDescending,
-    /// Z => A
-    AlphabeticalAscending,
-    /// Sort by object type, with folders first
-    ByObjectType,
 }

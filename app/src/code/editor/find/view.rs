@@ -30,8 +30,6 @@ use crate::editor::{
     SingleLineEditorOptions, TextOptions,
 };
 use crate::features::FeatureFlag;
-use crate::send_telemetry_from_ctx;
-use crate::server::telemetry::{FindOption, TelemetryEvent};
 use crate::settings::{AppEditorSettings, CodeSettings};
 use crate::themes::theme::Fill;
 use crate::ui_components::blended_colors;
@@ -472,13 +470,6 @@ impl CodeEditorFind {
         });
         report_if_error!(result);
         self.sync_search_options(ctx);
-        send_telemetry_from_ctx!(
-            TelemetryEvent::ToggleFindOption {
-                option: FindOption::CaseSensitive,
-                enabled: self.searcher.as_ref(ctx).is_case_sensitive()
-            },
-            ctx
-        );
     }
 
     fn toggle_whole_word(&mut self, ctx: &mut ViewContext<Self>) {
@@ -496,13 +487,6 @@ impl CodeEditorFind {
         report_if_error!(result);
         self.sync_search_options(ctx);
         let new_regex_enabled = self.searcher.as_ref(ctx).is_regex();
-        send_telemetry_from_ctx!(
-            TelemetryEvent::ToggleFindOption {
-                option: FindOption::Regex,
-                enabled: new_regex_enabled
-            },
-            ctx
-        );
     }
 
     fn render_match_index(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
