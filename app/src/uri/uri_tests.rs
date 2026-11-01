@@ -720,7 +720,7 @@ fn test_settings_widget_deeplink_target() {
     );
     assert_eq!(
         settings_widget_deeplink_target("custom_router").map(|(section, _)| section),
-        Some(SettingsSection::WarpAgent),
+        None,
     );
     #[cfg(not(target_family = "wasm"))]
     assert_eq!(
