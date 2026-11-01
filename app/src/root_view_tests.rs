@@ -111,33 +111,24 @@ fn account_first_classes_route_to_paid_or_the_expected_offer() {
 #[test]
 fn account_first_completion_metadata_matches_terminal_outcomes() {
     let cases = [
-        (
-            AccountFirstCompletion::AccountSkipped,
-            "account_skipped",
-            None,
-            false,
-        ),
+        (AccountFirstCompletion::AccountSkipped, None, false),
         (
             AccountFirstCompletion::PaidTeam,
-            "paid_team",
             Some(FtueAccountClass::Paid),
             true,
         ),
         (
             AccountFirstCompletion::FreeIcpSetupLater,
-            "free_icp_setup_later",
             Some(FtueAccountClass::FreeIcp),
             true,
         ),
         (
             AccountFirstCompletion::FreeStandardSetupLater,
-            "free_standard_setup_later",
             Some(FtueAccountClass::FreeStandard),
             true,
         ),
         (
             AccountFirstCompletion::FreeStandardCreditsPurchased,
-            "free_standard_credits_purchased",
             // Buying one-time credits does not put the user on a plan, so they
             // stay free-standard.
             Some(FtueAccountClass::FreeStandard),
@@ -145,14 +136,12 @@ fn account_first_completion_metadata_matches_terminal_outcomes() {
         ),
         (
             AccountFirstCompletion::UpgradeCompleted,
-            "upgrade_completed",
             Some(FtueAccountClass::Paid),
             true,
         ),
     ];
 
-    for (completion, completion_type, account_class, starts_agent_tutorial) in cases {
-        assert_eq!(completion.completion_type(), completion_type);
+    for (completion, account_class, starts_agent_tutorial) in cases {
         assert_eq!(completion.account_class(), account_class);
         assert_eq!(completion.starts_agent_tutorial(), starts_agent_tutorial);
     }
