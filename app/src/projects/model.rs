@@ -64,7 +64,7 @@ impl ProjectsModel {
         ctx: &mut ModelContext<Self>,
     ) -> Result<ProjectId> {
         let dir = Self::config_dir(ctx);
-        let base = super::slugify(&config.name);
+        let base = super::config::slugify(&config.name);
         let slug = (1..)
             .map(|n| {
                 if n == 1 {

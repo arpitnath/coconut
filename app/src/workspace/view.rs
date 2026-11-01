@@ -269,7 +269,9 @@ use crate::pane_group::{
     PaneId, PanesLayout, ProcessPanelPane, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
-use crate::projects::ProjectManagementModel;
+use crate::projects::{
+    NewProjectModal, NewProjectModalEvent, ProjectId, ProjectManagementModel, ProjectsModel,
+};
 use crate::prompt::editor_modal::{
     EditorModal as PromptEditorModal, EditorModalEvent as PromptEditorModalEvent,
     OpenSource as PromptEditorOpenSource,
@@ -993,6 +995,10 @@ pub struct Workspace {
         Option<PendingSessionConfigTabConfigChipTutorial>,
     onboarding_tutorial_deferred_by_modal: Option<DeferredOnboardingTutorial>,
     new_worktree_modal: ModalViewState<Modal<NewWorktreeModal>>,
+    new_project_modal: ModalViewState<Modal<NewProjectModal>>,
+    /// Group whose project configures the next tab's terminal, for tabs that join a group only
+    /// after they are created.
+    next_tab_group: Option<TabGroupId>,
     close_session_confirmation_dialog: ViewHandle<CloseSessionConfirmationDialog>,
     rewind_confirmation_dialog: ViewHandle<RewindConfirmationDialog>,
     delete_conversation_confirmation_dialog: ViewHandle<DeleteConversationConfirmationDialog>,
@@ -1903,6 +1909,42 @@ impl Workspace {
         ModalViewState::new(modal)
     }
 
+    fn build_new_project_modal(
+        ctx: &mut ViewContext<Self>,
+    ) -> ModalViewState<Modal<NewProjectModal>> {
+        let body = ctx.add_typed_action_view(NewProjectModal::new);
+        ctx.subscribe_to_view(&body, |me, _, event, ctx| match event {
+            NewProjectModalEvent::Close => me.close_new_project_modal(ctx),
+            NewProjectModalEvent::Create(config) => {
+                me.close_new_project_modal(ctx);
+                let config = config.clone();
+                match ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.create(config, ctx))
+                {
+                    Ok(id) => me.open_project(id, ctx),
+                    Err(err) => log::warn!("Failed to save project: {err:#}"),
+                }
+            }
+        });
+        let modal = ctx.add_typed_action_view(|ctx| {
+            Modal::new(Some("New project".to_string()), body, ctx).with_modal_style(
+                UiComponentStyles {
+                    width: Some(460.),
+                    ..Default::default()
+                },
+            )
+        });
+        ctx.subscribe_to_view(&modal, |me, _, event, ctx| match event {
+            ModalEvent::Close => me.close_new_project_modal(ctx),
+        });
+        ModalViewState::new(modal)
+    }
+
+    fn close_new_project_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        self.current_workspace_state.is_new_project_modal_open = false;
+        self.new_project_modal.close();
+        ctx.notify();
+    }
+
     fn build_remove_tab_config_confirmation_dialog(
         ctx: &mut ViewContext<Self>,
     ) -> ViewHandle<RemoveTabConfigConfirmationDialog> {
@@ -2731,6 +2773,7 @@ impl Workspace {
 
         let tab_config_params_modal = Self::build_tab_config_params_modal(ctx);
         let new_worktree_modal = Self::build_new_worktree_modal(ctx);
+        let new_project_modal = Self::build_new_project_modal(ctx);
 
         let session_config_modal = Self::build_session_config_modal(ctx);
 
@@ -3061,6 +3104,8 @@ impl Workspace {
             pending_session_config_tab_config_chip_tutorial: None,
             onboarding_tutorial_deferred_by_modal: None,
             new_worktree_modal,
+            new_project_modal,
+            next_tab_group: None,
             close_session_confirmation_dialog,
             rewind_confirmation_dialog,
             delete_conversation_confirmation_dialog,
@@ -6485,6 +6530,21 @@ impl Workspace {
                     .with_icon(icons::Icon::LayersThree01)
                     .into_item(),
             );
+            menu_items.push(
+                MenuItemFields::new("New project")
+                    .with_on_select_action(WorkspaceAction::NewProject)
+                    .with_icon(icons::Icon::Plus)
+                    .into_item(),
+            );
+            ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.reload(ctx));
+            for (id, config) in ProjectsModel::as_ref(ctx).projects() {
+                menu_items.push(
+                    MenuItemFields::new(format!("Open project: {}", config.name))
+                        .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
+                        .with_icon(icons::Icon::Folder)
+                        .into_item(),
+                );
+            }
         }
 
         menu_items.push(MenuItem::Separator);
@@ -6821,6 +6881,52 @@ impl Workspace {
         ctx.notify();
 
         ctx.dispatch_typed_action_deferred(WorkspaceAction::RenameTabGroup(group_id));
+    }
+
+    /// Focuses the project's group in this window, or creates it with the project's default tabs.
+    fn open_project(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
+            return;
+        }
+        let existing = self
+            .tab_groups
+            .values()
+            .find(|group| group.project.as_ref() == Some(&id))
+            .and_then(|group| group_member_indices(&self.tabs, group.id).next());
+        if let Some(tab_index) = existing {
+            self.activate_tab(tab_index, ctx);
+            return;
+        }
+        let Some(config) = ProjectsModel::as_ref(ctx).get(&id).cloned() else {
+            log::warn!("Unknown project {}", id.as_str());
+            return;
+        };
+        let group = TabGroup {
+            name: Some(config.name.clone()),
+            project: Some(id),
+            ..TabGroup::new()
+        };
+        let group_id = group.id;
+        self.tab_groups.insert(group_id, group);
+        let mut tabs = config.default_tabs();
+        if tabs.is_empty() {
+            tabs.push("terminal".to_string());
+        }
+        for tab in &tabs {
+            self.open_project_default_tab(group_id, tab, ctx);
+        }
+        ctx.dispatch_global_action("workspace:save_app", ());
+        ctx.notify();
+    }
+
+    /// Opens one `[tabs] default` entry ("editor", "terminal", "review", ...) in a project group.
+    fn open_project_default_tab(
+        &mut self,
+        group_id: TabGroupId,
+        _kind: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.new_tab_in_group(group_id, ctx);
     }
 
     /// Closes every tab in the given group and removes the group.
@@ -21071,6 +21177,19 @@ impl TypedActionView for Workspace {
             OpenNewWorktreeRepoPicker => {
                 self.open_repo_picker_for_new_worktree_modal(ctx);
             }
+            NewProject => {
+                let cwd = self
+                    .active_session_view(ctx)
+                    .and_then(|view| view.as_ref(ctx).pwd())
+                    .map(PathBuf::from);
+                self.new_project_modal.view.update(ctx, |modal, ctx| {
+                    modal.body().update(ctx, |body, ctx| body.on_open(cwd, ctx));
+                });
+                self.new_project_modal.open();
+                self.current_workspace_state.is_new_project_modal_open = true;
+                ctx.notify();
+            }
+            OpenProject(id) => self.open_project(id.clone(), ctx),
             OpenTabConfigErrorFile {
                 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
                 path,
@@ -23848,6 +23967,9 @@ impl View for Workspace {
             }
         }
 
+        if self.new_project_modal.is_open() {
+            stack.add_child(self.new_project_modal.render());
+        }
         if self.new_worktree_modal.is_open() {
             stack.add_child(self.new_worktree_modal.render());
         }

@@ -917,6 +917,14 @@ pub fn init(app: &mut AppContext) {
         .with_group(bindings::BindingGroup::Navigation.as_str())
         .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging")),
         EditableBinding::new(
+            "workspace:new_project",
+            "New project",
+            WorkspaceAction::NewProject,
+        )
+        .with_enabled(|| FeatureFlag::GroupedTabs.is_enabled())
+        .with_group(bindings::BindingGroup::Navigation.as_str())
+        .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging")),
+        EditableBinding::new(
             "workspace:new_tab_group_from_active_or_selected_tabs",
             "Create tab group from active or selected tab(s)",
             WorkspaceAction::NewTabGroupFromActiveOrSelectedTabs,
