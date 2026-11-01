@@ -4,10 +4,14 @@ pub use cloud_object_models::{
 use itertools::Itertools;
 use warp_util::path::ShellFamily;
 
-pub mod active_env_var_collection_data;
-pub mod env_var_collection_block;
 pub mod manager;
-pub mod view;
+
+#[cfg(test)]
+pub mod view {
+    pub mod command_dialog {
+        pub use cloud_object_models::EnvVarSecretCommand;
+    }
+}
 
 use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::cloud_object::model::json_model::JsonModel;
@@ -20,20 +24,6 @@ use crate::server::ids::SyncId;
 use crate::server::sync_queue::QueueItem;
 use crate::terminal::shell::ShellType;
 use crate::{Appearance, CloudObjectTypeAndId};
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum EnvVarCollectionType {
-    /// Saved env vars, saved using cloud-sync. Today, we only support cloud
-    Cloud(Box<CloudEnvVarCollection>),
-}
-
-impl EnvVarCollectionType {
-    pub fn as_cloud_env_var_collection(&self) -> &CloudEnvVarCollection {
-        match self {
-            EnvVarCollectionType::Cloud(cloud_env_var) => cloud_env_var,
-        }
-    }
-}
 
 pub trait EnvVarExt {
     fn get_initialization_string(&self, shell_type: ShellType) -> String;
