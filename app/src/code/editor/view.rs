@@ -1115,11 +1115,7 @@ impl CodeEditorView {
 
         match event {
             FindViewEvent::CloseFindBar => {
-                // If vim mode is enabled and there is a selected search match, move the cursor
-                // to the start of that match before closing the find bar.
-                if self.vim_mode_enabled(ctx) {
-                    self.move_cursor_to_selected_match(ctx);
-                }
+                self.move_cursor_to_selected_match(ctx);
                 self.close_find_bar(true, ctx);
             }
             FindViewEvent::Update { query } => {

@@ -1,9 +1,11 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
 
+use ::settings::ToggleableSetting;
 use pathfinder_color::ColorU;
 use warp_editor::editor::NavigationKey;
 use warp_editor::search::{SearchEvent, Searcher};
+use warp_errors::report_if_error;
 pub use warpui::AppContext;
 pub use warpui::accessibility::{AccessibilityContent, WarpA11yRole};
 use warpui::elements::{
@@ -30,7 +32,7 @@ use crate::editor::{
 use crate::features::FeatureFlag;
 use crate::send_telemetry_from_ctx;
 use crate::server::telemetry::{FindOption, TelemetryEvent};
-use crate::settings::AppEditorSettings;
+use crate::settings::{AppEditorSettings, CodeSettings};
 use crate::themes::theme::Fill;
 use crate::ui_components::blended_colors;
 use crate::ui_components::icons::Icon;
@@ -50,9 +52,14 @@ const FIND_EDITOR_ROW_SPACING: f32 = 4.;
 
 pub const REGEX_TOGGLE_TOOLTIP: &str = "Regex toggle";
 pub const CASE_SENSITIVE_TOOLTIP: &str = "Case sensitive search";
+pub const WHOLE_WORD_TOOLTIP: &str = "Match whole word";
 pub const PRESERVE_CASE_TOOLTIP: &str = "Preserve case";
 pub const FIND_PLACEHOLDER_TEXT: &str = "Find";
 pub const REPLACE_PLACEHOLDER_TEXT: &str = "Replace";
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
 
 #[derive(Default)]
 struct ButtonMouseStates {
@@ -61,6 +68,7 @@ struct ButtonMouseStates {
     close: MouseStateHandle,
     toggle_case_sensitivity: MouseStateHandle,
     toggle_regex_search: MouseStateHandle,
+    toggle_whole_word: MouseStateHandle,
     toggle_replace_open: MouseStateHandle,
     toggle_preserve_case: MouseStateHandle,
 }
@@ -98,6 +106,7 @@ pub enum FindAction {
     Close,
     ToggleCaseSensitivity,
     ToggleRegexSearch,
+    ToggleWholeWord,
     CmdG,
     CmdShiftG,
     SelectAll,
@@ -208,6 +217,10 @@ impl CodeEditorFind {
             me.handle_replace_editor_event(event, ctx);
         });
 
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.sync_search_options(ctx);
+        });
+
         ctx.subscribe_to_model(&searcher, |me, _, event, ctx| {
             // Handle search result updates. The searcher emits three events:
             // - Updated: Search results have changed, handled here to update the select all button
@@ -229,7 +242,7 @@ impl CodeEditorFind {
             }
         });
 
-        Self {
+        let find = Self {
             find_editor,
             replace_editor,
             searcher,
@@ -241,7 +254,31 @@ impl CodeEditorFind {
             is_replace_open: false,
             select_all_button,
             replace_all_button,
-        }
+        };
+        find.sync_search_options(ctx);
+        find
+    }
+
+    /// Applies the persisted regex, case and whole-word toggles to the searcher.
+    fn sync_search_options(&self, ctx: &mut ViewContext<Self>) {
+        let settings = CodeSettings::as_ref(ctx);
+        let (regex, case_sensitive, whole_word) = (
+            *settings.find_regex,
+            *settings.find_case_sensitive,
+            *settings.find_whole_word,
+        );
+        self.searcher.update(ctx, |searcher, ctx| {
+            if searcher.is_regex() != regex {
+                searcher.set_regex(regex, ctx);
+            }
+            if searcher.is_case_sensitive() != case_sensitive {
+                searcher.set_case_sensitive(case_sensitive, ctx);
+            }
+            if searcher.is_whole_word() != whole_word {
+                searcher.set_whole_word(whole_word, ctx);
+            }
+        });
+        ctx.notify();
     }
 
     pub fn set_open(&mut self, is_open: bool) {
@@ -430,24 +467,35 @@ impl CodeEditorFind {
     }
 
     fn toggle_case_sensitivity(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_case_sensitive = !self.searcher.as_ref(ctx).is_case_sensitive();
-        self.searcher.update(ctx, |searcher, ctx| {
-            searcher.set_case_sensitive(new_case_sensitive, ctx);
+        let result = CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+            settings.find_case_sensitive.toggle_and_save_value(ctx)
         });
+        report_if_error!(result);
+        self.sync_search_options(ctx);
         send_telemetry_from_ctx!(
             TelemetryEvent::ToggleFindOption {
                 option: FindOption::CaseSensitive,
-                enabled: new_case_sensitive
+                enabled: self.searcher.as_ref(ctx).is_case_sensitive()
             },
             ctx
         );
     }
 
-    fn toggle_regex_search(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_regex_enabled = !self.searcher.as_ref(ctx).is_regex();
-        self.searcher.update(ctx, |searcher, ctx| {
-            searcher.set_regex(new_regex_enabled, ctx);
+    fn toggle_whole_word(&mut self, ctx: &mut ViewContext<Self>) {
+        let result = CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+            settings.find_whole_word.toggle_and_save_value(ctx)
         });
+        report_if_error!(result);
+        self.sync_search_options(ctx);
+    }
+
+    fn toggle_regex_search(&mut self, ctx: &mut ViewContext<Self>) {
+        let result = CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+            settings.find_regex.toggle_and_save_value(ctx)
+        });
+        report_if_error!(result);
+        self.sync_search_options(ctx);
+        let new_regex_enabled = self.searcher.as_ref(ctx).is_regex();
         send_telemetry_from_ctx!(
             TelemetryEvent::ToggleFindOption {
                 option: FindOption::Regex,
@@ -458,20 +506,11 @@ impl CodeEditorFind {
     }
 
     fn render_match_index(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
-        // If there is some match index, we add 1 to it since the UI is 1-indexed
-        // (i.e. first match starts at index 1 out of the total number of matches).
-        let index = match self.searcher.as_ref(app).selected_match() {
-            None => 0,
-            Some(idx) => idx + 1,
-        };
-        let label = format!(
-            "{}/{}",
-            if index > 0 {
-                index.to_string()
-            } else {
-                "?".to_string()
-            },
-            self.searcher.as_ref(app).match_count()
+        let searcher = self.searcher.as_ref(app);
+        let label = match_label(
+            searcher.has_query(),
+            searcher.selected_match(),
+            searcher.match_count(),
         );
         Text::new_inline(label, appearance.ui_font_family(), FIND_EDITOR_FONT_SIZE)
             .with_color(blended_colors::text_sub(
@@ -765,6 +804,16 @@ impl CodeEditorFind {
             Some(REGEX_TOGGLE_TOOLTIP),
             ICON_PADDING,
         );
+        let whole_word_icon = self.render_hoverable_icon_in_editor(
+            appearance,
+            Icon::WholeWord,
+            self.searcher.as_ref(app).is_whole_word(),
+            self.button_mouse_states.toggle_whole_word.clone(),
+            FindAction::ToggleWholeWord,
+            editor_height,
+            Some(WHOLE_WORD_TOOLTIP),
+            ICON_PADDING,
+        );
         let case_sensitive_icon = Container::new(
             SavePosition::new(
                 self.render_hoverable_icon_in_editor(
@@ -804,6 +853,7 @@ impl CodeEditorFind {
             .with_child(Shrinkable::new(1., find_editor).finish());
         query_editor_row.add_child(regex_icon);
         query_editor_row.add_child(case_sensitive_icon);
+        query_editor_row.add_child(whole_word_icon);
 
         // Create the find row with replace toggle, query editor, and select all button
         let mut find_row = Flex::row()
@@ -925,6 +975,17 @@ impl CodeEditorFind {
     }
 }
 
+/// The counter shown in the find bar: "3 of 14", or "No results" for a query with no matches.
+fn match_label(has_query: bool, selected: Option<usize>, count: usize) -> String {
+    match (has_query, selected, count) {
+        (false, _, _) => String::new(),
+        (true, _, 0) => "No results".to_string(),
+        (true, Some(index), count) => format!("{} of {count}", index + 1),
+        (true, None, 1) => "1 result".to_string(),
+        (true, None, count) => format!("{count} results"),
+    }
+}
+
 impl Entity for CodeEditorFind {
     type Event = Event;
 }
@@ -939,6 +1000,7 @@ impl TypedActionView for CodeEditorFind {
             FindAction::Close => self.close_find_bar(ctx),
             FindAction::ToggleCaseSensitivity => self.toggle_case_sensitivity(ctx),
             FindAction::ToggleRegexSearch => self.toggle_regex_search(ctx),
+            FindAction::ToggleWholeWord => self.toggle_whole_word(ctx),
             FindAction::SelectAll => ctx.emit(Event::SelectAll),
             FindAction::ReplaceAll => ctx.emit(Event::ReplaceAll),
             FindAction::ToggleReplaceOpen => {
