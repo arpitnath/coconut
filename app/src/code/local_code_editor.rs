@@ -69,7 +69,7 @@ use crate::code::editor::model::HoverableLink;
 use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
-use crate::code::format_service::{self, FormatOutcome};
+use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
 use crate::code::workspace_edit;
@@ -1619,17 +1619,29 @@ impl LocalCodeEditorView {
         };
 
         let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
-        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
-        else {
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
             self.format_with_lsp_and_save(file_id, ctx);
             return;
         };
-        for warning in &tools.warnings {
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.format_with_tools_and_save(file_id, &file_path, tools, ctx);
+        });
+    }
+
+    fn format_with_tools_and_save(
+        &mut self,
+        file_id: FileId,
+        file_path: &Path,
+        tools: FileTools,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        for warning in &tools.set.warnings {
             ctx.emit(LocalCodeEditorEvent::FormatFailed {
                 message: warning.clone(),
             });
         }
-        if tools.formatters.is_empty() {
+        if tools.set.formatters.is_empty() {
             log::info!(
                 "No project formatter for {}; falling back to the language server",
                 file_path.display()
@@ -1638,11 +1650,7 @@ impl LocalCodeEditorView {
             return;
         }
 
-        let invocations: Vec<_> = tools
-            .formatters
-            .iter()
-            .map(|tool| tool.invocation(file_path, &project_root))
-            .collect();
+        let invocations = tools.invocations(&tools.set.formatters, file_path);
         let editor = self.editor.as_ref(ctx);
         let text = editor.text(ctx).into_string();
         let version = editor.version(ctx);
@@ -1687,11 +1695,17 @@ impl LocalCodeEditorView {
             return;
         };
         let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
-        let Some((project_root, tools)) = format_service::tools_for(file_path, &tool_settings, ctx)
-        else {
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
             return;
         };
-        if tools.linters.is_empty() {
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.lint_with_tools(&file_path, tools, ctx);
+        });
+    }
+
+    fn lint_with_tools(&mut self, file_path: &Path, tools: FileTools, ctx: &mut ViewContext<Self>) {
+        if tools.set.linters.is_empty() {
             if !self.lint_diagnostics.is_empty() {
                 self.lint_diagnostics.clear();
                 self.refresh_diagnostics(ctx);
@@ -1699,11 +1713,7 @@ impl LocalCodeEditorView {
             return;
         }
 
-        let invocations: Vec<_> = tools
-            .linters
-            .iter()
-            .map(|tool| tool.invocation(file_path, &project_root))
-            .collect();
+        let invocations = tools.invocations(&tools.set.linters, file_path);
         let editor = self.editor.as_ref(ctx);
         let text = editor.text(ctx).into_string();
         let version = editor.version(ctx);

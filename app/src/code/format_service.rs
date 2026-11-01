@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use coconut_tools::{Invocation, OutputFormat, ToolSet, ToolsSettings};
+use coconut_tools::{Invocation, OutputFormat, ResolvedTool, ToolSet, ToolsSettings};
 use command::r#async::Command;
-use futures::future::{Either, select};
+use futures::future::{BoxFuture, Either, select};
 use futures::{AsyncWriteExt, FutureExt};
 use repo_metadata::repositories::DetectedRepositories;
 use similar::{DiffOp, TextDiff};
@@ -20,6 +20,7 @@ use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
 
 use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::terminal::local_shell::LocalShellState;
 
 /// Generous enough for ESLint's cold start on a large project; anything slower is treated as a
 /// failure so a save is never held hostage.
@@ -37,15 +38,59 @@ pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
-/// The tools that apply to `path` under `settings`, with the root they were resolved against.
+/// A file's tools, with the project root and PATH they were resolved against.
+pub struct FileTools {
+    pub root: PathBuf,
+    pub path_env: String,
+    pub set: ToolSet,
+}
+
+impl FileTools {
+    /// Invocations for `tools` over `file`. The child gets the resolution PATH unless the tool's
+    /// own `env` sets one.
+    pub fn invocations(&self, tools: &[ResolvedTool], file: &Path) -> Vec<Invocation> {
+        tools
+            .iter()
+            .map(|tool| {
+                let mut invocation = tool.invocation(file, &self.root);
+                invocation
+                    .env
+                    .entry("PATH".to_string())
+                    .or_insert_with(|| self.path_env.clone());
+                invocation
+            })
+            .collect()
+    }
+}
+
+/// Resolves the tools that apply to `path` under `settings` once the interactive shell's PATH is
+/// known, so tools installed through nvm, cargo and the like are found even when the app was not
+/// launched from a terminal. Falls back to the app's own PATH when the shell cannot report one.
 pub fn tools_for(
     path: &Path,
-    settings: &ToolsSettings,
-    ctx: &AppContext,
-) -> Option<(PathBuf, ToolSet)> {
+    settings: ToolsSettings,
+    ctx: &mut AppContext,
+) -> Option<BoxFuture<'static, FileTools>> {
     let root = project_root_for(path, ctx)?;
-    let set = coconut_tools::resolve(path, &root, settings);
-    Some((root, set))
+    let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
+        shell_state.get_interactive_path_env_var(ctx)
+    });
+    let path = path.to_path_buf();
+    Some(
+        async move {
+            let path_env = match path_future.await {
+                Some(path_env) => path_env,
+                None => std::env::var("PATH").unwrap_or_default(),
+            };
+            let set = coconut_tools::resolve(&path, &root, &settings, &path_env);
+            FileTools {
+                root,
+                path_env,
+                set,
+            }
+        }
+        .boxed(),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
