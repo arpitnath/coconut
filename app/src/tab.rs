@@ -361,6 +361,117 @@ pub struct TabData {
     pub in_multi_selection: bool,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// Which fixed view this tab is inside its group.
+    pub kind: ViewKind,
+}
+
+/// The fixed role a tab plays inside a tab group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    /// A regular Warp terminal tab.
+    #[default]
+    Terminal,
+    /// A locked tab holding one code pane with the file tree open.
+    Editor,
+    /// A tab showing the code review panel.
+    Review,
+}
+
+/// What the new-tab action does when the active tab is of a given [`ViewKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlusAction {
+    NewTab,
+    NewEditorTab,
+}
+
+/// Where a file opened from a tab of a given [`ViewKind`] lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOpenRoute {
+    /// Warp's default placement.
+    Default,
+    /// An editor tab in this tab's code pane.
+    ThisTab,
+    /// An editor tab in the group's Editor view.
+    GroupEditor,
+}
+
+/// Outcome of a view-switching key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewKeyRoute {
+    /// Activate the tab at this index.
+    Tab(usize),
+    /// Fall back to Warp's "switch to nth tab".
+    TabNumber(usize),
+    /// Nothing to do.
+    None,
+}
+
+impl ViewKind {
+    pub fn plus_action(self) -> PlusAction {
+        match self {
+            ViewKind::Terminal | ViewKind::Review => PlusAction::NewTab,
+            ViewKind::Editor => PlusAction::NewEditorTab,
+        }
+    }
+
+    pub fn file_open_route(self, in_group: bool) -> FileOpenRoute {
+        match self {
+            ViewKind::Editor => FileOpenRoute::ThisTab,
+            ViewKind::Terminal | ViewKind::Review if in_group => FileOpenRoute::GroupEditor,
+            ViewKind::Terminal | ViewKind::Review => FileOpenRoute::Default,
+        }
+    }
+
+    /// Position of this kind in the group's view order.
+    pub fn rank(self) -> usize {
+        match self {
+            ViewKind::Editor => 0,
+            ViewKind::Terminal => 1,
+            ViewKind::Review => 2,
+        }
+    }
+
+    pub fn as_persisted(self) -> Option<&'static str> {
+        match self {
+            ViewKind::Terminal => None,
+            ViewKind::Editor => Some("editor"),
+            ViewKind::Review => Some("review"),
+        }
+    }
+
+    pub fn from_persisted(value: Option<&str>) -> Self {
+        match value {
+            Some("editor") => ViewKind::Editor,
+            Some("review") => ViewKind::Review,
+            _ => ViewKind::Terminal,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "editor" => Some(ViewKind::Editor),
+            "terminal" => Some(ViewKind::Terminal),
+            "review" => Some(ViewKind::Review),
+            _ => None,
+        }
+    }
+}
+
+/// Indices of `members` (tab index, kind) in view order, stable within a kind.
+pub fn views_in_order(members: &[(usize, ViewKind)]) -> Vec<usize> {
+    let mut sorted = members.to_vec();
+    sorted.sort_by_key(|(_, kind)| kind.rank());
+    sorted.into_iter().map(|(index, _)| index).collect()
+}
+
+/// Resolves `FocusView(n)` (1-based) for the active tab's group members, or `None` outside a group.
+pub fn route_focus_view(n: usize, group_members: Option<&[(usize, ViewKind)]>) -> ViewKeyRoute {
+    let Some(members) = group_members else {
+        return ViewKeyRoute::TabNumber(n);
+    };
+    n.checked_sub(1)
+        .and_then(|i| views_in_order(members).get(i).copied())
+        .map_or(ViewKeyRoute::None, ViewKeyRoute::Tab)
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";
@@ -381,6 +492,7 @@ impl TabData {
             group_id: None,
             in_multi_selection: false,
             pinned: false,
+            kind: ViewKind::Terminal,
         }
     }
 

@@ -100,7 +100,7 @@ use crate::server::experiments::ServerExperiment;
 use crate::server::ids::{ServerId, SyncId};
 use crate::settings_view::SettingsSection;
 use crate::suggestions::ignored_suggestions_model::SuggestionType;
-use crate::tab::SelectedTabColor;
+use crate::tab::{SelectedTabColor, ViewKind};
 use crate::terminal::ShellLaunchData;
 use crate::terminal::history::PersistedCommand;
 use crate::themes::theme::AnsiColorIdentifier;
@@ -997,6 +997,11 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         .group_id
                         .and_then(|group_id| tab_group_row_ids.get(&group_id).copied()),
                     pinned: tab.pinned,
+                    view_kind: tab.kind.as_persisted().map(str::to_owned),
+                    view_root: tab
+                        .view_root
+                        .as_ref()
+                        .map(|root| root.to_string_lossy().into_owned()),
                 })
                 .collect();
 
@@ -2452,6 +2457,8 @@ fn read_sqlite_data(
                                 right_panel,
                                 group_id,
                                 pinned: tab.pinned,
+                                kind: ViewKind::from_persisted(tab.view_kind.as_deref()),
+                                view_root: tab.view_root.map(PathBuf::from),
                             })
                         })
                         .collect();

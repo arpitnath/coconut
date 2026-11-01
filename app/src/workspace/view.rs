@@ -313,11 +313,11 @@ use crate::system::network_log_pane_manager::NetworkLogPaneManager;
 use crate::system::process_monitor_view::ProcessMonitorView;
 use crate::system::process_panel_manager::ProcessPanelManager;
 use crate::tab::{
-    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, MOVE_TO_GROUP_LABEL, NewSessionMenuItem,
-    PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
-    TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState, TabComponent, TabData,
-    TabShortcutModifierState, color_picker_menu_items, next_tab_color, tab_position_id,
-    uses_vertical_tabs,
+    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, FileOpenRoute, MOVE_TO_GROUP_LABEL,
+    NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT,
+    TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState,
+    TabComponent, TabData, TabShortcutModifierState, ViewKind, color_picker_menu_items,
+    next_tab_color, tab_position_id, uses_vertical_tabs,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -3702,6 +3702,12 @@ impl Workspace {
                         self.tabs[tab_index].group_id = saved_tab
                             .group_id
                             .filter(|group_id| self.tab_groups.contains_key(group_id));
+                        self.apply_view_kind(
+                            tab_index,
+                            saved_tab.kind,
+                            saved_tab.view_root.clone(),
+                            ctx,
+                        );
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -10435,6 +10441,12 @@ impl Workspace {
                     // enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                         && self.tabs.get(tab_index).is_some_and(|tab| tab.pinned),
+                    kind: self
+                        .tabs
+                        .get(tab_index)
+                        .map(|tab| tab.kind)
+                        .unwrap_or_default(),
+                    view_root: pane_group.editor_root.clone(),
                 }
             })
             .filter(|tab| {

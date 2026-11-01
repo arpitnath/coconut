@@ -15,7 +15,7 @@ use crate::code::editor_management::CodeSource;
 use crate::root_view::quake_mode_window_id;
 use crate::server::ids::{ServerId, SyncId};
 use crate::settings_view::SettingsSection;
-use crate::tab::SelectedTabColor;
+use crate::tab::{SelectedTabColor, ViewKind};
 use crate::terminal::ShellLaunchData;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::workspace::WorkspaceRegistry;
@@ -82,6 +82,9 @@ pub struct TabSnapshot {
     pub group_id: Option<TabGroupId>,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    pub kind: ViewKind,
+    /// Root directory of an Editor view.
+    pub view_root: Option<PathBuf>,
 }
 
 impl TabSnapshot {
