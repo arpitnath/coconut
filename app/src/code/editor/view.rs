@@ -32,7 +32,7 @@ use warp_editor::render::element::{
 };
 use warp_editor::render::model::{
     AutoScrollMode, BlockSpacing, CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES, Decoration,
-    ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
+    DecorationLayer, ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
 };
 use warp_editor::search::{MATCH_FILL, SELECTED_MATCH_FILL, SearchEvent, Searcher};
 use warp_util::content_version::ContentVersion;
@@ -847,7 +847,7 @@ impl CodeEditorView {
         };
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(search_decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, search_decorations, ctx);
             });
         });
 
@@ -929,7 +929,7 @@ impl CodeEditorView {
 
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, decorations, ctx);
             });
         });
     }
@@ -942,7 +942,7 @@ impl CodeEditorView {
     ) {
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Diagnostics, decorations, ctx);
             });
         });
     }

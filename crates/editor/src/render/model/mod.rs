@@ -225,13 +225,42 @@ impl RenderBufferVersion {
 ///   rendering, so they need to be modeled in the buffer.
 #[derive(Default, Debug)]
 pub struct RenderDecoration {
-    text: Vec<Decoration>,
+    text: [Vec<Decoration>; DecorationLayer::COUNT],
     line: Vec<LineDecoration>,
 }
 
+/// Independent slots of text decorations. Layers are painted in declaration order, so later
+/// layers draw over earlier ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecorationLayer {
+    Diff,
+    Diagnostics,
+    Search,
+}
+
+impl DecorationLayer {
+    const COUNT: usize = 3;
+}
+
 impl RenderDecoration {
-    pub(super) fn text(&self) -> &[Decoration] {
-        &self.text
+    /// Text decoration layers in paint order, each sorted by end offset.
+    pub(super) fn text_layers(&self) -> impl Iterator<Item = &[Decoration]> {
+        self.text.iter().map(Vec::as_slice)
+    }
+
+    pub fn text(&self, layer: DecorationLayer) -> &[Decoration] {
+        &self.text[layer as usize]
+    }
+
+    /// Replaces one layer, returning whether it changed.
+    fn set_text(&mut self, layer: DecorationLayer, mut decorations: Vec<Decoration>) -> bool {
+        // Generally, callers will provide already-sorted decorations, in which case the current
+        // Rust sorting algorithm aims for linear time.
+        decorations.sort_unstable_by_key(|decoration| decoration.end);
+        let slot = &mut self.text[layer as usize];
+        let changed = *slot != decorations;
+        *slot = decorations;
+        changed
     }
 
     pub fn line_decoration_ranges(&self) -> &[LineDecoration] {
@@ -3093,18 +3122,16 @@ impl RenderState {
         self.submit_layout_action(LayoutAction::DecorationChanged(decoration_update));
     }
 
+    /// Replaces the text decorations of one layer, leaving the other layers untouched.
     pub fn set_text_decorations(
         &mut self,
+        layer: DecorationLayer,
         decorations: impl Into<Vec<Decoration>>,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.decorations.text = decorations.into();
-        // Generally, callers will provide already-sorted decorations, in which case the current
-        // Rust sorting algorithm aims for linear time.
-        self.decorations
-            .text
-            .sort_unstable_by_key(|decoration| decoration.end);
-        ctx.notify();
+        if self.decorations.set_text(layer, decorations.into()) {
+            ctx.notify();
+        }
     }
 
     /// The current render-time decorations, sorted by end offset.
@@ -3239,10 +3266,7 @@ impl RenderState {
                         changed = true;
                     }
 
-                    if text != self.decorations.text {
-                        self.decorations.text = text;
-                        changed = true;
-                    }
+                    changed |= self.decorations.set_text(DecorationLayer::Diff, text);
 
                     if changed {
                         ctx.notify();

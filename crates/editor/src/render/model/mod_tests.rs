@@ -2124,3 +2124,31 @@ mod char_cell_scroll {
         assert_eq!(state.scroll_offset(), 0);
     }
 }
+
+#[test]
+fn text_decoration_layers_are_independent() {
+    use super::{Decoration, DecorationLayer, RenderDecoration};
+
+    let mut decorations = RenderDecoration::default();
+    let underline = Decoration::new(CharOffset::from(1), CharOffset::from(4));
+    let highlights = vec![
+        Decoration::new(CharOffset::from(6), CharOffset::from(9)),
+        Decoration::new(CharOffset::from(2), CharOffset::from(3)),
+    ];
+
+    assert!(decorations.set_text(DecorationLayer::Diagnostics, vec![underline]));
+    assert!(decorations.set_text(DecorationLayer::Search, highlights));
+    assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
+    let search_ends: Vec<_> = decorations
+        .text(DecorationLayer::Search)
+        .iter()
+        .map(|d| d.end)
+        .collect();
+    assert_eq!(search_ends, vec![CharOffset::from(3), CharOffset::from(9)]);
+
+    assert!(decorations.set_text(DecorationLayer::Search, Vec::new()));
+    assert!(!decorations.set_text(DecorationLayer::Search, Vec::new()));
+    assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
+    let painted: Vec<usize> = decorations.text_layers().map(<[Decoration]>::len).collect();
+    assert_eq!(painted, vec![0, 1, 0]);
+}
