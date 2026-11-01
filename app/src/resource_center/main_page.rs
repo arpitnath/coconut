@@ -400,7 +400,9 @@ impl ResourceCenterMainView {
                 )
                 .build()
                 .on_click(|ctx, _, _| {
-                    ctx.dispatch_typed_action(WorkspaceAction::ShowReferralSettingsPage)
+                    ctx.dispatch_typed_action(WorkspaceAction::ShowSettingsPage(
+                        crate::settings_view::SettingsSection::Account,
+                    ))
                 })
                 .finish(),
         )
