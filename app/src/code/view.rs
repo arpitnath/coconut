@@ -406,6 +406,7 @@ impl CodeView {
                                 true,
                             ),
                         )
+                        .with_revert_diff_hunk_button()
                     })
                 },
                 false,
