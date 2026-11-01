@@ -894,6 +894,24 @@ impl<'a> TextDocumentService<'a> {
         }))
     }
 
+    /// Fills in the lazily computed fields of `item`, such as documentation and extra edits.
+    pub async fn resolve_completion_item(
+        &self,
+        item: lsp_types::CompletionItem,
+    ) -> anyhow::Result<lsp_types::CompletionItem> {
+        let result = self
+            .service
+            .send_request::<request::ResolveCompletionItem>(item)
+            .await;
+        if let Err(e) = &result {
+            self.service.log_to_server_log(
+                LspServerLogLevel::Error,
+                format!("completionItem/resolve failed: {e}"),
+            );
+        }
+        result
+    }
+
     /// Asks the server for the edits that rename the symbol at `position` to `new_name`.
     pub async fn rename(
         &self,

@@ -2406,6 +2406,19 @@ impl CodeEditorView {
         ctx.notify();
     }
 
+    /// Delivers a `completionItem/resolve` answer for the item `key` names.
+    pub fn merge_resolved_completion(
+        &mut self,
+        key: completion::ResolveKey,
+        resolved: Option<lsp_types::CompletionItem>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.completion.merge_resolved(key, resolved) {
+            ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+            ctx.notify();
+        }
+    }
+
     fn text_between(&self, range: Range<CharOffset>, ctx: &AppContext) -> String {
         (range.start.as_usize()..range.end.as_usize())
             .filter_map(|offset| self.char_at(CharOffset::from(offset), ctx))

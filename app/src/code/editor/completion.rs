@@ -3,6 +3,7 @@
 //! inserts. Everything that needs buffer positions is left to the view, so this module is
 //! testable with plain data.
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use lsp_types::{CompletionItem, CompletionTextEdit, InsertTextFormat};
 use string_offset::CharOffset;
@@ -25,6 +26,13 @@ pub struct CompletionRequest {
     pub trigger_character: Option<String>,
 }
 
+/// One item of one answer. A resolve that lands after the list was replaced is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolveKey {
+    request: RequestId,
+    index: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct CompletionMenu {
     next_id: u64,
@@ -34,6 +42,10 @@ pub struct CompletionMenu {
     /// The typed prefix the visible list was last filtered with.
     query: String,
     items: Vec<CompletionItem>,
+    /// The request `items` answer; differs from `current` while a re-query is in flight.
+    items_request: Option<RequestId>,
+    /// Indices into `items` already resolved, or whose resolve failed.
+    resolved: HashSet<usize>,
     is_incomplete: bool,
     /// Results for `current` have arrived.
     loaded: bool,
@@ -115,6 +127,8 @@ impl CompletionMenu {
             return false;
         }
         self.items = items;
+        self.items_request = Some(id);
+        self.resolved.clear();
         self.is_incomplete = is_incomplete;
         self.loaded = true;
         self.refilter();
@@ -170,6 +184,30 @@ impl CompletionMenu {
             .map(|&index| &self.items[index])
     }
 
+    /// The selected item when it still needs `completionItem/resolve`: it has no documentation
+    /// and has not been resolved yet.
+    pub fn resolve_target(&self) -> Option<(ResolveKey, &CompletionItem)> {
+        let request = self.items_request?;
+        let index = *self.visible.get(self.selected)?;
+        let item = &self.items[index];
+        (item.documentation.is_none() && !self.resolved.contains(&index))
+            .then_some((ResolveKey { request, index }, item))
+    }
+
+    /// Merges a resolve answer into the item it was asked for; `None` records a failed resolve so
+    /// it is not retried. Returns whether the item changed.
+    pub fn merge_resolved(&mut self, key: ResolveKey, resolved: Option<CompletionItem>) -> bool {
+        if self.items_request != Some(key.request) || key.index >= self.items.len() {
+            return false;
+        }
+        self.resolved.insert(key.index);
+        let Some(resolved) = resolved else {
+            return false;
+        };
+        merge_resolved_item(&mut self.items[key.index], resolved);
+        true
+    }
+
     pub fn match_count(&self) -> usize {
         self.visible.len()
     }
@@ -187,6 +225,20 @@ impl CompletionMenu {
             .skip(start)
             .take(VISIBLE_ROWS)
             .map(move |(row, &index)| (row, &self.items[index], row == self.selected))
+    }
+}
+
+/// Copies the fields a server fills lazily from `resolved` into `item`, keeping what the item
+/// already had when the server left a field out.
+pub fn merge_resolved_item(item: &mut CompletionItem, resolved: CompletionItem) {
+    if resolved.documentation.is_some() {
+        item.documentation = resolved.documentation;
+    }
+    if resolved.detail.is_some() {
+        item.detail = resolved.detail;
+    }
+    if resolved.additional_text_edits.is_some() {
+        item.additional_text_edits = resolved.additional_text_edits;
     }
 }
 

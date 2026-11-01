@@ -818,6 +818,29 @@ impl LspServerModel {
         })
     }
 
+    pub fn resolve_completion_item(
+        &self,
+        item: lsp_types::CompletionItem,
+    ) -> Result<impl Future<Output = Result<lsp_types::CompletionItem>> + use<>> {
+        let service = self.service()?;
+        Ok(async move { service.text_document().resolve_completion_item(item).await })
+    }
+
+    /// The server answers `completionItem/resolve`.
+    pub fn supports_completion_resolve(&self) -> bool {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                service
+                    .server_capabilities()
+                    .as_ref()?
+                    .completion_provider
+                    .as_ref()?
+                    .resolve_provider
+            })
+            .unwrap_or(false)
+    }
+
     /// Code actions available at `position`, given the diagnostics there.
     pub fn code_actions(
         &self,

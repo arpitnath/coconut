@@ -41,6 +41,7 @@ use warp_util::file::{FileId, FileLoadError, FileSaveError};
 #[cfg(feature = "local_fs")]
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
+use warpui::r#async::Timer;
 use warpui::elements::{
     Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ConstrainedBox, Container,
     CornerRadius, CrossAxisAlignment, DropShadow, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
@@ -96,6 +97,8 @@ const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+/// Selection pause before the selected completion item is resolved.
+const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
 const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
 const CODE_ACTIONS_MENU_WIDTH: f32 = 420.;
@@ -353,6 +356,8 @@ pub struct LocalCodeEditorView {
     /// The in-flight completion request, aborted when a newer one supersedes it.
     completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
     completion_row_mouse_states: Vec<MouseStateHandle>,
+    /// The pending resolve of the selected completion item, superseded by a newer selection.
+    completion_resolve: Option<(completion::ResolveKey, warpui::r#async::SpawnedFutureHandle)>,
     /// The in-flight signature help request, aborted when a newer one supersedes it.
     signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
     code_actions_request: Option<warpui::r#async::SpawnedFutureHandle>,
@@ -410,7 +415,10 @@ impl LocalCodeEditorView {
             CodeEditorEvent::CompletionsRequested(request) => {
                 me.request_completions(request.clone(), ctx);
             }
-            CodeEditorEvent::CompletionMenuChanged => ctx.notify(),
+            CodeEditorEvent::CompletionMenuChanged => {
+                me.schedule_completion_resolve(ctx);
+                ctx.notify();
+            }
             CodeEditorEvent::SignatureHelpRequested(request) => {
                 me.request_signature_help(request.clone(), ctx);
             }
@@ -608,6 +616,7 @@ impl LocalCodeEditorView {
             lint_debounce_tx,
             lint_failure_shown: None,
             completion_request: None,
+            completion_resolve: None,
             signature_help_request: None,
             code_actions_request: None,
             code_action_row_mouse_states: (0..CODE_ACTION_ROWS)
@@ -978,6 +987,50 @@ impl LocalCodeEditorView {
             });
         });
         self.completion_request = Some(handle);
+    }
+
+    /// Resolves the selected completion item after a short pause, so documentation and edits the
+    /// server computes lazily reach the menu. A newer selection aborts the pending resolve.
+    fn schedule_completion_resolve(&mut self, ctx: &mut ViewContext<Self>) {
+        let target = self
+            .editor
+            .as_ref(ctx)
+            .completion_menu()
+            .resolve_target()
+            .map(|(key, item)| (key, item.clone()));
+        let pending = self.completion_resolve.as_ref().map(|(key, _)| *key);
+        if pending == target.as_ref().map(|(key, _)| *key) {
+            return;
+        }
+        if let Some((_, handle)) = self.completion_resolve.take() {
+            handle.abort();
+        }
+        let (Some((key, item)), Some(lsp_server)) = (target, self.lsp_server.clone()) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() || !server.supports_completion_resolve() {
+            return;
+        }
+        let Ok(future) = server.resolve_completion_item(item) else {
+            return;
+        };
+        let handle = ctx.spawn(
+            async move {
+                Timer::after(COMPLETION_RESOLVE_DELAY).await;
+                future.await
+            },
+            move |me, result, ctx| {
+                me.completion_resolve = None;
+                let resolved = result
+                    .inspect_err(|error| log::warn!("completionItem/resolve failed: {error}"))
+                    .ok();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.merge_resolved_completion(key, resolved, ctx)
+                });
+            },
+        );
+        self.completion_resolve = Some((key, handle));
     }
 
     fn request_signature_help(
