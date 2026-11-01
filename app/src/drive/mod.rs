@@ -5,7 +5,6 @@ pub mod drive_helpers;
 pub mod export;
 pub mod folders;
 pub mod items;
-pub mod settings;
 pub mod sharing;
 pub mod workflows;
 
