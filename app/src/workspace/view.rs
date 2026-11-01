@@ -11005,11 +11005,18 @@ impl Workspace {
     /// Always closes immediately if skip_confirmation is true.
     pub fn close_other_tabs(
         &mut self,
-        _index: usize,
-        _skip_confirmation: bool,
-        _ctx: &mut ViewContext<Self>,
+        index: usize,
+        skip_confirmation: bool,
+        ctx: &mut ViewContext<Self>,
     ) {
-        // Figure out what indices we want to delete for the "other tabs" case.
+        let indices_to_remove = (0..self.tabs.len()).filter(|i| *i != index);
+        self.close_tabs(
+            indices_to_remove,
+            OpenDialogSource::CloseOtherTabs { tab_index: index },
+            skip_confirmation,
+            true,
+            ctx,
+        );
     }
 
     /// Opens a confirmation dialog if necessary, or closes immediately if not.
@@ -11025,7 +11032,7 @@ impl Workspace {
             TabMovement::Left => 0..index,
             TabMovement::Right => (index + 1)..self.tabs.len(),
         };
-        let tabs_closed = self.close_tabs(
+        self.close_tabs(
             indices_to_remove,
             OpenDialogSource::CloseTabsDirection {
                 tab_index: index,
@@ -11035,14 +11042,6 @@ impl Workspace {
             true,
             ctx,
         );
-
-        // Telemetry whenever tabs actually closed, not when confirmation dialog comes up.
-        if tabs_closed {
-            match direction {
-                TabMovement::Right if self.active_tab_index > index => {}
-                _ => (),
-            }
-        }
     }
 
     /// Closes all tabs that have code panes with the specified file path open.
