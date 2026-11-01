@@ -56,7 +56,6 @@ use crate::pane_group::{Direction, PaneGroupAction, PaneId};
 use crate::pricing::PricingInfoModel;
 #[cfg(not(target_family = "wasm"))]
 use crate::remote_server::codebase_index_model::RemoteCodebaseIndexModel;
-use crate::resource_center::Tip;
 use crate::server::cloud_objects::listener::Listener;
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::experiments::ServerExperiments;
@@ -2972,7 +2971,7 @@ fn test_open_or_toggle_warp_drive() {
 
         let workspace = mock_workspace(&mut app);
         workspace.update(&mut app, |workspace, ctx| {
-            // First, unconditionally open Warp Drive as a system action. WD should be open and welcome tips should not have opening warp drive.
+            // First, unconditionally open Warp Drive as a system action. WD should be open.
             workspace.open_or_toggle_warp_drive(
                 false, /* toggle */
                 false, /* explicit_user_action */
@@ -2982,16 +2981,8 @@ fn test_open_or_toggle_warp_drive() {
                 workspace.current_workspace_state.is_warp_drive_open,
                 "Warp Drive should be open"
             );
-            assert!(
-                !workspace
-                    .tips_completed
-                    .as_ref(ctx)
-                    .features_used
-                    .contains(&Tip::Action(TipAction::OpenWarpDrive)),
-                "Warp drive welcome tip should not be completed"
-            );
 
-            // Next, toggle warp drive as a user action. WD should be closed and tip should not be filled out.
+            // Next, toggle warp drive as a user action. WD should be closed.
             workspace.open_or_toggle_warp_drive(
                 true, /* toggle */
                 true, /* explicit_user_action */
@@ -3001,16 +2992,8 @@ fn test_open_or_toggle_warp_drive() {
                 !workspace.current_workspace_state.is_warp_drive_open,
                 "Warp Drive should be closed"
             );
-            assert!(
-                !workspace
-                    .tips_completed
-                    .as_ref(ctx)
-                    .features_used
-                    .contains(&Tip::Action(TipAction::OpenWarpDrive)),
-                "Warp drive welcome tip should not be completed"
-            );
 
-            // Finally, toggle warp drive again as a user action. WD should be open and tip filled out.
+            // Finally, toggle warp drive again as a user action. WD should be open.
             workspace.open_or_toggle_warp_drive(
                 true, /* toggle */
                 true, /* explicit_user_action */
@@ -3019,14 +3002,6 @@ fn test_open_or_toggle_warp_drive() {
             assert!(
                 workspace.current_workspace_state.is_warp_drive_open,
                 "Warp Drive should be open"
-            );
-            assert!(
-                workspace
-                    .tips_completed
-                    .as_ref(ctx)
-                    .features_used
-                    .contains(&Tip::Action(TipAction::OpenWarpDrive)),
-                "Warp drive welcome tip should not be completed"
             );
         });
     });

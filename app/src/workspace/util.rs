@@ -30,7 +30,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) banner_button: MouseStateHandle,
     pub(super) banner_secondary_button: MouseStateHandle,
     pub(super) more_info_banner_button: MouseStateHandle,
-    pub(super) resource_center_icon: MouseStateHandle,
     pub(super) ai_tab_bar_button: MouseStateHandle,
     pub(super) agent_management_view_button: MouseStateHandle,
     pub(super) process_monitor_button: MouseStateHandle,
@@ -50,36 +49,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) warp_logo: MouseStateHandle,
 }
 
-#[derive(Debug)]
-pub enum WelcomeTipsViewState {
-    Unavailable,
-    Available { is_popup_open: bool },
-}
-
-impl WelcomeTipsViewState {
-    pub fn is_popup_open(&self) -> bool {
-        matches!(
-            self,
-            WelcomeTipsViewState::Available {
-                is_popup_open: true,
-                ..
-            }
-        )
-    }
-
-    pub fn close_popup(&mut self) {
-        if let WelcomeTipsViewState::Available { is_popup_open, .. } = self {
-            *is_popup_open = false;
-        }
-    }
-
-    pub fn toggle_popup(&mut self) {
-        if let WelcomeTipsViewState::Available { is_popup_open, .. } = self {
-            *is_popup_open = !*is_popup_open;
-        }
-    }
-}
-
 // TODO change this struct to enum (as we can only have 1 of them set to true at a time)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspaceState {
@@ -91,7 +60,6 @@ pub struct WorkspaceState {
     pub is_changelog_modal_open: bool,
     pub is_tab_being_dragged: bool,
     pub is_launch_config_save_modal_open: bool,
-    pub is_resource_center_open: bool,
     pub is_command_search_open: bool,
     pub is_warp_drive_open: bool,
     pub is_ai_assistant_panel_open: bool,
@@ -206,7 +174,7 @@ impl WorkspaceState {
     }
 
     pub fn is_right_panel_open(&self) -> bool {
-        self.is_resource_center_open || self.is_ai_assistant_panel_open
+        self.is_ai_assistant_panel_open
     }
 
     pub fn is_left_panel_open(&self) -> bool {

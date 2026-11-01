@@ -77,7 +77,6 @@ use crate::notebooks::editor::keys::NotebookKeybindings;
 use crate::notebooks::manager::NotebookManager;
 use crate::notebooks::notebook::NotebookView;
 use crate::pricing::PricingInfoModel;
-use crate::resource_center::TipsCompleted;
 use crate::search::files::model::FileSearchModel;
 use crate::server::cloud_objects::listener::Listener;
 use crate::server::cloud_objects::update_manager::UpdateManager;
@@ -259,14 +258,12 @@ impl Default for MockOptions {
 }
 
 fn mock_pane_group(app: &mut App, options: MockOptions) -> ViewHandle<PaneGroup> {
-    let tips_model = app.add_model(|_| TipsCompleted::default());
     let (_, pane_group) =
         app.add_window_with_bounds(WindowStyle::NotStealFocus, options.window_bounds, |ctx| {
             let user_default_shell_changed_banner_dismissal_model_handle =
                 ctx.add_model(|_| BannerState::default());
             let block_lists = Arc::new(HashMap::new());
             PaneGroup::new_with_panes_layout(
-                tips_model,
                 user_default_shell_changed_banner_dismissal_model_handle,
                 ServerApiProvider::as_ref(ctx).get(),
                 options.layout,
@@ -2219,7 +2216,6 @@ fn create_shared_session_viewer_with_cloud_mode_populates_ambient_agent_view_mod
 
         pane_group.update(&mut app, |panes, ctx| {
             let resources = TerminalViewResources {
-                tips_completed: panes.tips_completed.clone(),
                 server_api: panes.server_api.clone(),
                 model_event_sender: panes.model_event_sender.clone(),
             };
@@ -2251,7 +2247,6 @@ fn create_shared_session_viewer_without_cloud_mode_does_not_populate_ambient_age
 
         pane_group.update(&mut app, |panes, ctx| {
             let resources = TerminalViewResources {
-                tips_completed: panes.tips_completed.clone(),
                 server_api: panes.server_api.clone(),
                 model_event_sender: panes.model_event_sender.clone(),
             };
@@ -3994,7 +3989,6 @@ fn test_focused_pane_is_synchronized_with_application_focus() {
             ],
         });
 
-        let tips_model = app.add_model(|_| TipsCompleted::default());
         let (_, root_view) =
             app.add_window_with_bounds(WindowStyle::NotStealFocus, WindowBounds::Default, |ctx| {
                 let user_default_shell_changed_banner_dismissal_model_handle =
@@ -4002,7 +3996,6 @@ fn test_focused_pane_is_synchronized_with_application_focus() {
                 let block_lists = Arc::new(HashMap::new());
                 let pane_group = ctx.add_typed_action_view(|ctx| {
                     PaneGroup::new_with_panes_layout(
-                        tips_model,
                         user_default_shell_changed_banner_dismissal_model_handle,
                         ServerApiProvider::as_ref(ctx).get(),
                         panes_layout,

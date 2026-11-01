@@ -17,7 +17,6 @@ mod code;
 mod code_review;
 mod coding_entrypoints;
 mod coding_panel_enablement_state;
-mod command_palette;
 mod completer;
 #[allow(dead_code)]
 mod context_chips;
@@ -124,7 +123,6 @@ pub mod integration_testing;
 pub mod keyboard;
 pub mod launch_configs;
 pub mod pane_group;
-pub mod resource_center;
 pub mod root_view;
 pub mod search;
 pub mod settings;
@@ -1668,7 +1666,6 @@ pub(crate) fn initialize_app(
 
     let model_event_sender = persistence_writer.sender();
 
-    let tips_handle = ctx.add_model(|_| user_defaults_on_startup.tips_data);
     let user_default_shell_unsupported_banner_model_handle =
         ctx.add_model(|_| user_defaults_on_startup.user_default_shell_unsupported_banner_state);
     // Extract the full-file parse error (if any) before the settings_file_error
@@ -1687,7 +1684,6 @@ pub(crate) fn initialize_app(
     ctx.add_singleton_model(move |_ctx| {
         GlobalResourceHandlesProvider::new(GlobalResourceHandles {
             model_event_sender,
-            tips_completed: tips_handle,
             user_default_shell_unsupported_banner_model_handle,
             settings_file_error,
         })
@@ -2143,7 +2139,6 @@ pub(crate) fn initialize_app(
     editor::init(ctx);
     onboarding::init(ctx);
     menu::init(ctx);
-    tips::tip_view::init(ctx);
     launch_configs::init(ctx);
     workflows::init(ctx);
     themes::theme_chooser::init(ctx);

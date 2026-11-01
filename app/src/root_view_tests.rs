@@ -371,7 +371,9 @@ fn test_show_needs_sso_link_view_blocks_pre_terminal_onboarding_states() {
 
         fn workspace_target(app: &mut App) -> (AuthOnboardingTarget, EntityId) {
             let global_resource_handles = GlobalResourceHandles::mock(app);
-            let marker = global_resource_handles.tips_completed.id();
+            let marker = global_resource_handles
+                .user_default_shell_unsupported_banner_model_handle
+                .id();
             let target = AuthOnboardingTarget::Workspace(Box::new(WorkspaceArgs {
                 global_resource_handles,
                 server_time: None,
@@ -392,7 +394,9 @@ fn test_show_needs_sso_link_view_blocks_pre_terminal_onboarding_states() {
             match state {
                 AuthOnboardingState::NeedsSsoLink(AuthOnboardingTarget::Workspace(args)) => {
                     assert_eq!(
-                        args.global_resource_handles.tips_completed.id(),
+                        args.global_resource_handles
+                            .user_default_shell_unsupported_banner_model_handle
+                            .id(),
                         marker,
                         "{case}: the pre-login target must be preserved"
                     );

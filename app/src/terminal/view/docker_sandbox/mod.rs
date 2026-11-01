@@ -208,7 +208,6 @@ impl TerminalView {
         };
 
         let resources = TerminalViewResources {
-            tips_completed: self.tips_completed.clone(),
             server_api: ServerApiProvider::as_ref(ctx).get(),
             model_event_sender: self.model_event_sender.clone(),
         };
