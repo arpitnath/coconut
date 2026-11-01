@@ -8,7 +8,6 @@ use rand::{Rng as _, thread_rng};
 use warp_errors::report_error;
 
 use super::channel_versions::fetch_channel_versions;
-use super::release_assets_directory_url;
 use crate::channel::{Channel, ChannelState};
 use crate::server::server_api::ServerApi;
 
@@ -83,6 +82,24 @@ fn changelog_url(channel: Channel, version: &str) -> String {
 /// Returns whether the app should fetch changelog.json for the current
 /// build (true), or use the changelog information embedded in
 /// channel_versions.json (false).
-pub fn should_fetch_changelog_json(channel: Channel) -> bool {
+fn should_fetch_changelog_json(channel: Channel) -> bool {
     channel == Channel::Dev
+}
+
+/// Returns the base URL that contains release assets for the given version
+/// of this app bundle.
+fn release_assets_directory_url(channel: Channel, version: &str) -> String {
+    let releases_base_url = ChannelState::releases_base_url();
+    match channel {
+        Channel::Stable => {
+            format!("{releases_base_url}/stable/{version}")
+        }
+        Channel::Preview => {
+            format!("{releases_base_url}/preview/{version}")
+        }
+        Channel::Dev => format!("{releases_base_url}/dev/{version}"),
+        Channel::Local | Channel::Integration | Channel::Oss => {
+            unreachable!("local/integration/oss autoupdate not supported");
+        }
+    }
 }

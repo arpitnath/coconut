@@ -1,15 +1,18 @@
+mod channel_versions;
+mod fetch;
+
 use std::collections::HashMap;
+
 use std::fmt;
 use std::sync::Arc;
 
-use channel_versions::{Changelog, MarkdownSection};
+use ::channel_versions::{Changelog, MarkdownSection};
 use itertools::Itertools;
 use markdown_parser::{FormattedText, parse_markdown};
 use warpui::assets::asset_cache::{AssetCache, AssetSource};
 use warpui::image_cache::ImageType;
 use warpui::{Entity, ModelContext, SingletonEntity};
 
-use crate::autoupdate::{self};
 use crate::channel::{Channel, ChannelState};
 use crate::features::{FeatureFlag, PREVIEW_FLAGS};
 use crate::server::server_api::ServerApi;
@@ -33,16 +36,12 @@ impl ChangelogModel {
         }
     }
 
-    pub fn check_for_changelog(
-        &mut self,
-        request_type: ChangelogRequestType,
-        ctx: &mut ModelContext<Self>,
-    ) {
+    pub fn check_for_changelog(&mut self, ctx: &mut ModelContext<Self>) {
         match &self.changelog {
             ChangelogState::Some(_) => {
                 // Don't refetch the changelog if we already have it
                 ctx.notify();
-                ctx.emit(Event::ChangelogRequestComplete { request_type });
+                ctx.emit(Event::ChangelogRequestComplete);
             }
             ChangelogState::Pending => {
                 // There is already a request pending, so no-op while we wait for the response
@@ -51,12 +50,7 @@ impl ChangelogModel {
                 self.changelog = ChangelogState::Pending;
                 let server_api = self.server_api.clone();
                 let _ = ctx.spawn(
-                    async move {
-                        (
-                            request_type,
-                            autoupdate::get_current_changelog(server_api).await,
-                        )
-                    },
+                    async move { fetch::get_current_changelog(server_api).await },
                     Self::handle_changelog_check,
                 );
             }
@@ -65,10 +59,7 @@ impl ChangelogModel {
 
     fn handle_changelog_check(
         &mut self,
-        (request_type, changelog): (
-            ChangelogRequestType,
-            Result<Option<Changelog>, anyhow::Error>,
-        ),
+        changelog: Result<Option<Changelog>, anyhow::Error>,
         ctx: &mut ModelContext<Self>,
     ) {
         match changelog {
@@ -84,7 +75,7 @@ impl ChangelogModel {
                 self.maybe_add_changelog_sections();
                 self.parse_changelog_markdown();
                 ctx.notify();
-                ctx.emit(Event::ChangelogRequestComplete { request_type });
+                ctx.emit(Event::ChangelogRequestComplete);
 
                 // If the image URL is empty, we just log info and don't try to fetch any image
                 self.fetch_changelog_image(ctx);
@@ -92,12 +83,12 @@ impl ChangelogModel {
             Ok(None) => {
                 self.changelog = ChangelogState::None;
                 log::info!("No changelog found for current version and channel");
-                ctx.emit(Event::ChangelogRequestFailed { request_type });
+                ctx.emit(Event::ChangelogRequestFailed);
             }
             Err(e) => {
                 self.changelog = ChangelogState::None;
                 log::warn!("Error checking for changelog {e:?}");
-                ctx.emit(Event::ChangelogRequestFailed { request_type });
+                ctx.emit(Event::ChangelogRequestFailed);
             }
         }
     }
@@ -205,14 +196,8 @@ impl fmt::Display for ChangelogHeader {
 
 #[derive(Debug)]
 pub enum Event {
-    ChangelogRequestComplete { request_type: ChangelogRequestType },
-    ChangelogRequestFailed { request_type: ChangelogRequestType },
-}
-
-#[derive(Debug)]
-pub enum ChangelogRequestType {
-    WindowLaunch,
-    UserAction,
+    ChangelogRequestComplete,
+    ChangelogRequestFailed,
 }
 
 pub enum ChangelogState {

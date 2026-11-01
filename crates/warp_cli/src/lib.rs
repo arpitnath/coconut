@@ -778,18 +778,6 @@ pub fn ripgrep_search_subcommand() -> String {
         .to_string()
 }
 
-/// Returns the flag to use when finishing the auto-update process.
-pub fn finish_update_flag() -> String {
-    let command = <Args as CommandFactory>::command();
-    let flag = command
-        .get_arguments()
-        .find(|arg| arg.get_long() == Some("finish-update"))
-        .expect("finish-update flag not found")
-        .get_long()
-        .unwrap();
-    format!("--{flag}")
-}
-
 /// Returns the flag to use for the dump-debug-info subcommand.
 pub fn dump_debug_info_flag() -> String {
     let command = <Args as CommandFactory>::command();
