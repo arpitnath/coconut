@@ -18,6 +18,7 @@ pub(crate) mod orchestration_launch_modal;
 pub(crate) mod right_panel;
 mod startup_directory;
 mod tab_grouping;
+mod tab_views;
 #[cfg(test)]
 #[path = "view_tests.rs"]
 pub(crate) mod tests;
@@ -6022,6 +6023,15 @@ impl Workspace {
             return;
         }
 
+        let target = match target {
+            FileTarget::MarkdownViewer(layout)
+                if self.active_file_open_route() != FileOpenRoute::Default =>
+            {
+                FileTarget::CodeEditor(layout)
+            }
+            target => target,
+        };
+
         match target {
             FileTarget::MarkdownViewer(layout) => {
                 let session = self.get_active_session(ctx);
@@ -7895,10 +7905,17 @@ impl Workspace {
         additional_paths: &[PathBuf],
         ctx: &mut ViewContext<Self>,
     ) {
-        let grouping_on = FeatureFlag::TabbedEditorView.is_enabled()
-            && *EditorSettings::as_ref(ctx)
-                .prefer_tabbed_editor_view
-                .value();
+        let in_editor_view = self.prepare_editor_view_for_file_open(ctx);
+        let layout = if in_editor_view {
+            EditorLayout::SplitPane
+        } else {
+            layout
+        };
+        let grouping_on = in_editor_view
+            || (FeatureFlag::TabbedEditorView.is_enabled()
+                && *EditorSettings::as_ref(ctx)
+                    .prefer_tabbed_editor_view
+                    .value());
 
         if grouping_on {
             let code_view = self
@@ -20948,6 +20965,7 @@ impl TypedActionView for Workspace {
                     self.unpin_tab_group(group_id, ctx);
                 }
             }
+            AddDefaultTab if self.handle_plus_for_active_view(ctx) => {}
             AddDefaultTab => {
                 let effective_mode = AISettings::as_ref(ctx).default_session_mode(ctx);
                 match effective_mode {

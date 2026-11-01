@@ -697,14 +697,19 @@ impl LeftPanelView {
             self.deactivate_file_tree_view_for_pane_group(previous_pane_group_id, ctx);
         }
 
-        // Query the current state from the model
-        let active_directories: Vec<WorkingDirectory> =
-            working_directories_model.read(ctx, |model, _| {
+        let editor_root = pane_group.as_ref(ctx).editor_root.clone();
+        let active_directories: Vec<WorkingDirectory> = match editor_root {
+            Some(root) => vec![WorkingDirectory {
+                path: LocalOrRemotePath::Local(root),
+                terminal_id: None,
+            }],
+            None => working_directories_model.read(ctx, |model, _| {
                 model
                     .most_recent_directories_for_pane_group(pane_group_id)
                     .map(|dirs| dirs.collect())
                     .unwrap_or_default()
-            });
+            }),
+        };
         let has_terminal_session = active_directories
             .iter()
             .any(|dir| dir.terminal_id.is_some());

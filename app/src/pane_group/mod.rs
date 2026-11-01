@@ -873,6 +873,9 @@ pub struct PaneGroup {
     pub right_panel_open: bool,
     /// If the right panel is maximized
     pub is_right_panel_maximized: bool,
+    /// Root of the Editor view this group backs; `Some` locks the layout against splits and new
+    /// terminal panes.
+    pub editor_root: Option<PathBuf>,
 
     /// Ambient agent panes whose task data was not yet cached at restoration time.
     /// Entries are removed as each task's data arrives and the pane is replaced.
@@ -3080,6 +3083,7 @@ impl PaneGroup {
             right_panel_open: false,
             left_panel_open: false,
             is_right_panel_maximized: false,
+            editor_root: None,
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             pending_child_hydrations: HashMap::new(),
             pending_parent_child_seeds: HashMap::new(),
@@ -3794,6 +3798,19 @@ impl PaneGroup {
                 pane_id: None,
             }),
         }
+    }
+
+    /// Shows a toast and returns true when this group backs a locked Editor view.
+    fn reject_if_layout_locked(&self, ctx: &mut ViewContext<Self>) -> bool {
+        if self.editor_root.is_none() {
+            return false;
+        }
+        ctx.emit(Event::ShowToast {
+            message: "Splits are off in the Editor view".to_owned(),
+            flavor: ToastFlavor::Default,
+            pane_id: None,
+        });
+        true
     }
 
     /// Used to add a new pane but not splitting panes.
@@ -4988,6 +5005,11 @@ impl PaneGroup {
             // pane like a notebook. Once it's possible to open the same notebook more than once,
             // we may revisit this so that splitting from a terminal pane starts a new session, but
             // splitting from a notebook pane reopens the notebook side-by-side.
+            PaneEvent::SplitLeft(_)
+            | PaneEvent::SplitRight(_)
+            | PaneEvent::SplitUp(_)
+            | PaneEvent::SplitDown(_)
+                if self.reject_if_layout_locked(ctx) => {}
             PaneEvent::SplitLeft(chosen_shell) => {
                 self.insert_terminal_pane(Direction::Left, pane_id, chosen_shell.clone(), ctx);
             }
@@ -8027,6 +8049,7 @@ impl TypedActionView for PaneGroup {
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         use PaneGroupAction::*;
         match action {
+            Add(_) if self.reject_if_layout_locked(ctx) => {}
             Add(direction) => {
                 let chosen_shell = {
                     match self.active_session_terminal_model(ctx) {

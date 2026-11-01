@@ -1,0 +1,182 @@
+use std::path::PathBuf;
+
+use warpui::ViewContext;
+
+use super::Workspace;
+use super::left_panel::LeftPanelAction;
+use crate::code::editor_management::CodeSource;
+use crate::pane_group::CodePane;
+use crate::tab::{FileOpenRoute, PlusAction, ViewKind};
+use crate::workspace::tab_group::TabGroupId;
+
+impl Workspace {
+    /// Activates the group's view of `kind`, creating it when the group has none. Terminal views
+    /// prefer the most recently used one.
+    pub fn open_view_in_group(
+        &mut self,
+        group_id: TabGroupId,
+        kind: ViewKind,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.tab_groups.contains_key(&group_id) {
+            return;
+        }
+        if let Some(index) = self.view_index_in_group(group_id, kind) {
+            self.activate_tab(index, ctx);
+            return;
+        }
+        match kind {
+            ViewKind::Editor => self.add_editor_view(group_id, ctx),
+            ViewKind::Terminal => self.new_tab_in_group(group_id, ctx),
+            ViewKind::Review => {
+                self.new_tab_in_group(group_id, ctx);
+                let index = self.active_tab_index;
+                self.tabs[index].kind = ViewKind::Review;
+                let pane_group = self.tabs[index].pane_group.clone();
+                if !pane_group.as_ref(ctx).right_panel_open {
+                    self.toggle_right_panel(&pane_group, ctx);
+                }
+            }
+        }
+    }
+
+    fn group_views(&self, group_id: TabGroupId) -> Vec<(usize, ViewKind)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.group_id == Some(group_id))
+            .map(|(index, tab)| (index, tab.kind))
+            .collect()
+    }
+
+    fn view_index_in_group(&self, group_id: TabGroupId, kind: ViewKind) -> Option<usize> {
+        let candidates: Vec<usize> = self
+            .group_views(group_id)
+            .into_iter()
+            .filter(|(_, view_kind)| *view_kind == kind)
+            .map(|(index, _)| index)
+            .collect();
+        self.tab_mru_order
+            .iter()
+            .find_map(|pane_group_id| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|index| self.tabs[*index].pane_group.id() == *pane_group_id)
+            })
+            .or_else(|| candidates.first().copied())
+    }
+
+    fn editor_root_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<PathBuf> {
+        let active = self
+            .tabs
+            .get(self.active_tab_index)
+            .filter(|tab| tab.group_id == Some(group_id));
+        active
+            .into_iter()
+            .chain(
+                self.tabs
+                    .iter()
+                    .filter(|tab| tab.group_id == Some(group_id)),
+            )
+            .find_map(|tab| tab.pane_group.as_ref(ctx).active_session_path(ctx))
+            .or_else(dirs::home_dir)
+    }
+
+    fn add_editor_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
+        let root = self.editor_root_for_group(group_id, ctx);
+        let pane = CodePane::new(
+            CodeSource::New {
+                default_directory: root.clone(),
+            },
+            None,
+            ctx,
+        );
+        let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
+        self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
+        self.apply_view_kind(self.active_tab_index, ViewKind::Editor, root, ctx);
+        self.open_left_panel_view(&LeftPanelAction::ProjectExplorer, ctx);
+    }
+
+    /// Sets a tab's kind and the matching pane group lock, refreshing the file tree roots.
+    pub(super) fn apply_view_kind(
+        &mut self,
+        index: usize,
+        kind: ViewKind,
+        root: Option<PathBuf>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.kind = kind;
+        let editor_root = match kind {
+            ViewKind::Editor => root.or_else(dirs::home_dir),
+            ViewKind::Terminal | ViewKind::Review => None,
+        };
+        let pane_group = tab.pane_group.clone();
+        pane_group.update(ctx, |pane_group, _| pane_group.editor_root = editor_root);
+        if index == self.active_tab_index {
+            let working_directories_model = self.working_directories_model.clone();
+            self.left_panel_view.update(ctx, |left_panel, ctx| {
+                left_panel.set_active_pane_group(pane_group, &working_directories_model, ctx);
+            });
+        }
+    }
+
+    pub(super) fn active_file_open_route(&self) -> FileOpenRoute {
+        self.tabs
+            .get(self.active_tab_index)
+            .map_or(FileOpenRoute::Default, |tab| {
+                tab.kind.file_open_route(tab.group_id.is_some())
+            })
+    }
+
+    /// Activates the Editor view a file open should land in. Returns true when the active tab is
+    /// then an Editor view.
+    pub(super) fn prepare_editor_view_for_file_open(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        match self.active_file_open_route() {
+            FileOpenRoute::Default => false,
+            FileOpenRoute::ThisTab => true,
+            FileOpenRoute::GroupEditor => {
+                let Some(group_id) = self.tabs[self.active_tab_index].group_id else {
+                    return false;
+                };
+                self.open_view_in_group(group_id, ViewKind::Editor, ctx);
+                self.tabs[self.active_tab_index].kind == ViewKind::Editor
+            }
+        }
+    }
+
+    /// Runs the new-tab action for the active tab's kind. Returns false when Warp's default
+    /// new-tab behaviour applies.
+    pub(super) fn handle_plus_for_active_view(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return false;
+        };
+        match tab.kind.plus_action() {
+            PlusAction::NewTab => false,
+            PlusAction::NewEditorTab => {
+                let code_view = tab
+                    .pane_group
+                    .as_ref(ctx)
+                    .code_panes(ctx)
+                    .next()
+                    .map(|(_, view)| view);
+                if let Some(code_view) = code_view {
+                    code_view.update(ctx, |code_view, ctx| {
+                        code_view.open_or_focus_existing(None, None, ctx);
+                    });
+                }
+                true
+            }
+        }
+    }
+}
