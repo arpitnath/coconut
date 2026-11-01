@@ -142,7 +142,6 @@ pub enum LeafContents {
     Workflow(WorkflowPaneSnapshot),
     Settings(SettingsPaneSnapshot),
     AIFact(AIFactPaneSnapshot),
-    CustomRouterEditor,
     CodeReview(CodeReviewPaneSnapshot),
     AmbientAgent(AmbientAgentPaneSnapshot),
     /// The in-app network log pane. Not persisted across restarts because the
@@ -179,7 +178,6 @@ impl LeafContents {
             | LeafContents::Workflow(_)
             | LeafContents::Settings(_)
             | LeafContents::AIFact(_)
-            | LeafContents::CustomRouterEditor
             | LeafContents::CodeReview(_)
             | LeafContents::AmbientAgent(_)
             | LeafContents::GetStarted => true,

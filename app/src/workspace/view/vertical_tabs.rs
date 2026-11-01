@@ -4451,8 +4451,7 @@ impl PaneGroup {
             IPaneType::EnvVarCollection => TypedPane::EnvVarCollection,
             IPaneType::AIFact => TypedPane::AIFact,
             IPaneType::AIDocument => TypedPane::AIDocument,
-            IPaneType::CustomRouterEditor
-            | IPaneType::GetStarted
+            IPaneType::GetStarted
             | IPaneType::NetworkLog
             | IPaneType::Processes
             | IPaneType::DeferredPlaceholder => TypedPane::Other,

@@ -1160,7 +1160,6 @@ fn save_pane_state(
         LeafContents::AIFact(_) => AI_FACT_PANE_KIND,
         LeafContents::CodeReview(_) => CODE_REVIEW_PANE_KIND,
         LeafContents::AmbientAgent(_) => AMBIENT_AGENT_PANE_KIND,
-        LeafContents::CustomRouterEditor => EXECUTION_PROFILE_EDITOR_PANE_KIND,
         LeafContents::GetStarted => GET_STARTED_PANE_KIND,
         LeafContents::AIDocument(_) => AI_DOCUMENT_PANE_KIND,
         LeafContents::NetworkLog | LeafContents::Processes => {
@@ -1350,9 +1349,6 @@ fn save_pane_state(
             diesel::insert_into(schema::code_review_panes::dsl::code_review_panes)
                 .values(code_review)
                 .execute(conn)?;
-        }
-        LeafContents::CustomRouterEditor => {
-            // Editor panes: no pane-specific data to save.
         }
         LeafContents::GetStarted => {
             // Stateless
@@ -2316,6 +2312,11 @@ fn read_node(conn: &mut SqliteConnection, node: model::PaneNode) -> Result<PaneN
                     })
                 }
                 AI_FACT_PANE_KIND => LeafContents::AIFact(AIFactPaneSnapshot::Personal),
+                EXECUTION_PROFILE_EDITOR_PANE_KIND => {
+                    bail!(
+                        "Execution profile and custom router editor panes are no longer supported"
+                    )
+                }
                 MCP_SERVER_PANE_KIND => {
                     // Legacy MCP server panes are no longer supported.
                     bail!("Legacy MCP server panes are no longer supported")

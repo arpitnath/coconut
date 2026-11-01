@@ -250,7 +250,6 @@ impl TryFrom<PaneNodeSnapshot> for PaneTemplateType {
                 | LeafContents::Settings(_)
                 | LeafContents::AIFact(_)
                 | LeafContents::CodeReview(_)
-                | LeafContents::CustomRouterEditor
                 | LeafContents::GetStarted
                 | LeafContents::NetworkLog
                 | LeafContents::Processes
