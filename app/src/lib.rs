@@ -1922,6 +1922,8 @@ pub(crate) fn initialize_app(
         ProjectManagementModel::new(persisted_projects, persistence_writer.sender(), ctx)
     });
 
+    ctx.add_singleton_model(crate::projects::ProjectsModel::new);
+
     ctx.add_singleton_model(move |_| History::new(command_history));
 
     ctx.add_singleton_model(CustomSecretRegexUpdater::new);

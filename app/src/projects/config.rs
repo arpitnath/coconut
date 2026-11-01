@@ -1,0 +1,181 @@
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// What a project is mainly used for; picks the default tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Develop,
+    Review,
+    Terminal,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Develop, Role::Review, Role::Terminal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Develop => "Develop",
+            Role::Review => "Review",
+            Role::Terminal => "Terminal",
+        }
+    }
+
+    /// Tabs a project with this role opens when `[tabs] default` is not set.
+    pub fn default_tabs(self) -> Vec<String> {
+        let tabs: &[&str] = match self {
+            Role::Develop => &["editor", "terminal"],
+            Role::Review => &["review", "terminal"],
+            Role::Terminal => &["terminal"],
+        };
+        tabs.iter().map(|tab| tab.to_string()).collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitUser {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitSection {
+    #[serde(default)]
+    pub user: GitUser,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabsSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewSection {
+    /// Globs of paths that need extra care in review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive: Vec<String>,
+    /// Files holding review rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<PathBuf>,
+}
+
+/// A project file at `<config_dir>/<slug>.toml`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub name: String,
+    /// Repos the project spans; the first is the primary root.
+    pub roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitSection>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub tabs: TabsSection,
+    /// Agent name to the command that launches it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewSection>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+impl ProjectConfig {
+    pub fn new(name: String, roots: Vec<PathBuf>, role: Role) -> Self {
+        Self {
+            name,
+            roots,
+            role,
+            env: BTreeMap::new(),
+            git: None,
+            tabs: TabsSection {
+                default: Some(role.default_tabs()),
+            },
+            agents: BTreeMap::new(),
+            review: None,
+        }
+    }
+
+    /// Parses a project file, expanding `~` in roots.
+    pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
+        let mut config: Self = toml::from_str(source)?;
+        for root in &mut config.roots {
+            *root = expand_tilde(root);
+        }
+        Ok(config)
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+
+    pub fn primary_root(&self) -> Option<&Path> {
+        self.roots.first().map(PathBuf::as_path)
+    }
+
+    pub fn default_tabs(&self) -> Vec<String> {
+        self.tabs
+            .default
+            .clone()
+            .unwrap_or_else(|| self.role.default_tabs())
+    }
+
+    /// Points a new terminal at the primary root (unless it already starts inside a root) and
+    /// adds `[env]` plus `COCONUT_PROJECT`.
+    pub fn apply_to_terminal(
+        &self,
+        slug: &str,
+        initial_directory: &mut Option<PathBuf>,
+        env_vars: &mut HashMap<OsString, OsString>,
+    ) {
+        let inside_root = initial_directory
+            .as_deref()
+            .is_some_and(|dir| self.roots.iter().any(|root| dir.starts_with(root)));
+        if !inside_root && let Some(primary) = self.primary_root() {
+            *initial_directory = Some(primary.to_path_buf());
+        }
+        for (key, value) in &self.env {
+            env_vars.insert(key.into(), value.into());
+        }
+        env_vars.insert("COCONUT_PROJECT".into(), slug.into());
+    }
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    PathBuf::from(shellexpand::tilde(&path.to_string_lossy()).into_owned())
+}
+
+/// File-name-safe id for a project name: lowercase ASCII alphanumerics joined by single dashes.
+pub fn slugify(name: &str) -> String {
+    let slug = name
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "project".to_string()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod tests;

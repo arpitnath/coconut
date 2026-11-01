@@ -1,0 +1,197 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use settings::Setting as _;
+use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
+
+use super::config::{GitUser, ProjectConfig};
+use crate::settings::ProjectsSettings;
+
+/// A project's id: the slug of its config file name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProjectId(pub String);
+
+impl ProjectId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Project configs on disk, cached in memory and reloaded on demand.
+pub struct ProjectsModel {
+    projects: BTreeMap<ProjectId, ProjectConfig>,
+}
+
+impl Entity for ProjectsModel {
+    type Event = ();
+}
+
+impl SingletonEntity for ProjectsModel {}
+
+impl ProjectsModel {
+    pub fn new(ctx: &mut ModelContext<Self>) -> Self {
+        let mut model = Self {
+            projects: BTreeMap::new(),
+        };
+        model.reload(ctx);
+        model
+    }
+
+    /// Directory holding `<slug>.toml` project files.
+    pub fn config_dir(ctx: &AppContext) -> PathBuf {
+        let raw = ProjectsSettings::as_ref(ctx).config_dir.value().clone();
+        PathBuf::from(shellexpand::tilde(&raw).into_owned())
+    }
+
+    pub fn reload(&mut self, ctx: &mut ModelContext<Self>) {
+        self.projects = load_dir(&Self::config_dir(ctx));
+        ctx.notify();
+    }
+
+    pub fn projects(&self) -> impl Iterator<Item = (&ProjectId, &ProjectConfig)> {
+        self.projects.iter()
+    }
+
+    pub fn get(&self, id: &ProjectId) -> Option<&ProjectConfig> {
+        self.projects.get(id)
+    }
+
+    /// Saves `config` under a fresh slug derived from its name.
+    pub fn create(
+        &mut self,
+        config: ProjectConfig,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<ProjectId> {
+        let dir = Self::config_dir(ctx);
+        let base = super::slugify(&config.name);
+        let slug = (1..)
+            .map(|n| {
+                if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}-{n}")
+                }
+            })
+            .find(|slug| {
+                !self.projects.contains_key(&ProjectId(slug.clone()))
+                    && !dir.join(format!("{slug}.toml")).exists()
+            })
+            .unwrap_or(base);
+        let id = ProjectId(slug);
+        self.save(id.clone(), config, ctx)?;
+        Ok(id)
+    }
+
+    /// Writes the project file and, when `[git]` is set, its per-root git identity.
+    pub fn save(
+        &mut self,
+        id: ProjectId,
+        config: ProjectConfig,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<()> {
+        let dir = Self::config_dir(ctx);
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {dir:?}"))?;
+        let path = dir.join(format!("{}.toml", id.as_str()));
+        std::fs::write(&path, config.to_toml()?).with_context(|| format!("writing {path:?}"))?;
+        if let Some(git) = &config.git {
+            write_git_identity(id.as_str(), &git.user, &config.roots, ctx)?;
+        }
+        self.projects.insert(id, config);
+        ctx.notify();
+        Ok(())
+    }
+}
+
+fn load_dir(dir: &Path) -> BTreeMap<ProjectId, ProjectConfig> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return BTreeMap::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .filter_map(|path| {
+            let slug = path.file_stem()?.to_str()?.to_string();
+            let source = std::fs::read_to_string(&path).ok()?;
+            match ProjectConfig::from_toml(&source) {
+                Ok(config) => Some((ProjectId(slug), config)),
+                Err(err) => {
+                    log::warn!("Skipping invalid project file {path:?}: {err}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Value for `includeIf.gitdir:<root>/.path`, relative to home so git expands it.
+pub(super) fn git_include_path(slug: &str) -> String {
+    format!("~/.coconut/git/{slug}.gitconfig")
+}
+
+/// Global git config key that includes a project's identity for repos under `root`.
+pub(super) fn git_include_key(root: &Path) -> String {
+    let root = root.to_string_lossy();
+    let root = root.trim_end_matches('/');
+    format!("includeIf.gitdir:{root}/.path")
+}
+
+pub(super) fn git_identity_contents(user: &GitUser) -> String {
+    let quote = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut contents = "[user]\n".to_string();
+    if let Some(name) = &user.name {
+        contents.push_str(&format!("\tname = \"{}\"\n", quote(name)));
+    }
+    if let Some(email) = &user.email {
+        contents.push_str(&format!("\temail = \"{}\"\n", quote(email)));
+    }
+    contents
+}
+
+fn write_git_identity(
+    slug: &str,
+    user: &GitUser,
+    roots: &[PathBuf],
+    ctx: &mut ModelContext<ProjectsModel>,
+) -> Result<()> {
+    let home = dirs::home_dir().context("no home directory")?;
+    let git_dir = home.join(".coconut/git");
+    std::fs::create_dir_all(&git_dir).with_context(|| format!("creating {git_dir:?}"))?;
+    std::fs::write(
+        git_dir.join(format!("{slug}.gitconfig")),
+        git_identity_contents(user),
+    )?;
+
+    let include_path = git_include_path(slug);
+    let includes: Vec<String> = roots.iter().map(|root| git_include_key(root)).collect();
+    ctx.spawn(
+        async move {
+            for key in includes {
+                let existing = warp_util::git::run_git_command(
+                    &home,
+                    &["config", "--global", "--get-all", &key],
+                )
+                .await
+                .unwrap_or_default();
+                if existing.lines().any(|line| line.trim() == include_path) {
+                    continue;
+                }
+                if let Err(err) = warp_util::git::run_git_command(
+                    &home,
+                    &["config", "--global", "--add", &key, &include_path],
+                )
+                .await
+                {
+                    log::warn!("Failed to add {key} to global git config: {err}");
+                }
+            }
+        },
+        |_, _, _| {},
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod tests;

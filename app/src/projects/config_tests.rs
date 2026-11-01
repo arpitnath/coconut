@@ -1,0 +1,96 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use super::*;
+
+#[test]
+fn round_trips_a_full_config() {
+    let source = r#"
+name = "Coconut"
+roots = ["/src/coconut", "/src/refs"]
+role = "review"
+
+[env]
+RUST_LOG = "info"
+
+[git.user]
+name = "Ada"
+email = "ada@example.com"
+
+[tabs]
+default = ["review", "terminal"]
+
+[agents]
+claude = "claude --resume"
+
+[review]
+sensitive = ["**/auth/**"]
+rules = ["/src/coconut/REVIEW.md"]
+"#;
+    let config = ProjectConfig::from_toml(source).unwrap();
+    assert_eq!(config.role, Role::Review);
+    assert_eq!(config.roots[0], PathBuf::from("/src/coconut"));
+    assert_eq!(
+        config.git.as_ref().unwrap().user.email.as_deref(),
+        Some("ada@example.com")
+    );
+    let reparsed = ProjectConfig::from_toml(&config.to_toml().unwrap()).unwrap();
+    assert_eq!(reparsed, config);
+}
+
+#[test]
+fn rejects_unknown_fields() {
+    assert!(ProjectConfig::from_toml("name = \"x\"\nroots = []\nbogus = 1\n").is_err());
+    assert!(
+        ProjectConfig::from_toml("name = \"x\"\nroots = []\n[git.user]\nnick = \"y\"\n").is_err()
+    );
+}
+
+#[test]
+fn defaults_role_and_tabs() {
+    let config = ProjectConfig::from_toml("name = \"x\"\nroots = [\"/a\"]\n").unwrap();
+    assert_eq!(config.role, Role::Develop);
+    assert_eq!(config.default_tabs(), ["editor", "terminal"]);
+    assert_eq!(Role::Review.default_tabs(), ["review", "terminal"]);
+    assert_eq!(Role::Terminal.default_tabs(), ["terminal"]);
+}
+
+#[test]
+fn expands_tilde_in_roots() {
+    let config = ProjectConfig::from_toml("name = \"x\"\nroots = [\"~/repo\"]\n").unwrap();
+    assert_eq!(config.roots[0], dirs::home_dir().unwrap().join("repo"));
+}
+
+#[test]
+fn slugifies_names() {
+    assert_eq!(slugify("My Cool  Project!"), "my-cool-project");
+    assert_eq!(slugify("coconut"), "coconut");
+    assert_eq!(slugify("  ***  "), "project");
+}
+
+#[test]
+fn applies_project_env_to_terminals() {
+    let mut config = ProjectConfig::new("x".into(), vec!["/a".into(), "/b".into()], Role::Develop);
+    config.env.insert("FOO".into(), "bar".into());
+
+    let mut dir = None;
+    let mut env = HashMap::new();
+    config.apply_to_terminal("x", &mut dir, &mut env);
+    assert_eq!(dir, Some(PathBuf::from("/a")));
+    assert_eq!(
+        env.get(&OsString::from("FOO")),
+        Some(&OsString::from("bar"))
+    );
+    assert_eq!(
+        env.get(&OsString::from("COCONUT_PROJECT")),
+        Some(&OsString::from("x"))
+    );
+
+    let mut dir = Some(PathBuf::from("/b/sub"));
+    config.apply_to_terminal("x", &mut dir, &mut env);
+    assert_eq!(dir, Some(PathBuf::from("/b/sub")));
+
+    let mut dir = Some(PathBuf::from("/elsewhere"));
+    config.apply_to_terminal("x", &mut dir, &mut env);
+    assert_eq!(dir, Some(PathBuf::from("/a")));
+}
