@@ -28,6 +28,8 @@ mod pipeline;
 #[cfg(feature = "local_fs")]
 pub(crate) mod snapshot;
 #[cfg(feature = "local_fs")]
+pub(crate) mod snapshot_upload;
+#[cfg(feature = "local_fs")]
 pub(crate) mod touched_repos;
 
 #[cfg(feature = "local_fs")]

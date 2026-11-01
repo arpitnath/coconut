@@ -32,8 +32,6 @@ use warpui::{
 };
 
 use crate::ai::agent::api::ServerConversationToken;
-#[cfg(not(target_family = "wasm"))]
-use crate::ai::agent::conversation::AIAgentHarness;
 use crate::ai::agent::conversation::{
     AIConversation, AIConversationId, ConversationStatus, StatusColorStyle,
 };
@@ -665,10 +663,6 @@ pub enum ConversationDetailsPanelAction {
 #[derive(Debug)]
 enum DetailsPanelLocalContinuationInfo {
     Conversation(AIConversationId),
-    ThirdPartyTask {
-        task_id: AmbientAgentTaskId,
-        harness: AIAgentHarness,
-    },
 }
 
 pub fn init(app: &mut AppContext) {
@@ -888,7 +882,6 @@ impl ConversationDetailsPanel {
                 ))
             }
             PanelMode::Task {
-                task_id,
                 display_status,
                 conversation_id,
                 ..
@@ -899,18 +892,6 @@ impl ConversationDetailsPanel {
                 }
 
                 match self.data.harness {
-                    Some(Harness::Claude) => {
-                        Some(DetailsPanelLocalContinuationInfo::ThirdPartyTask {
-                            task_id: *task_id.as_ref()?,
-                            harness: AIAgentHarness::ClaudeCode,
-                        })
-                    }
-                    Some(Harness::Codex) => {
-                        Some(DetailsPanelLocalContinuationInfo::ThirdPartyTask {
-                            task_id: *task_id.as_ref()?,
-                            harness: AIAgentHarness::Codex,
-                        })
-                    }
                     Some(Harness::Oz) | None => {
                         let server_token =
                             ServerConversationToken::new(conversation_id.as_ref()?.clone());
@@ -918,9 +899,14 @@ impl ConversationDetailsPanel {
                             .find_conversation_id_by_server_token(&server_token)
                             .map(DetailsPanelLocalContinuationInfo::Conversation)
                     }
-                    Some(Harness::Gemini | Harness::Pi | Harness::OpenCode | Harness::Unknown) => {
-                        None
-                    }
+                    Some(
+                        Harness::Claude
+                        | Harness::Codex
+                        | Harness::Gemini
+                        | Harness::Pi
+                        | Harness::OpenCode
+                        | Harness::Unknown,
+                    ) => None,
                 }
             }
         }
@@ -2545,14 +2531,6 @@ impl TypedActionView for ConversationDetailsPanel {
                         DetailsPanelLocalContinuationInfo::Conversation(conversation_id) => {
                             ctx.dispatch_typed_action(
                                 &WorkspaceAction::ContinueConversationLocally { conversation_id },
-                            );
-                        }
-                        DetailsPanelLocalContinuationInfo::ThirdPartyTask { task_id, harness } => {
-                            ctx.dispatch_typed_action(
-                                &WorkspaceAction::ContinueThirdPartyConversationLocally {
-                                    task_id,
-                                    harness,
-                                },
                             );
                         }
                     }
