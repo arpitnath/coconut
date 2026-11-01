@@ -3049,8 +3049,7 @@ impl ServerModel {
     /// Handles `RipgrepSearch` — request/response backing global search in
     /// remote sessions.
     ///
-    /// Runs the same ripgrep subprocess used by local global search (the
-    /// daemon binary includes the `ripgrep-search` worker subcommand) over
+    /// Runs the same in-process search used by local global search over
     /// the requested roots and responds with all matches once the search
     /// completes, capped to bound response size. Cancellable via `Abort`
     /// like other async handlers.

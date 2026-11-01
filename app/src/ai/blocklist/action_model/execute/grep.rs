@@ -427,10 +427,21 @@ async fn run_grep(
 #[cfg(not(target_family = "wasm"))]
 async fn run_ripgrep(queries: &[String], absolute_path: String) -> Result<GrepResult, GrepError> {
     let path = PathBuf::from(absolute_path);
-    let result = warp_ripgrep::search::search(queries, &[path], false, false).await;
+    let options = warp_ripgrep::search::SearchOptions {
+        pattern: queries
+            .iter()
+            .map(|query| format!("(?:{query})"))
+            .collect::<Vec<_>>()
+            .join("|"),
+        regex: true,
+        case_sensitive: true,
+        ..Default::default()
+    };
+    let result = warp_ripgrep::search::search_streaming(options, &[path], Default::default());
 
     match result {
-        Ok(matches) => {
+        Ok(stream) => {
+            let matches: Vec<_> = futures::StreamExt::collect(stream).await;
             let mut files_map: HashMap<PathBuf, Vec<GrepLineMatch>> = HashMap::new();
             for m in matches {
                 files_map

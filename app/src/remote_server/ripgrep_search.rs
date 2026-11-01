@@ -50,12 +50,15 @@ pub(super) fn validate_request(msg: RipgrepSearchRequest) -> Result<RipgrepSearc
 pub(super) async fn run_search(
     params: RipgrepSearchParams,
 ) -> anyhow::Result<RipgrepSearchSuccess> {
-    let stream = warp_ripgrep::search::search_streaming(
-        std::slice::from_ref(&params.pattern),
-        &params.roots,
-        params.ignore_case,
-        params.multiline,
-    )?;
+    let options = warp_ripgrep::search::SearchOptions {
+        pattern: params.pattern,
+        regex: true,
+        case_sensitive: !params.ignore_case,
+        multiline: params.multiline,
+        ..Default::default()
+    };
+    let stream =
+        warp_ripgrep::search::search_streaming(options, &params.roots, Default::default())?;
     futures::pin_mut!(stream);
 
     let mut matches = Vec::new();

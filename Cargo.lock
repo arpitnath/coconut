@@ -15821,19 +15821,14 @@ name = "warp_ripgrep"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-process",
- "command",
+ "async-channel",
  "futures",
  "getrandom 0.2.16",
  "grep",
  "ignore",
- "instant",
  "log",
- "nix 0.26.4",
- "serde",
- "serde_json",
  "string-offset",
- "warp_cli",
+ "tempfile",
 ]
 
 [[package]]
