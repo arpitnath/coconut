@@ -12,18 +12,18 @@ use super::{
     TerminalPrimaryLineData, TerminalPrimaryLineFont, VerticalTabsDetailTarget,
     VerticalTabsDetailTargetKind, VerticalTabsSummaryBranchEntry, VerticalTabsSummaryData,
     VerticalTabsSummaryPrimaryLabel, branch_label_display, coalesce_summary_branch_entries,
-    code_detail_kind_label, compact_branch_subtitle_display, detail_sidecar_width_and_bounds,
-    detail_target_for_hovered_row, group_display_name, group_name_highlight_indices, icon_for_view,
-    matched_group_ids, merge_group_name_matches, non_terminal_search_text_fragments,
-    pane_ids_for_display_granularity, pane_search_text_fragments, preferred_agent_tab_titles,
-    push_normalized_unique_summary_label, search_fragments_contain_query,
-    select_summary_pane_kind_icons, should_keep_detail_sidecar_visible_for_mouse_position,
-    should_show_tab_group_header, shows_synced_inputs_indicator,
-    sort_summary_primary_labels_status_first, summary_overflow_count,
-    summary_search_text_fragments, tab_admitted_by_group_name, terminal_kind_badge_label,
-    terminal_primary_line_data, terminal_pull_request_badge_label, terminal_search_text_fragments,
-    terminal_title_fallback_font, uses_outer_group_container, view_summary_kind,
-    visible_pane_ids_for_detail_target, vtab_diff_stats_text,
+    code_detail_kind_label, compact_branch_subtitle_display, default_view_repo_label,
+    detail_sidecar_width_and_bounds, detail_target_for_hovered_row, group_display_name,
+    group_name_highlight_indices, icon_for_view, matched_group_ids, merge_group_name_matches,
+    non_terminal_search_text_fragments, pane_ids_for_display_granularity,
+    pane_search_text_fragments, preferred_agent_tab_titles, push_normalized_unique_summary_label,
+    search_fragments_contain_query, select_summary_pane_kind_icons,
+    should_keep_detail_sidecar_visible_for_mouse_position, should_show_tab_group_header,
+    shows_synced_inputs_indicator, sort_summary_primary_labels_status_first,
+    summary_overflow_count, summary_search_text_fragments, tab_admitted_by_group_name,
+    terminal_kind_badge_label, terminal_primary_line_data, terminal_pull_request_badge_label,
+    terminal_search_text_fragments, terminal_title_fallback_font, uses_outer_group_container,
+    view_summary_kind, visible_pane_ids_for_detail_target, vtab_diff_stats_text,
 };
 use crate::ai::agent::conversation::ConversationStatus;
 use crate::context_chips::display_chip::GitLineChanges;
@@ -1487,4 +1487,15 @@ fn view_kinds_map_to_their_glyphs_and_keep_agents() {
         is_ambient: false,
     };
     assert_eq!(view_summary_kind(ViewKind::Review, agent.clone()), agent);
+}
+
+#[test]
+fn default_view_repo_label_prefers_the_project_root_name() {
+    assert_eq!(
+        default_view_repo_label(Some("coconut"), "~/src/other"),
+        "coconut"
+    );
+    assert_eq!(default_view_repo_label(None, "~/src/coconut"), "coconut");
+    assert_eq!(default_view_repo_label(None, "~/src/coconut/"), "coconut");
+    assert_eq!(default_view_repo_label(None, "/"), "/");
 }

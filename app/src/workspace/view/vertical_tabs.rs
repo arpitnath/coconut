@@ -404,6 +404,7 @@ fn render_pane_row_element(
         shortcut_hint_binding_name: _,
         view_kind: _,
         default_view: _,
+        project_repo: _,
     } = props;
     let is_selected = is_active_tab && is_focused;
     let show_pin = FeatureFlag::PinnedTabs.is_enabled() && is_pinned && !container_is_hovered;
@@ -852,6 +853,8 @@ struct PaneProps<'a> {
     shortcut_hint_binding_name: Option<&'static str>,
     view_kind: ViewKind,
     default_view: bool,
+    /// Name of the primary root of the project the row's tab belongs to.
+    project_repo: Option<String>,
 }
 
 struct PaneRowState {
@@ -1245,7 +1248,7 @@ impl VerticalTabsPanelState {
                                 None,
                                 app,
                             )
-                            .map(|props| props.with_view(tab))
+                            .map(|props| props.with_view(tab, app))
                             .is_some_and(|props| pane_matches_query(&props, &query_lower, app))
                         })
                     }
@@ -1854,7 +1857,7 @@ fn render_groups(
                                     None,
                                     app,
                                 )
-                                .map(|props| props.with_view(tab))
+                                .map(|props| props.with_view(tab, app))
                                 .is_some_and(|props| {
                                     pane_matches_query(&props, &query_lower, app)
                                 });
@@ -1887,7 +1890,7 @@ fn render_groups(
                                 None,
                                 app,
                             )
-                            .map(|props| props.with_view(tab))
+                            .map(|props| props.with_view(tab, app))
                             .is_some_and(|props| pane_matches_query(&props, &query_lower, app))
                         })
                         .collect();
@@ -2263,7 +2266,7 @@ fn render_tab_group_internal(
                     tab_activate_binding_name(tab_index, workspace.tabs.len()),
                     app,
                 )
-                .map(|props| props.with_view(tab)) else {
+                .map(|props| props.with_view(tab, app)) else {
                     return Empty::new().finish();
                 };
                 rows.add_child(render_summary_tab_item(
@@ -2324,7 +2327,7 @@ fn render_tab_group_internal(
                     tab_activate_binding_name(tab_index, workspace.tabs.len()),
                     app,
                 )
-                .map(|props| props.with_view(tab)) else {
+                .map(|props| props.with_view(tab, app)) else {
                     continue;
                 };
                 if stack_panes_flush {
@@ -3967,13 +3970,24 @@ impl<'a> PaneProps<'a> {
             shortcut_hint_binding_name,
             view_kind: ViewKind::Terminal,
             default_view: false,
+            project_repo: None,
         })
     }
 
     /// Applies the owning tab's view kind; default views show the kind as a locked title.
-    fn with_view(mut self, tab: &TabData) -> Self {
+    fn with_view(mut self, tab: &TabData, app: &AppContext) -> Self {
         self.view_kind = tab.kind;
         self.default_view = tab.default_view;
+        self.project_repo = tab.pane_group.as_ref(app).project().and_then(|project| {
+            let config = ProjectsModel::as_ref(app).get(project)?;
+            Some(
+                config
+                    .primary_root()?
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        });
         if tab.default_view {
             self.custom_vertical_tabs_title = None;
             self.display_title_override = Some(tab.kind.label().to_string());
@@ -4613,7 +4627,7 @@ fn render_terminal_row_content(
                 &default_view_terminal_subtitle(
                     props.view_kind,
                     terminal_view,
-                    &working_directory,
+                    &default_view_repo_label(props.project_repo.as_deref(), &working_directory),
                     app,
                 ),
                 sub_text_color,
@@ -4744,26 +4758,40 @@ fn render_terminal_row_content(
     content.finish()
 }
 
-/// Subtitle of a terminal row in a default view: the running command or shell, or the repo for Review.
+/// The repo a default view's terminal works in: the project's primary root name, else the last
+/// component of the working directory.
+fn default_view_repo_label(project_repo: Option<&str>, working_directory: &str) -> String {
+    project_repo.map(str::to_string).unwrap_or_else(|| {
+        working_directory
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(working_directory)
+            .to_string()
+    })
+}
+
+/// Subtitle of a terminal row in a default view: the repo for Review, the running command or the
+/// repo for Terminal, the running command or shell for the Editor's drawer.
 fn default_view_terminal_subtitle(
     kind: ViewKind,
     terminal_view: &TerminalView,
-    working_directory: &str,
+    repo: &str,
     app: &AppContext,
 ) -> String {
+    let title = terminal_view.terminal_title_from_shell();
+    let title = title.trim();
+    let running = (terminal_view.is_long_running_and_user_controlled() && !title.is_empty())
+        .then(|| title.to_string());
     match kind {
-        ViewKind::Review => working_directory.to_string(),
-        ViewKind::Editor | ViewKind::Terminal => {
-            let title = terminal_view.terminal_title_from_shell();
-            let title = title.trim();
-            if terminal_view.is_long_running_and_user_controlled() && !title.is_empty() {
-                title.to_string()
-            } else {
-                terminal_view
-                    .active_session_shell_type(app)
-                    .map_or_else(|| title.to_string(), |shell| shell.name().to_string())
-            }
-        }
+        ViewKind::Review => repo.to_string(),
+        ViewKind::Terminal => running.unwrap_or_else(|| repo.to_string()),
+        ViewKind::Editor => running.unwrap_or_else(|| {
+            terminal_view
+                .active_session_shell_type(app)
+                .map_or_else(|| title.to_string(), |shell| shell.name().to_string())
+        }),
     }
 }
 
@@ -7472,7 +7500,10 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
                         default_view_terminal_subtitle(
                             props.view_kind,
                             terminal_view,
-                            &working_directory_text,
+                            &default_view_repo_label(
+                                props.project_repo.as_deref(),
+                                &working_directory_text,
+                            ),
                             app,
                         ),
                         font_family,
