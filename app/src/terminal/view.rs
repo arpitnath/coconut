@@ -1,7 +1,6 @@
 mod action;
 pub(crate) mod agent_input_footer;
 mod agent_view;
-pub mod ambient_agent;
 mod block_banner;
 pub mod block_onboarding;
 pub(crate) mod blocklist_filter;

@@ -17,8 +17,6 @@ pub mod prompts;
 pub mod repos;
 pub mod rewind;
 pub mod skills;
-pub mod slash_command_model;
-pub mod slash_commands;
 mod suggestions_mode_menu;
 pub mod suggestions_mode_model;
 mod terminal;
