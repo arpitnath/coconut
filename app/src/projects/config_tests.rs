@@ -175,3 +175,49 @@ fn root_for_path_resolves_symlinks() {
     assert_eq!(root_for_path(&[real.clone()], &link.join("sub")), Some(0));
     assert_eq!(root_for_path(&[link], &real.join("sub")), Some(0));
 }
+
+#[test]
+fn adds_roots_once() {
+    let mut config = ProjectConfig::new("x".into(), vec![PathBuf::from("/no/a")], Role::Develop);
+    assert!(config.add_root(PathBuf::from("/no/b")));
+    assert!(!config.add_root(PathBuf::from("/no/b/")));
+    assert!(!config.add_root(PathBuf::from("/no/a")));
+    assert_eq!(
+        config.roots,
+        [PathBuf::from("/no/a"), PathBuf::from("/no/b")]
+    );
+    assert_eq!(config.canonical_roots().len(), 2);
+}
+
+#[test]
+fn never_removes_the_primary_root() {
+    let roots = ["/no/a", "/no/b", "/no/c"].map(PathBuf::from).to_vec();
+    let mut config = ProjectConfig::new("x".into(), roots, Role::Develop);
+    assert!(!config.remove_root(Path::new("/no/a")));
+    assert!(!config.remove_root(Path::new("/no/z")));
+    assert!(config.remove_root(Path::new("/no/b")));
+    assert_eq!(config.roots, ["/no/a", "/no/c"].map(PathBuf::from));
+    assert_eq!(
+        config.canonical_roots(),
+        ["/no/a", "/no/c"].map(PathBuf::from)
+    );
+}
+
+#[test]
+fn make_primary_moves_the_root_first_and_keeps_the_rest_in_order() {
+    let roots = ["/no/a", "/no/b", "/no/c"].map(PathBuf::from).to_vec();
+    let mut config = ProjectConfig::new("x".into(), roots, Role::Develop);
+    assert!(config.make_primary(Path::new("/no/c")));
+    assert_eq!(config.roots, ["/no/c", "/no/a", "/no/b"].map(PathBuf::from));
+    assert_eq!(
+        config.canonical_roots(),
+        ["/no/c", "/no/a", "/no/b"].map(PathBuf::from)
+    );
+    assert_eq!(config.primary_root(), Some(Path::new("/no/c")));
+    assert!(!config.make_primary(Path::new("/no/c")));
+    assert!(!config.make_primary(Path::new("/no/z")));
+
+    assert!(config.make_primary(Path::new("/no/a")));
+    assert!(config.remove_root(Path::new("/no/c")));
+    assert_eq!(config.roots, ["/no/a", "/no/b"].map(PathBuf::from));
+}

@@ -148,6 +148,44 @@ impl ProjectConfig {
         self.canonical_roots.first().map(PathBuf::as_path)
     }
 
+    /// Appends `root` unless a root already resolves to the same directory. Returns whether it
+    /// was added.
+    pub fn add_root(&mut self, root: PathBuf) -> bool {
+        let canonical = canonical_root(&root);
+        if self.canonical_roots.contains(&canonical) {
+            return false;
+        }
+        self.roots.push(root);
+        self.canonical_roots.push(canonical);
+        true
+    }
+
+    /// Removes the root written as `root`. The primary root is never removed; make another root
+    /// primary first. Returns whether a root was removed.
+    pub fn remove_root(&mut self, root: &Path) -> bool {
+        match self.roots.iter().position(|r| r == root) {
+            Some(index) if index > 0 => {
+                self.roots.remove(index);
+                self.canonical_roots.remove(index);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
+    /// Moves the root written as `root` to the front, keeping the others in order. Returns whether
+    /// the order changed.
+    pub fn make_primary(&mut self, root: &Path) -> bool {
+        match self.roots.iter().position(|r| r == root) {
+            Some(index) if index > 0 => {
+                self.roots[..=index].rotate_right(1);
+                self.canonical_roots[..=index].rotate_right(1);
+                true
+            }
+            Some(_) | None => false,
+        }
+    }
+
     pub fn default_tabs(&self) -> Vec<String> {
         self.tabs
             .default

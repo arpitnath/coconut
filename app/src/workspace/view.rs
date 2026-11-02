@@ -1122,6 +1122,9 @@ pub struct Workspace {
     tab_config_action_sidecar_item: Option<SidecarItemKind>,
     tab_config_action_sidecar_mouse_states: crate::tab_configs::action_sidecar::SidecarMouseStates,
     remove_tab_config_confirmation_dialog: ViewHandle<RemoveTabConfigConfirmationDialog>,
+    remove_project_root_dialog: ViewHandle<crate::projects::ConfirmDialog>,
+    /// Project and root (as written) the remove-root dialog asks about.
+    pending_root_removal: Option<(ProjectId, PathBuf)>,
     handoff_environment_creation_modal: Option<ViewHandle<HandoffEnvironmentCreationModal>>,
     /// Workspace-level modal hosting `AuthSecretFtuxView` for the
     /// orchestration cards' "New API key…" flow. Cloud mode renders the
@@ -3208,6 +3211,8 @@ impl Workspace {
             tab_config_action_sidecar_mouse_states: Default::default(),
             remove_tab_config_confirmation_dialog:
                 Self::build_remove_tab_config_confirmation_dialog(ctx),
+            remove_project_root_dialog: Self::build_remove_project_root_dialog(ctx),
+            pending_root_removal: None,
             handoff_environment_creation_modal: None,
             create_auth_secret_modal: None,
         };
@@ -7733,8 +7738,13 @@ impl Workspace {
         }
 
         let terminal_colors = Appearance::as_ref(ctx).theme().terminal_colors().normal;
-        let menu_items =
+        let mut menu_items =
             self.tab_group_menu_items(group_id, uses_vertical_tabs(ctx), terminal_colors);
+        let root_items = self.project_root_menu_items(group_id, ctx);
+        if !root_items.is_empty() {
+            menu_items.push(MenuItem::Separator);
+            menu_items.extend(root_items);
+        }
         ctx.update_view(&self.tab_right_click_menu, |context_menu, view_ctx| {
             context_menu.set_items(menu_items, view_ctx);
         });
@@ -21381,6 +21391,13 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
+            AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
+            RemoveProjectRoot(id, root) => {
+                self.confirm_remove_project_root(id.clone(), root.clone(), ctx)
+            }
+            MakeProjectRootPrimary(id, root) => {
+                Self::update_project_config(id, |config| config.make_primary(root), ctx)
+            }
             OpenProjectInNewWindow(id) => {
                 ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.record_opened(id, ctx));
                 ctx.dispatch_global_action("root_view:open_project_in_new_window", id.clone())
@@ -24434,6 +24451,21 @@ impl View for Workspace {
         if self.current_workspace_state.is_native_quit_modal_open {
             stack.add_positioned_overlay_child(
                 ChildView::new(&self.native_modal).finish(),
+                OffsetPositioning::offset_from_parent(
+                    Vector2F::zero(),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::Center,
+                    ChildAnchor::Center,
+                ),
+            );
+        }
+
+        if self
+            .current_workspace_state
+            .is_remove_project_root_dialog_open
+        {
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.remove_project_root_dialog).finish(),
                 OffsetPositioning::offset_from_parent(
                     Vector2F::zero(),
                     ParentOffsetBounds::WindowByPosition,

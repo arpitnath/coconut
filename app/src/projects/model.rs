@@ -167,6 +167,33 @@ impl ProjectsModel {
         Ok(())
     }
 
+    /// Applies `change` to the project's config and saves it when `change` reports a change. Git
+    /// identity includes for roots it drops are removed; the repositories are untouched.
+    pub fn update_config(
+        &mut self,
+        id: &ProjectId,
+        change: impl FnOnce(&mut ProjectConfig) -> bool,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<()> {
+        let mut config = self
+            .projects
+            .get(id)
+            .with_context(|| format!("unknown project {}", id.as_str()))?
+            .clone();
+        let old_roots = config.canonical_roots().to_vec();
+        if !change(&mut config) {
+            return Ok(());
+        }
+        let dropped: Vec<PathBuf> = old_roots
+            .into_iter()
+            .filter(|root| !config.canonical_roots().contains(root))
+            .collect();
+        if config.git.is_some() && !dropped.is_empty() {
+            unset_git_includes(id.as_str(), &dropped, ctx);
+        }
+        self.save(id.clone(), config, ctx)
+    }
+
     /// Removes the project file, its git identity file and the global `includeIf` entries
     /// pointing at it. The repositories are untouched.
     pub fn delete(&mut self, id: &ProjectId, ctx: &mut ModelContext<Self>) -> Result<()> {
@@ -273,6 +300,14 @@ fn remove_git_identity(slug: &str, roots: &[PathBuf], ctx: &mut ModelContext<Pro
         return;
     };
     let _ = std::fs::remove_file(home.join(format!(".coconut/git/{slug}.gitconfig")));
+    unset_git_includes(slug, roots, ctx);
+}
+
+/// Drops the global `includeIf` entries pointing at the project's identity for `roots`.
+fn unset_git_includes(slug: &str, roots: &[PathBuf], ctx: &mut ModelContext<ProjectsModel>) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
     let include_path = git_include_path(slug);
     let includes: Vec<String> = roots.iter().map(|root| git_include_key(root)).collect();
     ctx.spawn(

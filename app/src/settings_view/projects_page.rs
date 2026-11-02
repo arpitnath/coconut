@@ -1,18 +1,14 @@
 use std::path::PathBuf;
 
 use chrono::Utc;
-use pathfinder_geometry::vector::vec2f;
-use warp_core::ui::theme::Fill;
 use warp_util::path::user_friendly_path;
 use warpui::elements::{
-    Align, ChildAnchor, ChildView, Container, CrossAxisAlignment, Element, Expanded, Flex,
-    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Stack,
-    Text,
+    ChildView, Container, CrossAxisAlignment, Element, Expanded, Flex, MouseStateHandle,
+    ParentElement, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
-use warpui::keymap::{FixedBinding, Keystroke};
 use warpui::ui_components::button::ButtonVariant;
-use warpui::ui_components::components::{UiComponent, UiComponentStyles};
+use warpui::ui_components::components::UiComponent;
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use super::SettingsSection;
@@ -21,31 +17,10 @@ use super::settings_page::{
     SettingsWidget,
 };
 use crate::appearance::Appearance;
-use crate::projects::{ProjectId, ProjectsModel, Role, format_last_opened};
-use crate::ui_components::dialog::{Dialog, dialog_styles};
-use crate::view_components::action_button::{
-    ActionButton, DangerPrimaryTheme, KeystrokeSource, NakedTheme,
+use crate::projects::{
+    ConfirmDialog, ConfirmDialogEvent, ProjectId, ProjectsModel, Role, format_last_opened,
 };
 use crate::workspace::WorkspaceAction;
-
-const DIALOG_WIDTH: f32 = 460.;
-
-pub(crate) fn init(app: &mut AppContext) {
-    use warpui::keymap::macros::*;
-
-    app.register_fixed_bindings([
-        FixedBinding::new(
-            "escape",
-            DeleteProjectDialogAction::Cancel,
-            id!(DeleteProjectDialog::ui_name()),
-        ),
-        FixedBinding::new(
-            "enter",
-            DeleteProjectDialogAction::Confirm,
-            id!(DeleteProjectDialog::ui_name()),
-        ),
-    ]);
-}
 
 struct ProjectRow {
     id: ProjectId,
@@ -58,13 +33,16 @@ struct ProjectRow {
     open_in_new_window_mouse_state: MouseStateHandle,
     reveal_mouse_state: MouseStateHandle,
     delete_mouse_state: MouseStateHandle,
+    add_root_mouse_state: MouseStateHandle,
+    /// Make primary and Remove buttons, per root.
+    root_mouse_states: Vec<(MouseStateHandle, MouseStateHandle)>,
 }
 
 /// Settings page listing saved projects with open, reveal and delete.
 pub struct ProjectsPageView {
     page: PageType<Self>,
     rows: Vec<ProjectRow>,
-    delete_dialog: ViewHandle<DeleteProjectDialog>,
+    delete_dialog: ViewHandle<ConfirmDialog>,
     pending_delete: Option<ProjectId>,
 }
 
@@ -79,10 +57,10 @@ impl ProjectsPageView {
             me.rows = Self::rows(ctx);
             ctx.notify();
         });
-        let delete_dialog = ctx.add_typed_action_view(DeleteProjectDialog::new);
+        let delete_dialog = ctx.add_typed_action_view(|ctx| ConfirmDialog::new("Delete", ctx));
         ctx.subscribe_to_view(&delete_dialog, |me, _, event, ctx| {
             let pending = me.pending_delete.take();
-            if let (DeleteProjectDialogEvent::Confirm, Some(id)) = (event, pending)
+            if let (ConfirmDialogEvent::Confirm, Some(id)) = (event, pending)
                 && let Err(err) =
                     ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.delete(&id, ctx))
             {
@@ -118,6 +96,8 @@ impl ProjectsPageView {
                 open_in_new_window_mouse_state: Default::default(),
                 reveal_mouse_state: Default::default(),
                 delete_mouse_state: Default::default(),
+                add_root_mouse_state: Default::default(),
+                root_mouse_states: config.roots.iter().map(|_| Default::default()).collect(),
             })
             .collect()
     }
@@ -154,8 +134,12 @@ impl TypedActionView for ProjectsPageView {
                     return;
                 };
                 self.pending_delete = Some(id.clone());
-                self.delete_dialog
-                    .update(ctx, |dialog, _| dialog.project_name = name);
+                self.delete_dialog.update(ctx, |dialog, _| {
+                    dialog.set_text(
+                        format!("Delete project {name}?"),
+                        "Its config file is removed; the repository is untouched.".into(),
+                    )
+                });
                 ctx.focus(&self.delete_dialog);
                 ctx.notify();
             }
@@ -195,17 +179,70 @@ impl ProjectsWidget {
                     .with_style(Properties::default().weight(Weight::Semibold))
                     .finish(),
             );
-        for root in &row.roots {
-            details.add_child(
-                Text::new_inline(
-                    user_friendly_path(&root.to_string_lossy(), home).into_owned(),
-                    font,
-                    size,
-                )
-                .with_color(sub_color.into())
-                .finish(),
-            );
+        for (index, (root, (primary_state, remove_state))) in
+            row.roots.iter().zip(&row.root_mouse_states).enumerate()
+        {
+            let mut line = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_child(
+                    Text::new_inline(
+                        user_friendly_path(&root.to_string_lossy(), home).into_owned(),
+                        font,
+                        size,
+                    )
+                    .with_color(sub_color.into())
+                    .finish(),
+                );
+            if index > 0 {
+                let (id, path) = (row.id.clone(), root.clone());
+                line.add_child(
+                    Self::button(
+                        "Make primary",
+                        ButtonVariant::Text,
+                        primary_state.clone(),
+                        appearance,
+                    )
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(WorkspaceAction::MakeProjectRootPrimary(
+                            id.clone(),
+                            path.clone(),
+                        ))
+                    })
+                    .finish(),
+                );
+                let (id, path) = (row.id.clone(), root.clone());
+                line.add_child(
+                    Self::button(
+                        "Remove",
+                        ButtonVariant::Text,
+                        remove_state.clone(),
+                        appearance,
+                    )
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(WorkspaceAction::RemoveProjectRoot(
+                            id.clone(),
+                            path.clone(),
+                        ))
+                    })
+                    .finish(),
+                );
+            }
+            details.add_child(line.finish());
         }
+        let id = row.id.clone();
+        details.add_child(
+            Self::button(
+                "Add root…",
+                ButtonVariant::Text,
+                row.add_root_mouse_state.clone(),
+                appearance,
+            )
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(WorkspaceAction::AddProjectRoot(id.clone()))
+            })
+            .finish(),
+        );
         let role = match &row.last_opened {
             Some(last_opened) => format!("{} · {last_opened}", row.role.label()),
             None => row.role.label().to_string(),
@@ -335,104 +372,5 @@ impl SettingsPageMeta for ProjectsPageView {
 impl From<ViewHandle<ProjectsPageView>> for SettingsPageViewHandle {
     fn from(view_handle: ViewHandle<ProjectsPageView>) -> Self {
         SettingsPageViewHandle::Projects(view_handle)
-    }
-}
-
-enum DeleteProjectDialogEvent {
-    Confirm,
-    Cancel,
-}
-
-#[derive(Debug)]
-enum DeleteProjectDialogAction {
-    Confirm,
-    Cancel,
-}
-
-struct DeleteProjectDialog {
-    cancel_button: ViewHandle<ActionButton>,
-    confirm_button: ViewHandle<ActionButton>,
-    project_name: String,
-}
-
-impl DeleteProjectDialog {
-    fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let cancel_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new("Cancel", NakedTheme).on_click(|ctx| {
-                ctx.dispatch_typed_action(DeleteProjectDialogAction::Cancel);
-            })
-        });
-        let enter_keystroke = Keystroke::parse("enter").expect("Valid keystroke");
-        let confirm_button = ctx.add_typed_action_view(|ctx| {
-            ActionButton::new("Delete", DangerPrimaryTheme)
-                .with_keybinding(KeystrokeSource::Fixed(enter_keystroke), ctx)
-                .on_click(|ctx| {
-                    ctx.dispatch_typed_action(DeleteProjectDialogAction::Confirm);
-                })
-        });
-        Self {
-            cancel_button,
-            confirm_button,
-            project_name: String::new(),
-        }
-    }
-}
-
-impl Entity for DeleteProjectDialog {
-    type Event = DeleteProjectDialogEvent;
-}
-
-impl View for DeleteProjectDialog {
-    fn ui_name() -> &'static str {
-        "DeleteProjectDialog"
-    }
-
-    fn on_focus(&mut self, _focus_ctx: &warpui::FocusContext, ctx: &mut ViewContext<Self>) {
-        ctx.focus_self();
-    }
-
-    fn render(&self, app: &AppContext) -> Box<dyn Element> {
-        let appearance = Appearance::as_ref(app);
-        let cancel_button = Container::new(ChildView::new(&self.cancel_button).finish())
-            .with_margin_right(12.)
-            .finish();
-        let dialog = Dialog::new(
-            format!("Delete project {}?", self.project_name),
-            Some("Its config file is removed; the repository is untouched.".into()),
-            UiComponentStyles {
-                width: Some(DIALOG_WIDTH),
-                ..dialog_styles(appearance)
-            },
-        )
-        .with_bottom_row_child(cancel_button)
-        .with_bottom_row_child(ChildView::new(&self.confirm_button).finish())
-        .build()
-        .finish();
-
-        let mut stack = Stack::new();
-        stack.add_positioned_child(
-            dialog,
-            OffsetPositioning::offset_from_parent(
-                vec2f(0., 0.),
-                ParentOffsetBounds::WindowByPosition,
-                ParentAnchor::Center,
-                ChildAnchor::Center,
-            ),
-        );
-        Container::new(Align::new(stack.finish()).finish())
-            .with_background_color(Fill::blur().into())
-            .with_corner_radius(app.windows().window_corner_radius())
-            .finish()
-    }
-}
-
-impl TypedActionView for DeleteProjectDialog {
-    type Action = DeleteProjectDialogAction;
-
-    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
-        match action {
-            DeleteProjectDialogAction::Confirm => ctx.emit(DeleteProjectDialogEvent::Confirm),
-            DeleteProjectDialogAction::Cancel => ctx.emit(DeleteProjectDialogEvent::Cancel),
-        }
     }
 }

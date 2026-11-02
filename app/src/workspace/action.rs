@@ -792,6 +792,12 @@ pub enum WorkspaceAction {
     OpenProject(crate::projects::ProjectId),
     /// Open a new window holding a new group for the project.
     OpenProjectInNewWindow(crate::projects::ProjectId),
+    /// Pick a folder and append it to the project's roots.
+    AddProjectRoot(crate::projects::ProjectId),
+    /// Ask to remove a root (as written in the project file) from the project.
+    RemoveProjectRoot(crate::projects::ProjectId, std::path::PathBuf),
+    /// Make a root (as written in the project file) the project's primary root.
+    MakeProjectRootPrimary(crate::projects::ProjectId, std::path::PathBuf),
     /// Open the native folder picker for the repo field in the new-worktree modal.
     OpenNewWorktreeRepoPicker,
     /// Create a new worktree in the given repo using the default worktree tab config.
@@ -1030,6 +1036,9 @@ impl WorkspaceAction {
             | OpenNewWorktreeModal
             | NewProject
             | OpenProjectInNewWindow(_)
+            | AddProjectRoot(_)
+            | RemoveProjectRoot(..)
+            | MakeProjectRootPrimary(..)
             | OpenNewWorktreeRepoPicker
             | OpenWorktreeInRepo { .. }
             | OpenWorktreeAddRepoPicker

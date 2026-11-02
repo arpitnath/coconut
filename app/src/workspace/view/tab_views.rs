@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use warpui::platform::FilePickerConfiguration;
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
 
 use super::left_panel::LeftPanelAction;
@@ -7,9 +8,14 @@ use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
+use crate::menu::{MenuItem, MenuItemFields, SubMenu};
 use crate::pane_group::{CodePane, PaneGroup};
-use crate::projects::{ProjectConfig, ProjectId, ProjectsModel, root_for_path};
+use crate::projects::{
+    ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
+};
+use crate::search::files::search_item::root_label;
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
+use crate::workspace::WorkspaceAction;
 use crate::workspace::tab_group::TabGroupId;
 
 impl Workspace {
@@ -371,6 +377,124 @@ impl Workspace {
             return path;
         }
         dunce::canonicalize(&path).unwrap_or(path)
+    }
+
+    /// "Add root…", "Remove root ▸" and "Make primary ▸" for a project group's header menu.
+    pub(super) fn project_root_menu_items(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<MenuItem<WorkspaceAction>> {
+        let Some(id) = self
+            .tab_groups
+            .get(&group_id)
+            .and_then(|group| group.project.clone())
+        else {
+            return Vec::new();
+        };
+        let Some(config) = ProjectsModel::as_ref(ctx).get(&id) else {
+            return Vec::new();
+        };
+        let mut items = vec![
+            MenuItemFields::new("Add root…")
+                .with_on_select_action(WorkspaceAction::AddProjectRoot(id.clone()))
+                .into_item(),
+        ];
+        let others = config.roots.iter().skip(1);
+        if config.roots.len() > 1 {
+            let submenu = |label: &str, action: fn(ProjectId, PathBuf) -> WorkspaceAction| {
+                MenuItem::Submenu {
+                    fields: MenuItemFields::new(label),
+                    menu: SubMenu::new(
+                        others
+                            .clone()
+                            .map(|root| {
+                                MenuItemFields::new(root_label(root))
+                                    .with_on_select_action(action(id.clone(), root.clone()))
+                                    .into_item()
+                            })
+                            .collect(),
+                    ),
+                }
+            };
+            items.push(submenu("Remove root", WorkspaceAction::RemoveProjectRoot));
+            items.push(submenu(
+                "Make primary",
+                WorkspaceAction::MakeProjectRootPrimary,
+            ));
+        }
+        items
+    }
+
+    pub(super) fn build_remove_project_root_dialog(
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<ConfirmDialog> {
+        let dialog = ctx.add_typed_action_view(|ctx| ConfirmDialog::new("Remove", ctx));
+        ctx.subscribe_to_view(&dialog, |me, _, event, ctx| {
+            me.current_workspace_state
+                .is_remove_project_root_dialog_open = false;
+            let pending = me.pending_root_removal.take();
+            match (event, pending) {
+                (ConfirmDialogEvent::Confirm, Some((id, root))) => {
+                    Self::update_project_config(&id, |config| config.remove_root(&root), ctx)
+                }
+                (ConfirmDialogEvent::Confirm, None) | (ConfirmDialogEvent::Cancel, _) => {}
+            }
+            ctx.notify();
+        });
+        dialog
+    }
+
+    /// Opens the folder picker and appends the picked folder to the project's roots.
+    pub(super) fn add_project_root(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        ctx.open_file_picker(
+            move |result, ctx| {
+                let Some(path) = result.ok().and_then(|paths| paths.into_iter().next()) else {
+                    return;
+                };
+                let path = PathBuf::from(path);
+                Self::update_project_config(&id, |config| config.add_root(path), ctx);
+            },
+            FilePickerConfiguration::new().folders_only(),
+        );
+    }
+
+    /// Asks before removing `root` from the project; the repository itself is untouched.
+    pub(super) fn confirm_remove_project_root(
+        &mut self,
+        id: ProjectId,
+        root: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(project) = ProjectsModel::as_ref(ctx).get(&id).map(|c| c.name.clone()) else {
+            return;
+        };
+        let name = root_label(&root);
+        self.remove_project_root_dialog.update(ctx, |dialog, _| {
+            dialog.set_text(
+                format!("Remove {name} from {project}?"),
+                "The folder leaves the project; the repository is untouched.".into(),
+            )
+        });
+        self.pending_root_removal = Some((id, root));
+        self.current_workspace_state
+            .is_remove_project_root_dialog_open = true;
+        ctx.focus(&self.remove_project_root_dialog);
+        ctx.notify();
+    }
+
+    /// Saves a change to the project's config through the model, so open groups and the watcher
+    /// pick it up.
+    pub(super) fn update_project_config(
+        id: &ProjectId,
+        change: impl FnOnce(&mut ProjectConfig) -> bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Err(err) = ProjectsModel::handle(ctx)
+            .update(ctx, |model, ctx| model.update_config(id, change, ctx))
+        {
+            log::warn!("Failed to save project {}: {err:#}", id.as_str());
+        }
     }
 
     /// The slug and config of the project the group is bound to.
