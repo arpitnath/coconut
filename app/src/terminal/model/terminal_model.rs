@@ -33,8 +33,8 @@ use super::super::{AltScreen, BlockList};
 use super::ansi::{BootstrappedValue, InputBufferValue, Mode, PendingHook};
 
 use super::block::{
-    AgentInteractionMetadata, Block, BlockId, BlockMetadata, BlockSize, BlockState,
-    BlocklistEnvVarMetadata, SerializedBlock,
+    Block, BlockId, BlockMetadata, BlockSize, BlockState, BlocklistEnvVarMetadata,
+    SerializedBlock, SerializedBlockListItem,
 };
 use super::blockgrid::BlockGrid;
 use super::blocks::{ActiveBlockCompletion, BlockFilter};
@@ -55,8 +55,6 @@ use super::secrets::{RespectObfuscatedSecrets, SecretAndHandle};
 use super::selection::ScrollDelta;
 use super::session::{BootstrapSessionType, InBandCommandOutputReceiver, SessionId};
 use super::{Secret, SecretHandle};
-use crate::ai::ambient_agents::AmbientAgentTaskId;
-use crate::ai::blocklist::SerializedBlockListItem;
 use crate::terminal::available_shells::AvailableShell;
 use crate::terminal::block_filter::BlockFilterQuery;
 use crate::terminal::block_list_element::GridType;
@@ -81,7 +79,6 @@ use crate::terminal::model::index::VisibleRow;
 use crate::terminal::model::iterm_image::{ITermImage, ITermImageMetadata};
 use crate::terminal::model::secrets::ObfuscateSecrets;
 use crate::terminal::model::session::SessionInfo;
-use crate::terminal::shared_session::ai_agent::encode_agent_response_event;
 use crate::terminal::shared_session::{SharedSessionSource, SharedSessionStatus};
 use crate::terminal::shell::{ShellName, ShellType};
 use crate::terminal::ssh::util::{InteractiveSshCommand, SshLoginState};
@@ -99,10 +96,8 @@ const TITLE_STACK_MAX_DEPTH: usize = 4096;
 pub enum ConversationTranscriptViewerStatus {
     /// Loading conversation data from the server.
     Loading,
-    /// Viewing a local conversation (not from ambient agent).
+    /// Viewing a local conversation.
     ViewingLocalConversation,
-    /// Viewing an ambient agent conversation with the associated task ID.
-    ViewingAmbientConversation(AmbientAgentTaskId),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1280,17 +1275,6 @@ impl TerminalModel {
         self.ordered_terminal_events_for_shared_session_tx = None;
     }
 
-    fn ai_metadata_to_protocol(metadata: &AgentInteractionMetadata) -> AICommandMetadata {
-        AICommandMetadata {
-            tool_call_id: metadata
-                .requested_command_action_id()
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            // Any command with a long-running control state is considered agent-monitored.
-            is_agent_monitored: metadata.long_running_control_state().is_some(),
-        }
-    }
-
     pub fn set_write_to_pty_events_for_shared_session_tx(&mut self, tx: Sender<Vec<u8>>) {
         self.write_to_pty_events_for_shared_session_tx = Some(tx);
     }
@@ -1311,63 +1295,6 @@ impl TerminalModel {
 
     pub fn clear_write_to_pty_events_for_shared_session_tx(&mut self) {
         self.write_to_pty_events_for_shared_session_tx = None;
-    }
-
-    /// Sends an Agent ResponseEvent to viewers if this session is shared.
-    /// The participant_id should be the ID of the participant who initiated the query.
-    /// The forked_from_conversation_token is used for forked conversations to help viewers
-    /// link the new server-assigned token to an existing conversation from historical replay.
-    pub fn send_agent_response_for_shared_session(
-        &mut self,
-        response: &warp_multi_agent_api::ResponseEvent,
-        response_initiator: Option<ParticipantId>,
-        forked_from_conversation_token: Option<String>,
-    ) {
-        // We should always have a response initiator for shared sessions,
-        // but if we don't we should still send the response event to the viewers
-        // (as opposed to completely failing and skipping the send).
-        if response_initiator.is_none() {
-            report_error!(anyhow::anyhow!(
-                "No response initiator tracked for agent response event."
-            ));
-        }
-
-        if self.shared_session_status().is_sharer() {
-            if let Some(tx) = &self.ordered_terminal_events_for_shared_session_tx {
-                let encoded = encode_agent_response_event(response);
-                if let Err(e) = tx.try_send(OrderedTerminalEventType::AgentResponseEvent {
-                    response_initiator,
-                    response_event: encoded,
-                    forked_from_conversation_token,
-                }) {
-                    log::warn!("Failed to send OrderedTerminalEventType::AgentResponseEvent: {e}");
-                }
-            }
-        } else {
-            log::debug!("Not sharing this session; ignoring agent response event");
-        }
-    }
-
-    pub fn send_agent_conversation_replay_started_for_shared_session(&mut self) {
-        if self.shared_session_status().is_sharer()
-            && let Some(tx) = &self.ordered_terminal_events_for_shared_session_tx
-            && let Err(e) = tx.try_send(OrderedTerminalEventType::AgentConversationReplayStarted)
-        {
-            log::warn!(
-                "Failed to send OrderedTerminalEventType::AgentConversationReplayStarted: {e}"
-            );
-        }
-    }
-
-    pub fn send_agent_conversation_replay_ended_for_shared_session(&mut self) {
-        if self.shared_session_status().is_sharer()
-            && let Some(tx) = &self.ordered_terminal_events_for_shared_session_tx
-            && let Err(e) = tx.try_send(OrderedTerminalEventType::AgentConversationReplayEnded)
-        {
-            log::warn!(
-                "Failed to send OrderedTerminalEventType::AgentConversationReplayEnded: {e}"
-            );
-        }
     }
 
     /// Signal to viewers that the Cloud Mode Setup V2 phase is complete and no
@@ -1430,34 +1357,9 @@ impl TerminalModel {
         )
     }
 
-    pub fn ambient_agent_task_id(&self) -> Option<AmbientAgentTaskId> {
-        if let Some(ConversationTranscriptViewerStatus::ViewingAmbientConversation(task_id)) =
-            &self.conversation_transcript_viewer_status
-        {
-            return Some(*task_id);
-        }
-        self.shared_session_source
-            .as_ref()
-            .and_then(|s| s.orchestrator_task_id())
-            .and_then(|s| s.parse().ok())
-    }
-
-    /// Model-only portion of the "is this a cloud agent conversation?" check used for display
-    /// purposes (e.g. the cloud agent icon). Callers holding a [`TerminalView`] should use
-    /// [`TerminalView::is_cloud_agent_session`], which also accounts for the ambient agent view
-    /// model.
-    ///
-    /// This intentionally keys off cloud-execution (ambient agent) semantics — a shared
-    /// *ambient* session or viewing an ambient conversation — NOT the mere presence of an
-    /// orchestrator task id. A manually shared *local* (`User`) session carries a
-    /// `source_task_id` sidecar but is not a cloud agent conversation, so it must fall through
-    /// here (see QUALITY-726).
+    /// Whether this model shows a shared ambient (cloud) agent session.
     pub fn is_cloud_agent_conversation(&self) -> bool {
         self.is_shared_ambient_agent_session()
-            || matches!(
-                self.conversation_transcript_viewer_status.as_ref(),
-                Some(ConversationTranscriptViewerStatus::ViewingAmbientConversation(_))
-            )
     }
 
     /// Loads the provided scrollback into the model.
@@ -1785,18 +1687,10 @@ impl TerminalModel {
     pub fn start_command_execution_for_shared_session(
         &mut self,
         participant_id: ParticipantId,
-        agent_metadata: Option<AgentInteractionMetadata>,
     ) -> StartCommandOutcome {
         let outcome = self.start_command_execution_for_kind(CommandStartKind::SharedSession);
         if !outcome.is_accepted() {
             return outcome;
-        }
-
-        // If this command has AI metadata, attach it to the active block.
-        if let Some(ai_metadata) = &agent_metadata {
-            self.block_list
-                .active_block_mut()
-                .set_agent_interaction_mode(ai_metadata.clone());
         }
 
         // TODO (suraj): add participant ID to active block metadata.
@@ -1806,25 +1700,10 @@ impl TerminalModel {
         if let Some(tx) = &self.ordered_terminal_events_for_shared_session_tx
             && let Err(e) = tx.try_send(OrderedTerminalEventType::CommandExecutionStarted {
                 participant_id,
-                ai_metadata: agent_metadata.as_ref().map(Self::ai_metadata_to_protocol),
+                ai_metadata: None,
             })
         {
             log::warn!("Failed to send OrderedTerminalEventType::CommandExecutionStarted: {e}");
-        }
-        outcome
-    }
-
-    /// Starts the command execution (per `Self::start_command_execution`) and additionally sets
-    /// the given `ai_metadata` on the active block.
-    pub fn start_command_execution_with_ai_metadata(
-        &mut self,
-        agent_metadata: AgentInteractionMetadata,
-    ) -> StartCommandOutcome {
-        let outcome = self.start_command_execution_for_kind(CommandStartKind::UserOrQueued);
-        if outcome.is_accepted() {
-            self.block_list
-                .active_block_mut()
-                .set_agent_interaction_mode(agent_metadata);
         }
         outcome
     }
@@ -2403,23 +2282,6 @@ impl TerminalModel {
 
     /// Takes accumulated typeahead that should be inserted into a front-end input editor.
     pub fn take_typeahead_for_input(&mut self) -> Option<(String, CharOffset)> {
-        let completed_block_index = self.block_list.prev_matching_block_from_index(
-            BlockFilter {
-                include_hidden: true,
-                include_background: false,
-            },
-            self.block_list.active_block_index(),
-        );
-        let was_entered_during_agent_requested_command =
-            completed_block_index.is_some_and(|index| {
-                self.block_list
-                    .block_at(index)
-                    .is_some_and(|block| block.agent_interaction_metadata().is_some())
-            });
-        if was_entered_during_agent_requested_command {
-            return None;
-        }
-
         let (typeahead, previously_inserted) =
             self.block_list.early_output_mut().advance_typeahead()?;
         Some((typeahead.to_owned(), previously_inserted))

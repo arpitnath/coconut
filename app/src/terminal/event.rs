@@ -108,13 +108,6 @@ pub enum Event {
     /// the running program. The shell stores these characters, inserts them into its internal line
     /// buffer, and re-echoes them after Precmd.
     Typeahead,
-    /// Emitted when the agent is tagged in or out of the active block.
-    /// Users "Tag an agent in" when they ask the agent to take over a long running command
-    /// that was started outside of a conversation (and they tag the agent out when they take control back).
-    AgentTaggedInChanged {
-        block_id: BlockId,
-        is_tagged_in: bool,
-    },
     Handler(HandlerEvent),
     /// Carries non-UGC lifecycle diagnostics to the model dispatcher for telemetry.
     LifecycleRecovery(LifecycleRecoveryRecord),
@@ -340,9 +333,6 @@ pub struct UserBlockCompleted {
     /// Forced secrets to be obfuscated as well.
     pub output_truncated_with_obfuscated_secrets: Lazy<String, BlockList>,
 
-    /// `true` if the block was run as a requested command or was part of a CLI subagent interaction.
-    pub was_part_of_agent_interaction: bool,
-
     /// Time that we started the command grid (i.e. immediately after the user
     /// hit enter).
     pub started_at: Option<Instant>,
@@ -364,7 +354,6 @@ impl UserBlockCompleted {
         command_with_obfuscated_secrets: Lazy<String, BlockList>,
         output_truncated: Lazy<String, BlockList>,
         output_truncated_with_obfuscated_secrets: Lazy<String, BlockList>,
-        was_part_of_agent_interaction: bool,
         started_at: Option<Instant>,
         num_output_lines: u64,
         num_output_lines_truncated: u64,
@@ -376,7 +365,6 @@ impl UserBlockCompleted {
             command_with_obfuscated_secrets,
             output_truncated,
             output_truncated_with_obfuscated_secrets,
-            was_part_of_agent_interaction,
             started_at,
             num_output_lines,
             num_output_lines_truncated,
@@ -393,7 +381,6 @@ impl UserBlockCompleted {
         command_with_obfuscated_secrets: String,
         output_truncated: String,
         output_truncated_with_obfuscated_secrets: String,
-        was_part_of_agent_interaction: bool,
         started_at: Option<Instant>,
         num_output_lines: u64,
         num_output_lines_truncated: u64,
@@ -405,7 +392,6 @@ impl UserBlockCompleted {
             Lazy::provided(command_with_obfuscated_secrets),
             Lazy::provided(output_truncated),
             Lazy::provided(output_truncated_with_obfuscated_secrets),
-            was_part_of_agent_interaction,
             started_at,
             num_output_lines,
             num_output_lines_truncated,
@@ -461,15 +447,6 @@ impl Debug for Event {
             Event::PromptUpdated => write!(f, "PromptUpdated"),
             Event::HonorPS1OutOfSync => write!(f, "HonorPS1OutOfSync"),
             Event::Typeahead => write!(f, "Typeahead"),
-            Event::AgentTaggedInChanged {
-                block_id,
-                is_tagged_in,
-            } => {
-                write!(
-                    f,
-                    "AgentTaggedInChanged(block_id: {block_id:?}, is_tagged_in: {is_tagged_in})"
-                )
-            }
             Event::Handler(handler_event) => write!(f, "Handler({handler_event:?}))"),
             Event::LifecycleRecovery(record) => write!(f, "LifecycleRecovery({record:?})"),
             Event::RemoteServerReady { session_id } => {

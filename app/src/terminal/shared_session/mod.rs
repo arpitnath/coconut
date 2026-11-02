@@ -20,7 +20,6 @@ pub mod participant_avatar_view;
 pub mod permissions_manager;
 pub mod presence_manager;
 pub mod render_util;
-pub mod replay_agent_conversations;
 pub mod role_change_modal;
 mod selections;
 pub mod settings;

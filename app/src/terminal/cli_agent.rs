@@ -20,7 +20,6 @@ use warp_util::path::EscapeChar;
 use warpui::{AppContext, SingletonEntity};
 
 use crate::code_review::diff_types::{AgentReviewCommentBatch, DiffSetHunk};
-use crate::ai::blocklist::CLAUDE_ORANGE;
 use crate::code::editor::line::EditorLineLocation;
 use crate::code_review::comments::AttachedReviewCommentTarget;
 use crate::ui_components::icons::Icon;
@@ -29,6 +28,14 @@ use crate::workspaces::user_workspaces::UserWorkspaces;
 /// UID for the Uber team.
 /// See https://warp.metabaseapp.com/dashboard/1454?team_id=46347
 const UBER_TEAM_UID: &str = "BdVbYjy9LRZcZrYBemSfAF";
+
+/// Claude brand orange color
+pub(crate) const CLAUDE_ORANGE: ColorU = ColorU {
+    r: 0xD9,
+    g: 0x77,
+    b: 0x57,
+    a: 0xFF,
+};
 
 /// Gemini brand blue color
 pub(crate) const GEMINI_BLUE: ColorU = ColorU {
