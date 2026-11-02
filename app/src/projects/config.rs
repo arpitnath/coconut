@@ -163,12 +163,9 @@ impl ProjectConfig {
         initial_directory: &mut Option<PathBuf>,
         env_vars: &mut HashMap<OsString, OsString>,
     ) {
-        let inside_root = initial_directory.as_deref().is_some_and(|dir| {
-            let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            self.canonical_roots
-                .iter()
-                .any(|root| dir.starts_with(root))
-        });
+        let inside_root = initial_directory
+            .as_deref()
+            .is_some_and(|dir| root_for_path(&self.canonical_roots, dir).is_some());
         if !inside_root && let Some(primary) = self.primary_root() {
             *initial_directory = Some(primary.to_path_buf());
         }
@@ -183,6 +180,20 @@ impl ProjectConfig {
             .chain([("COCONUT_PROJECT".into(), slug.into())])
             .collect()
     }
+}
+
+/// Index of the root containing `path`, comparing canonical forms; the deepest root wins when
+/// roots nest.
+pub fn root_for_path(roots: &[PathBuf], path: &Path) -> Option<usize> {
+    let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = canonical(path);
+    roots
+        .iter()
+        .enumerate()
+        .map(|(index, root)| (index, canonical(root)))
+        .filter(|(_, root)| path.starts_with(root))
+        .max_by_key(|(_, root)| root.components().count())
+        .map(|(index, _)| index)
 }
 
 pub(super) fn expand_tilde(path: &Path) -> PathBuf {

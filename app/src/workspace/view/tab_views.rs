@@ -8,7 +8,7 @@ use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::pane_group::{CodePane, PaneGroup};
-use crate::projects::{ProjectConfig, ProjectId, ProjectsModel};
+use crate::projects::{ProjectConfig, ProjectId, ProjectsModel, root_for_path};
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::tab_group::TabGroupId;
 
@@ -358,6 +358,19 @@ impl Workspace {
             .and_then(|project| ProjectsModel::as_ref(app).get(project))
             .map(|config| config.canonical_roots().to_vec())
             .unwrap_or_default()
+    }
+
+    /// `path` in the canonical form of the active Editor view root containing it, so the file
+    /// tree reveals it under that root; unchanged outside every root.
+    pub(super) fn path_under_editor_root(&self, path: PathBuf, ctx: &ViewContext<Self>) -> PathBuf {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return path;
+        };
+        let roots = &tab.pane_group.as_ref(ctx).editor_roots;
+        if root_for_path(roots, &path).is_none() {
+            return path;
+        }
+        dunce::canonicalize(&path).unwrap_or(path)
     }
 
     /// The slug and config of the project the group is bound to.

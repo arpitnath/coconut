@@ -137,3 +137,41 @@ fn applies_project_env_to_terminals() {
     config.apply_to_terminal("x", &mut dir, &mut env);
     assert_eq!(dir, Some(PathBuf::from("/a")));
 }
+
+#[test]
+fn root_for_path_picks_the_containing_root() {
+    let roots = vec![PathBuf::from("/src/api"), PathBuf::from("/src/web")];
+    assert_eq!(
+        root_for_path(&roots, Path::new("/src/web/app/main.ts")),
+        Some(1)
+    );
+    assert_eq!(root_for_path(&roots, Path::new("/src/api")), Some(0));
+    assert_eq!(root_for_path(&roots, Path::new("/src/apiary/x")), None);
+    assert_eq!(root_for_path(&roots, Path::new("/elsewhere")), None);
+    assert_eq!(root_for_path(&[], Path::new("/src/api")), None);
+}
+
+#[test]
+fn root_for_path_prefers_the_deepest_root() {
+    let roots = vec![PathBuf::from("/src"), PathBuf::from("/src/api/vendor")];
+    assert_eq!(
+        root_for_path(&roots, Path::new("/src/api/vendor/lib.rs")),
+        Some(1)
+    );
+    assert_eq!(
+        root_for_path(&roots, Path::new("/src/api/main.rs")),
+        Some(0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn root_for_path_resolves_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dunce::canonicalize(dir.path()).unwrap().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    let link = real.with_file_name("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(root_for_path(&[real.clone()], &link.join("sub")), Some(0));
+    assert_eq!(root_for_path(&[link], &real.join("sub")), Some(0));
+}

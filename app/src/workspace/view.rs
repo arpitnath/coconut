@@ -8153,6 +8153,18 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         let in_editor_view = self.prepare_editor_view_for_file_open(ctx);
+        let source = match source {
+            CodeSource::Link {
+                path,
+                range_start,
+                range_end,
+            } if in_editor_view => CodeSource::Link {
+                path: self.path_under_editor_root(path, ctx),
+                range_start,
+                range_end,
+            },
+            source => source,
+        };
         let layout = if in_editor_view {
             EditorLayout::SplitPane
         } else {
