@@ -33,6 +33,8 @@ pub mod inline_diff;
 pub mod language_server_shutdown_manager;
 #[cfg(not(target_family = "wasm"))]
 pub mod lsp_logs;
+#[cfg(not(target_family = "wasm"))]
+pub mod multi_buffer;
 
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -138,6 +140,8 @@ pub fn init(app: &mut AppContext) {
     self::file_tree::init(app);
     #[cfg(not(target_family = "wasm"))]
     self::find_references_view::init(app);
+    #[cfg(not(target_family = "wasm"))]
+    self::multi_buffer::init(app);
 }
 
 /// The diff that results from editing a file.
