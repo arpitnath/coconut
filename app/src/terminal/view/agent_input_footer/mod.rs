@@ -2537,7 +2537,7 @@ impl View for AgentInputFooter {
             let terminal_model = self.terminal_model.lock();
             (
                 terminal_model.shared_session_status().clone(),
-                super::is_in_cloud_context(&terminal_model),
+                is_in_cloud_context(&terminal_model),
                 is_conversation_transcript_context(self.terminal_view_id, &terminal_model, app),
                 self.cloud_routing_indicator_view(&terminal_model, app),
             )
