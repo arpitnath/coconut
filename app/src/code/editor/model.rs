@@ -321,6 +321,8 @@ pub struct CodeEditorModel {
     lazy_layout_initialized: bool,
     /// Whether syntax parsing should be bootstrapped from the latest full buffer content.
     pending_syntax_tree_bootstrap: bool,
+    /// Version produced by the last whole-buffer replacement, whose layout stays async.
+    replaced_version: Option<BufferVersion>,
     /// Pending debounced diff recompute.
     diff_debounce: Option<AbortHandle>,
 }
@@ -480,6 +482,7 @@ impl CodeEditorModel {
             lazy_layout_enabled,
             lazy_layout_initialized,
             pending_syntax_tree_bootstrap: false,
+            replaced_version: None,
             diff_debounce: None,
         }
     }
@@ -1665,7 +1668,8 @@ impl CodeEditorModel {
                     delay_rendering.edits.push((delta.clone(), *buffer_version));
                     delay_rendering.should_autoscroll = *should_autoscroll;
                 } else {
-                    self.render_state.update(ctx, move |render_state, _| {
+                    let lay_out_now = self.replaced_version != Some(*buffer_version);
+                    self.render_state.update(ctx, move |render_state, ctx| {
                         render_state.add_pending_edit(delta.clone(), *buffer_version);
                         match should_autoscroll {
                             ShouldAutoscroll::Yes => render_state.request_autoscroll(),
@@ -1673,6 +1677,9 @@ impl CodeEditorModel {
                                 render_state.request_vertical_autoscroll()
                             }
                             ShouldAutoscroll::No => (),
+                        }
+                        if lay_out_now {
+                            render_state.flush_small_layouts(ctx);
                         }
                     });
                 }
@@ -1683,6 +1690,7 @@ impl CodeEditorModel {
                 });
             }
             BufferEvent::ContentReplaced { buffer_version } => {
+                self.replaced_version = Some(*buffer_version);
                 // Skip delay rendering for test environments. They expect rendering to happen synchronously
                 if cfg!(test) {
                     return;
@@ -1749,7 +1757,7 @@ impl CodeEditorModel {
                     self.set_interaction_state(InteractionState::Editable, ctx);
                 }
 
-                self.render_state.update(ctx, move |render_state, _| {
+                self.render_state.update(ctx, move |render_state, ctx| {
                     render_state.update_selection(selections, *buffer_version);
                     match should_autoscroll {
                         AutoScrollBehavior::Selection => render_state.request_autoscroll(),
@@ -1758,6 +1766,7 @@ impl CodeEditorModel {
                         }
                         AutoScrollBehavior::None => (),
                     }
+                    render_state.flush_small_layouts(ctx);
                 });
 
                 self.update_cursor_line_highlights(ctx);
