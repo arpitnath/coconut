@@ -304,6 +304,24 @@ impl LspServerModel {
         self.pending_restart.as_ref().map(|_| self.crash_count)
     }
 
+    /// Short status: "restarting (n of 3)", "reinstalling", "failed: <reason>", or the state's
+    /// name.
+    pub fn status_text(&self) -> String {
+        if self.reinstalling {
+            return "reinstalling".to_string();
+        }
+        if let Some(attempt) = self.pending_restart_attempt() {
+            return format!("restarting ({attempt} of {MAX_AUTO_RESTARTS})");
+        }
+        match &self.server_state {
+            LspState::Failed { error } => format!("failed: {error}"),
+            LspState::Stopped { .. }
+            | LspState::Starting
+            | LspState::Stopping { .. }
+            | LspState::Available { .. } => self.server_state.name().to_string(),
+        }
+    }
+
     /// Crashes in a row; zero until the server first crashes or after a manual restart.
     pub fn crash_count(&self) -> u32 {
         self.crash_count

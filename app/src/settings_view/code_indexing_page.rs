@@ -156,6 +156,7 @@ struct LspServerRowMouseStates {
 struct ServerRowMouseStates {
     restart: MouseStateHandle,
     reinstall: MouseStateHandle,
+    disable: MouseStateHandle,
 }
 
 /// What is known about how a registry server is installed.
@@ -169,14 +170,26 @@ enum ServerInstallStatus {
     },
 }
 
-/// The most notable state among a server's running instances.
-fn running_label(state: &LspState) -> (u8, &'static str) {
+/// How notable a running instance's state is; the most notable one labels the row.
+fn running_rank(state: &LspState) -> u8 {
     match state {
-        LspState::Failed { .. } => (3, "Failed"),
-        LspState::Starting => (2, "Starting"),
-        LspState::Available { .. } => (1, "Running"),
-        LspState::Stopping { .. } | LspState::Stopped { .. } => (0, "Stopped"),
+        LspState::Failed { .. } => 3,
+        LspState::Starting => 2,
+        LspState::Available { .. } => 1,
+        LspState::Stopping { .. } | LspState::Stopped { .. } => 0,
     }
+}
+
+/// Every running instance of `id`, across project roots.
+fn server_instances(id: ServerId, app: &AppContext) -> Vec<ModelHandle<LspServerModel>> {
+    let lsp_manager = LspManagerModel::as_ref(app);
+    lsp_manager
+        .workspace_roots()
+        .filter_map(|root| lsp_manager.servers_for_workspace(root))
+        .flatten()
+        .filter(|server| server.as_ref(app).server_type() == id)
+        .cloned()
+        .collect()
 }
 
 #[derive(Clone)]
@@ -600,6 +613,8 @@ pub enum CodeIndexingPageAction {
     },
     /// Restart every running instance of a server.
     RestartLanguageServer(ServerId),
+    /// Stop a server and disable it for every project it runs in.
+    DisableLanguageServer(ServerId),
     /// Delete the data-dir install of a server and install it again.
     ReinstallLanguageServer(ServerId),
 }
@@ -746,17 +761,24 @@ impl TypedActionView for CodeIndexingPageView {
                 ctx.notify();
             }
             CodeIndexingPageAction::RestartLanguageServer(id) => {
-                let lsp_manager = LspManagerModel::as_ref(ctx);
-                let instances: Vec<ModelHandle<LspServerModel>> = lsp_manager
-                    .workspace_roots()
-                    .filter_map(|root| lsp_manager.servers_for_workspace(root))
-                    .flatten()
-                    .filter(|server| server.as_ref(ctx).server_type() == *id)
-                    .cloned()
-                    .collect();
-                for server in instances {
+                for server in server_instances(*id, ctx) {
                     server.update(ctx, |server, ctx| server.restart(ctx));
                 }
+            }
+            CodeIndexingPageAction::DisableLanguageServer(id) => {
+                let roots: Vec<PathBuf> = server_instances(*id, ctx)
+                    .iter()
+                    .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf())
+                    .collect();
+                for root in roots {
+                    LspManagerModel::handle(ctx).update(ctx, |manager, ctx| {
+                        manager.remove_server(&root, *id, ctx);
+                    });
+                    PersistedWorkspace::handle(ctx).update(ctx, |workspace, _| {
+                        workspace.disable_lsp_server_for_path(&root, *id);
+                    });
+                }
+                ctx.notify();
             }
             CodeIndexingPageAction::ReinstallLanguageServer(id) => {
                 #[cfg(feature = "local_fs")]
@@ -1292,7 +1314,6 @@ impl CodePageWidget {
     ) -> Box<dyn Element> {
         let ui_builder = appearance.ui_builder();
         let theme = appearance.theme();
-        let lsp_manager = LspManagerModel::as_ref(app);
         let home_dir = dirs::home_dir().and_then(|home| home.to_str().map(str::to_owned));
         let mut content = Flex::column().with_spacing(SUB_SECTION_MARGIN);
 
@@ -1327,13 +1348,13 @@ impl CodePageWidget {
                 .get(idx)
                 .cloned()
                 .unwrap_or_default();
-            let running = lsp_manager
-                .workspace_roots()
-                .filter_map(|root| lsp_manager.servers_for_workspace(root))
-                .flatten()
-                .filter(|server| server.as_ref(app).server_type() == id)
-                .map(|server| running_label(server.as_ref(app).state()))
-                .max();
+            let running = server_instances(id, app)
+                .iter()
+                .map(|server| {
+                    let server = server.as_ref(app);
+                    (running_rank(server.state()), server.status_text())
+                })
+                .max_by_key(|(rank, _)| *rank);
             let install_label = match view.server_statuses.get(&id) {
                 None | Some(ServerInstallStatus::Checking) => "Checking...".to_string(),
                 Some(ServerInstallStatus::Installing) => "Installing...".to_string(),
@@ -1349,7 +1370,7 @@ impl CodePageWidget {
                     }
                 }
             };
-            let status_line = match running {
+            let status_line = match &running {
                 Some((_, label)) => format!("{label} · {install_label}"),
                 None => install_label,
             };
@@ -1403,6 +1424,23 @@ impl CodePageWidget {
                 .with_spacing(8.)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center);
             if running.is_some() {
+                buttons.add_child(
+                    ui_builder
+                        .button(ButtonVariant::Secondary, mouse_states.disable)
+                        .with_style(UiComponentStyles {
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .with_text_label("Disable for this project".to_owned())
+                        .build()
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(
+                                CodeIndexingPageAction::DisableLanguageServer(id),
+                            );
+                        })
+                        .finish(),
+                );
                 buttons.add_child(
                     ui_builder
                         .button(ButtonVariant::Secondary, mouse_states.restart)
