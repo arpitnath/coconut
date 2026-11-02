@@ -985,7 +985,9 @@ fn handle_terminal_view_event(
                     return;
                 }
 
-                group.close_pane(pane_id, ctx);
+                if !group.respawn_last_shell(pane_id, ctx) {
+                    group.close_pane(pane_id, ctx);
+                }
             }
             Event::CloseRequested => {
                 group.close_pane_with_confirmation(pane_id, ctx);

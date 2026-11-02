@@ -6943,20 +6943,32 @@ impl Workspace {
         for tab in &tabs {
             self.open_project_default_tab(group_id, tab, ctx);
         }
+        self.sync_tab_projects(ctx);
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
     }
 
     /// Points each tab's pane group at its group's project so splits pick up the project
-    /// environment, including tabs that moved into or out of a project group.
+    /// environment, including tabs that moved into or out of a project group. Default Terminal
+    /// views respawn their shell on exit.
     fn sync_tab_projects(&self, ctx: &mut ViewContext<Self>) {
         for tab in &self.tabs {
             let project = tab
                 .group_id
                 .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
-            if tab.pane_group.as_ref(ctx).project() != project.as_ref() {
-                tab.pane_group
-                    .update(ctx, |pane_group, _| pane_group.set_project(project));
+            let respawn = !tab.is_closable()
+                && match tab.kind {
+                    ViewKind::Terminal => true,
+                    ViewKind::Editor | ViewKind::Review => false,
+                };
+            let pane_group = tab.pane_group.as_ref(ctx);
+            if pane_group.project() != project.as_ref()
+                || pane_group.respawns_last_shell() != respawn
+            {
+                tab.pane_group.update(ctx, |pane_group, _| {
+                    pane_group.set_project(project);
+                    pane_group.set_respawn_last_shell(respawn);
+                });
             }
         }
     }

@@ -842,6 +842,8 @@ pub struct PaneGroup {
 
     /// Project whose directory and environment new terminals in this tab start with.
     project: Option<ProjectId>,
+    /// Respawns the shell instead of closing the tab when the last terminal pane exits.
+    respawn_last_shell: bool,
 
     // We are only holding one instance of share modal view in the pane group and
     // update it with the correct terminal model and size info when triggered by
@@ -3104,6 +3106,7 @@ impl PaneGroup {
             child_agent_origin: None,
             custom_title: None,
             project: None,
+            respawn_last_shell: false,
         };
 
         // Notify any restored panes that they belong to this pane group.
@@ -7016,6 +7019,31 @@ impl PaneGroup {
 
     pub fn set_project(&mut self, project: Option<ProjectId>) {
         self.project = project;
+    }
+
+    pub fn respawns_last_shell(&self) -> bool {
+        self.respawn_last_shell
+    }
+
+    pub fn set_respawn_last_shell(&mut self, respawn: bool) {
+        self.respawn_last_shell = respawn;
+    }
+
+    /// Replaces the exited shell of the group's only pane with a fresh one. Returns false when the
+    /// pane should close as usual.
+    fn respawn_last_shell(&mut self, pane_id: PaneId, ctx: &mut ViewContext<Self>) -> bool {
+        if !self.respawn_last_shell || self.panes.visible_pane_count() != 1 {
+            return false;
+        }
+        let (pane, _) = self.create_terminal_pane_data(
+            None,
+            HashMap::new(),
+            IsSharedSessionCreator::No,
+            None,
+            None,
+            ctx,
+        );
+        self.replace_pane(pane_id, pane, false, ctx)
     }
 
     pub fn active_session_view(&self, ctx: &AppContext) -> Option<ViewHandle<TerminalView>> {
