@@ -143,19 +143,31 @@ impl WarpTheme {
     }
 
     pub fn ui_warning_color(&self) -> ColorU {
-        ColorU::new(194, 128, 0, 255)
+        self.semantic
+            .map_or(ColorU::new(194, 128, 0, 255), |s| s.warning)
     }
 
     pub fn ui_error_color(&self) -> ColorU {
-        ColorU::new(188, 54, 42, 255)
+        self.semantic
+            .map_or(ColorU::new(188, 54, 42, 255), |s| s.error)
     }
 
     pub fn ui_yellow_color(&self) -> ColorU {
-        ColorU::new(229, 160, 26, 255)
+        self.semantic
+            .map_or(ColorU::new(229, 160, 26, 255), |s| s.warning)
     }
 
     pub fn ui_green_color(&self) -> ColorU {
-        ColorU::new(28, 160, 90, 255)
+        self.semantic
+            .map_or(ColorU::new(28, 160, 90, 255), |s| s.success)
+    }
+
+    /// Colour for unsaved or modified indicators.
+    pub fn modified_color(&self) -> Fill {
+        self.semantic.map_or_else(
+            || self.sub_text_color(self.background()),
+            |s| Fill::Solid(s.modified),
+        )
     }
 
     pub fn outline(&self) -> Fill {
@@ -333,7 +345,10 @@ impl WarpTheme {
     }
 
     pub fn failed_block_color(&self) -> Fill {
-        Fill::Solid(self.terminal_colors().normal.red.into())
+        Fill::Solid(
+            self.semantic
+                .map_or_else(|| self.terminal_colors().normal.red.into(), |s| s.error),
+        )
     }
 
     pub fn active_ui_detail(&self) -> Fill {
@@ -405,6 +420,9 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_red(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.error;
+        }
         self.ansi_fg(AnsiColorIdentifier::Red.to_ansi_color(&self.terminal_colors().normal))
     }
 
@@ -413,10 +431,16 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_blue(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.info;
+        }
         self.ansi_fg(AnsiColorIdentifier::Blue.to_ansi_color(&self.terminal_colors().normal))
     }
 
     pub fn ansi_fg_green(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.success;
+        }
         self.ansi_fg(AnsiColorIdentifier::Green.to_ansi_color(&self.terminal_colors().normal))
     }
 
@@ -425,6 +449,9 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_yellow(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.warning;
+        }
         self.ansi_fg(AnsiColorIdentifier::Yellow.to_ansi_color(&self.terminal_colors().normal))
     }
 

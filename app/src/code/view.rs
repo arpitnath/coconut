@@ -2086,9 +2086,7 @@ impl CodeView {
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
                     .with_main_axis_size(MainAxisSize::Min);
                 if has_unsaved {
-                    let dot_color = appearance
-                        .theme()
-                        .sub_text_color(appearance.theme().background());
+                    let dot_color = appearance.theme().modified_color();
                     title_row.add_child(
                         Container::new(render_unsaved_changes_icon(dot_color.into()))
                             .with_margin_right(4.)
@@ -2127,9 +2125,7 @@ impl CodeView {
                 let title_text =
                     render_pane_header_title_text(title, appearance, ClipConfig::start());
                 if has_unsaved {
-                    let dot_color = appearance
-                        .theme()
-                        .sub_text_color(appearance.theme().background());
+                    let dot_color = appearance.theme().modified_color();
                     let mut row = Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_main_axis_size(MainAxisSize::Min);

@@ -1440,6 +1440,20 @@ impl CodeEditorModel {
 
     pub fn syntax_highlighting_color_map(ctx: &AppContext) -> ColorMap {
         let appearance = Appearance::as_ref(ctx);
+        if let Some(syntax) = appearance.theme().syntax() {
+            return ColorMap {
+                keyword_color: syntax.keyword,
+                function_color: syntax.function,
+                string_color: syntax.string,
+                type_color: syntax.type_,
+                number_color: syntax.number,
+                comment_color: syntax.comment,
+                property_color: syntax.property,
+                tag_color: syntax.tag,
+                punctuation_color: syntax.punctuation,
+                variable_color: Some(syntax.variable),
+            };
+        }
         let colors = appearance.theme().terminal_colors();
         let normal = colors.normal;
         let bright = colors.bright;
@@ -1454,6 +1468,8 @@ impl CodeEditorModel {
             comment_color: AnsiColorIdentifier::Black.to_ansi_color(&bright).into(),
             property_color: AnsiColorIdentifier::Blue.to_ansi_color(&normal).into(),
             tag_color: AnsiColorIdentifier::Red.to_ansi_color(&normal).into(),
+            punctuation_color: AnsiColorIdentifier::Black.to_ansi_color(&bright).into(),
+            variable_color: None,
         }
     }
 

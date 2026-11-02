@@ -612,6 +612,46 @@ pub struct TextColors {
     pub muted: ColorU,
 }
 
+/// Named syntax highlighting colours for the code editor.
+#[derive(Serialize, Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct SyntaxPalette {
+    #[serde(with = "hex_color")]
+    pub keyword: ColorU,
+    #[serde(with = "hex_color")]
+    pub function: ColorU,
+    #[serde(with = "hex_color")]
+    pub string: ColorU,
+    #[serde(with = "hex_color")]
+    pub number: ColorU,
+    #[serde(with = "hex_color")]
+    pub variable: ColorU,
+    #[serde(rename = "type", with = "hex_color")]
+    pub type_: ColorU,
+    #[serde(with = "hex_color")]
+    pub comment: ColorU,
+    #[serde(with = "hex_color")]
+    pub property: ColorU,
+    #[serde(with = "hex_color")]
+    pub tag: ColorU,
+    #[serde(with = "hex_color")]
+    pub punctuation: ColorU,
+}
+
+/// Status colours the UI uses for success, warning, error, info and modified states.
+#[derive(Serialize, Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct SemanticColors {
+    #[serde(with = "hex_color")]
+    pub success: ColorU,
+    #[serde(with = "hex_color")]
+    pub warning: ColorU,
+    #[serde(with = "hex_color")]
+    pub error: ColorU,
+    #[serde(with = "hex_color")]
+    pub info: ColorU,
+    #[serde(with = "hex_color")]
+    pub modified: ColorU,
+}
+
 #[derive(Serialize, Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct WarpTheme {
     background: Fill,
@@ -633,6 +673,12 @@ pub struct WarpTheme {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<TextColors>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    syntax: Option<SyntaxPalette>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semantic: Option<SemanticColors>,
 
     // If name is None, we construct the name by processing the theme .yaml file name
     name: Option<String>,
@@ -660,6 +706,8 @@ impl WarpTheme {
             background_image,
             surfaces: None,
             text: None,
+            syntax: None,
+            semantic: None,
             name,
         }
     }
@@ -675,6 +723,20 @@ impl WarpTheme {
 
     pub fn with_text(mut self, text: TextColors) -> Self {
         self.text = Some(text);
+        self
+    }
+
+    pub fn with_syntax(mut self, syntax: SyntaxPalette) -> Self {
+        self.syntax = Some(syntax);
+        self
+    }
+
+    pub fn syntax(&self) -> Option<&SyntaxPalette> {
+        self.syntax.as_ref()
+    }
+
+    pub fn with_semantic(mut self, semantic: SemanticColors) -> Self {
+        self.semantic = Some(semantic);
         self
     }
 

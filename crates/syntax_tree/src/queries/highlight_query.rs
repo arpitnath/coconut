@@ -20,6 +20,9 @@ pub struct ColorMap {
     pub comment_color: ColorU,
     pub property_color: ColorU,
     pub tag_color: ColorU,
+    pub punctuation_color: ColorU,
+    /// `None` leaves variables in the default text colour.
+    pub variable_color: Option<ColorU>,
 }
 
 /// Query for retrieving syntax highlighting information on the tokens.
@@ -95,7 +98,8 @@ fn convert_capture_name_to_color(name: &str, color_map: &ColorMap) -> Option<Col
         Some("comment") => Some(color_map.comment_color),
         Some("property") => Some(color_map.property_color),
         Some("tag") => Some(color_map.tag_color),
-        Some("punctuation") => Some(color_map.comment_color),
+        Some("punctuation") => Some(color_map.punctuation_color),
+        Some("variable") => color_map.variable_color,
         _ => None,
     }
 }

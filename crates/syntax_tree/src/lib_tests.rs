@@ -26,6 +26,8 @@ fn color_map() -> ColorMap {
         comment_color: c,
         property_color: c,
         tag_color: c,
+        punctuation_color: c,
+        variable_color: None,
     }
 }
 
