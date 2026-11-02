@@ -807,16 +807,19 @@ impl CodeEditorView {
     }
 
     fn escape(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.completion.is_active() {
-            self.close_completions(ctx);
+        let completion_open = self.completion.is_open();
+        self.close_completions(ctx);
+        if completion_open {
             return;
         }
-        if self.signature_help.is_active() {
-            self.close_signature_help(ctx);
+        let signature_help_open = self.signature_help.shown().is_some();
+        self.close_signature_help(ctx);
+        if signature_help_open {
             return;
         }
-        if self.code_actions.is_active() {
-            self.close_code_actions(ctx);
+        let code_actions_open = self.code_actions.is_open();
+        self.close_code_actions(ctx);
+        if code_actions_open {
             return;
         }
 
@@ -2287,7 +2290,7 @@ impl CodeEditorView {
         }
     }
 
-    fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
         if self.code_actions.is_active() {
             self.code_actions.close();
             ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
@@ -2378,7 +2381,7 @@ impl CodeEditorView {
         }
     }
 
-    fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
         if self.signature_help.is_active() {
             self.signature_help.close();
             ctx.emit(CodeEditorEvent::SignatureHelpChanged);
@@ -2512,7 +2515,7 @@ impl CodeEditorView {
         }
     }
 
-    fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
         if self.completion.is_active() {
             self.completion.close();
             ctx.emit(CodeEditorEvent::CompletionMenuChanged);

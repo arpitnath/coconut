@@ -945,14 +945,26 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.completion_request.take() {
             previous.abort();
         }
+        self.completion_request = self.send_completion_request(request, ctx);
+        if self.completion_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_completions(ctx));
+        }
+    }
+
+    fn send_completion_request(
+        &mut self,
+        request: CompletionRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
         let (Some(lsp_server), Some(file_path)) = (
             self.lsp_server.clone(),
             self.file_path().map(Path::to_path_buf),
         ) else {
-            return;
+            return None;
         };
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
-            return;
+            return None;
         }
         let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
         self.editor
@@ -970,7 +982,7 @@ impl LocalCodeEditorView {
             Ok(future) => future,
             Err(error) => {
                 log::debug!("Completion not requested: {error}");
-                return;
+                return None;
             }
         };
 
@@ -989,7 +1001,7 @@ impl LocalCodeEditorView {
                 editor.show_completions(id, items, is_incomplete, ctx)
             });
         });
-        self.completion_request = Some(handle);
+        Some(handle)
     }
 
     /// Resolves the selected completion item after a short pause, so documentation and edits the
@@ -1036,6 +1048,7 @@ impl LocalCodeEditorView {
         self.completion_resolve = Some((key, handle));
     }
 
+    /// Sends the request, or closes the editor's pending signature help state when it cannot be sent.
     fn request_signature_help(
         &mut self,
         request: SignatureHelpRequest,
@@ -1044,14 +1057,26 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.signature_help_request.take() {
             previous.abort();
         }
+        self.signature_help_request = self.send_signature_help_request(request, ctx);
+        if self.signature_help_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_signature_help(ctx));
+        }
+    }
+
+    fn send_signature_help_request(
+        &mut self,
+        request: SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
         let (Some(lsp_server), Some(file_path)) = (
             self.lsp_server.clone(),
             self.file_path().map(Path::to_path_buf),
         ) else {
-            return;
+            return None;
         };
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
-            return;
+            return None;
         }
         let triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
         self.editor.update(ctx, |editor, _| {
@@ -1070,7 +1095,7 @@ impl LocalCodeEditorView {
             Ok(future) => future,
             Err(error) => {
                 log::debug!("Signature help not requested: {error}");
-                return;
+                return None;
             }
         };
 
@@ -1087,7 +1112,7 @@ impl LocalCodeEditorView {
             me.editor
                 .update(ctx, |editor, ctx| editor.show_signature_help(id, help, ctx));
         });
-        self.signature_help_request = Some(handle);
+        Some(handle)
     }
 
     /// Above the call when there is room, so it never covers the completion menu below.
@@ -1183,15 +1208,27 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.code_actions_request.take() {
             previous.abort();
         }
+        self.code_actions_request = self.send_code_actions_request(request, ctx);
+        if self.code_actions_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_code_actions(ctx));
+        }
+    }
+
+    fn send_code_actions_request(
+        &mut self,
+        request: CodeActionsRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
         let (Some(lsp_server), Some(file_path)) = (
             self.lsp_server.clone(),
             self.file_path().map(Path::to_path_buf),
         ) else {
-            return;
+            return None;
         };
         let server = lsp_server.as_ref(ctx);
         if !server.is_ready_for_requests() {
-            return;
+            return None;
         }
         let position = self
             .editor
@@ -1218,7 +1255,7 @@ impl LocalCodeEditorView {
             Ok(future) => future,
             Err(error) => {
                 log::debug!("Code actions not requested: {error}");
-                return;
+                return None;
             }
         };
 
@@ -1236,7 +1273,7 @@ impl LocalCodeEditorView {
                 editor.show_code_actions(id, actions, ctx)
             });
         });
-        self.code_actions_request = Some(handle);
+        Some(handle)
     }
 
     /// Applies the action's edits to this file. Edits to other files are reported, not applied,
