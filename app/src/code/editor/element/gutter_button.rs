@@ -54,7 +54,7 @@ pub(super) trait GutterButton {
     fn icon(&self) -> Icon;
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AddAsContextButton {
     is_enabled: bool,
 }

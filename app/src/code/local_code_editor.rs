@@ -396,12 +396,11 @@ impl LocalCodeEditorView {
             CodeEditorEvent::UnifiedDiffComputed => {
                 ctx.emit(LocalCodeEditorEvent::DiffAccepted);
             }
-            CodeEditorEvent::ContentChanged { origin, .. } => {
+            CodeEditorEvent::ContentChanged { origin, deltas } => {
                 me.update_diff_hunk_gutter_buttons(ctx);
 
-                // Clear cached diagnostics/decorations on any content change. This is to avoid showing stale diagnostics while we are waiting for new diagnostics.
-                if !me.processed_diagnostics.is_empty() || !me.diagnostic_decorations.is_empty() {
-                    me.clear_diagnostics(ctx);
+                if !me.processed_diagnostics.is_empty() || !me.lint_diagnostics.is_empty() {
+                    me.shift_diagnostics(deltas, ctx);
                 }
                 let _ = me.lint_debounce_tx.try_send(());
 

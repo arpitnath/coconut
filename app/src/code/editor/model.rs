@@ -40,7 +40,7 @@ use warp_editor::content::buffer::{
     InitialBufferState, SelectionOffsets, ShouldAutoscroll, ToBufferCharOffset, ToBufferPoint,
     VimInsertPoint,
 };
-use warp_editor::content::edit::EditDelta;
+use warp_editor::content::edit::{EditDelta, PreciseDelta};
 use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
@@ -207,6 +207,7 @@ pub enum CodeEditorModelEvent {
     SyntaxHighlightingUpdated,
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     SelectionChanged,
     UnifiedDiffComputed(Rc<DiffResult>),
@@ -1676,7 +1677,10 @@ impl CodeEditorModel {
                     });
                 }
 
-                ctx.emit(CodeEditorModelEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorModelEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: delta.precise_deltas.clone().into(),
+                });
             }
             BufferEvent::ContentReplaced { buffer_version } => {
                 // Skip delay rendering for test environments. They expect rendering to happen synchronously

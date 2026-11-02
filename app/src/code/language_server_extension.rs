@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use lsp::{HoverContents, LspServerLogLevel, MarkupKind};
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use num_traits::SaturatingSub;
@@ -6,6 +8,7 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::WarpTheme;
 use warp_core::ui::theme::color::internal_colors;
 use warp_editor::content::buffer::InitialBufferState;
+use warp_editor::content::edit::PreciseDelta;
 use warp_editor::render::element::VerticalExpansionBehavior;
 use warp_editor::render::model::Decoration;
 use warpui::elements::{
@@ -127,6 +130,28 @@ impl PendingSections {
     }
 }
 
+/// `range` after `replaced` is overwritten by `inserted` chars, or `None` once the edit removes it.
+fn shift_range(
+    range: Range<usize>,
+    replaced: Range<usize>,
+    inserted: usize,
+) -> Option<Range<usize>> {
+    let shift = |offset: usize| offset - replaced.len() + inserted;
+    if range.end <= replaced.start {
+        return Some(range);
+    }
+    if range.start >= replaced.end {
+        return Some(shift(range.start)..shift(range.end));
+    }
+    let start = range.start.min(replaced.start);
+    let end = if range.end > replaced.end {
+        shift(range.end)
+    } else {
+        replaced.start + inserted
+    };
+    (start < end).then_some(start..end)
+}
+
 impl LocalCodeEditorView {
     /// Refresh diagnostics from the LSP server.
     /// This updates the cached processed diagnostics and creates decorations for the editor.
@@ -135,8 +160,39 @@ impl LocalCodeEditorView {
         self.processed_diagnostics = self.compute_processed_diagnostics(ctx);
         self.processed_diagnostics
             .extend(self.lint_diagnostics.iter().cloned());
+        self.update_diagnostic_decorations(ctx);
+    }
 
-        // Convert processed diagnostics to decorations.
+    /// Moves the cached diagnostics along with an edit so they stay on their text until the next
+    /// publish or lint result replaces them.
+    pub(super) fn shift_diagnostics(
+        &mut self,
+        deltas: &[PreciseDelta],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        for delta in deltas {
+            let replaced = delta.replaced_range.start.as_usize().saturating_sub(1)
+                ..delta.replaced_range.end.as_usize().saturating_sub(1);
+            let inserted = delta.resolved_length().as_usize();
+            for diagnostics in [&mut self.processed_diagnostics, &mut self.lint_diagnostics] {
+                diagnostics.retain_mut(|diagnostic| {
+                    let Some(range) = shift_range(
+                        diagnostic.start.as_usize()..diagnostic.end.as_usize(),
+                        replaced.clone(),
+                        inserted,
+                    ) else {
+                        return false;
+                    };
+                    diagnostic.start = range.start.into();
+                    diagnostic.end = range.end.into();
+                    true
+                });
+            }
+        }
+        self.update_diagnostic_decorations(ctx);
+    }
+
+    fn update_diagnostic_decorations(&mut self, ctx: &mut ViewContext<Self>) {
         let appearance = Appearance::as_ref(ctx);
         let error_color = appearance.theme().ui_error_color();
         let warning_color = appearance.theme().ui_warning_color();
@@ -155,13 +211,6 @@ impl LocalCodeEditorView {
             .collect();
 
         self.diagnostic_decorations = decorations;
-        self.update_editor_decorations(ctx);
-    }
-
-    pub(super) fn clear_diagnostics(&mut self, ctx: &mut ViewContext<Self>) {
-        self.processed_diagnostics.clear();
-        self.lint_diagnostics.clear();
-        self.diagnostic_decorations.clear();
         self.update_editor_decorations(ctx);
     }
 
@@ -632,3 +681,7 @@ impl LocalCodeEditorView {
         .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "language_server_extension_tests.rs"]
+mod tests;

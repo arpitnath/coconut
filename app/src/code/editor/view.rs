@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use ai::diff_validation::DiffDelta;
 use lazy_static::lazy_static;
@@ -22,6 +23,7 @@ use warp_editor::content::buffer::{
     Buffer, BufferEditAction, EditOrigin, InitialBufferState, ToBufferCharOffset as _,
     ToBufferPoint,
 };
+use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
@@ -128,6 +130,7 @@ pub enum CodeEditorEvent {
     },
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     /// Emitted when a unified diff computation completes.
     UnifiedDiffComputed,
@@ -501,8 +504,11 @@ impl CodeEditorView {
         enabled: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        self.display_options.diff_hunk_as_context = Some(AddAsContextButton::new(enabled));
-        ctx.notify();
+        let button = Some(AddAsContextButton::new(enabled));
+        if self.display_options.diff_hunk_as_context != button {
+            self.display_options.diff_hunk_as_context = button;
+            ctx.notify();
+        }
     }
 
     /// Enables the add context button (plus icon) in diff hunks. Only enable this for code review views.
@@ -1422,14 +1428,17 @@ impl CodeEditorView {
                     ctx.notify();
                 }
             }
-            CodeEditorModelEvent::ContentChanged { origin } => {
+            CodeEditorModelEvent::ContentChanged { origin, deltas } => {
                 let typed = self.last_typed_char.take();
                 if origin.from_user() {
                     self.reset_for_editing_change();
                     self.vim_maybe_enforce_cursor_line_cap(ctx);
                     self.update_completions_after_edit(typed, ctx);
                 }
-                ctx.emit(CodeEditorEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: deltas.clone(),
+                });
             }
             CodeEditorModelEvent::UnifiedDiffComputed(_) => {
                 ctx.emit(CodeEditorEvent::UnifiedDiffComputed);
