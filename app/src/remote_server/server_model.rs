@@ -3350,7 +3350,6 @@ impl ServerModel {
             "Handling CreatePr repo={} (request_id={request_id})",
             msg.repo_path
         );
-        let branch = msg.branch;
         let path_future = Self::interactive_path_future(ctx);
         let request_id_for_response = request_id.clone();
         let handle = self.spawn_request_handler(

@@ -4991,6 +4991,17 @@ impl From<AIConversationAutoexecuteMode> for PersistedAutoexecuteMode {
 
 pub use crate::ui_components::agent_status::{ConversationStatus, StatusColorStyle};
 
+impl ConversationStatus {
+    pub fn should_trigger_notification(&self) -> bool {
+        matches!(
+            self,
+            ConversationStatus::Success
+                | ConversationStatus::Blocked { .. }
+                | ConversationStatus::Error
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "conversation_tests.rs"]
 mod tests;

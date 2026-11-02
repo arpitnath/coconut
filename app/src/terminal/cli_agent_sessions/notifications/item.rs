@@ -3,8 +3,6 @@ use instant::Instant;
 use uuid::Uuid;
 use warpui::EntityId;
 
-use crate::ai::agent::conversation::AIConversationId;
-use crate::ai::artifacts::Artifact;
 use crate::terminal::CLIAgent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,24 +40,11 @@ impl NotificationFilter {
     }
 }
 
-/// Identifies the agent that produced a notification, including whether the run was
-/// ambient (cloud) or local. The `is_ambient` flag drives the cloud-lobe rendering in
-/// [`render_agent_avatar`].
-#[derive(Debug, Clone, Copy)]
-#[allow(clippy::upper_case_acronyms)]
-pub enum NotificationSourceAgent {
-    Oz { is_ambient: bool },
-    CLI { agent: CLIAgent, is_ambient: bool },
-}
-
-impl NotificationSourceAgent {}
-
 /// Identifies the conversation or session a notification belongs to.
 /// Used for de-duplication (replacing stale notifications on update)
 /// and cleanup (removing notifications when the source closes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotificationOrigin {
-    Conversation(AIConversationId),
     /// CLI sessions are keyed by terminal view because we only track one session per pane.
     CLISession(EntityId),
 }
@@ -71,14 +56,13 @@ pub struct NotificationItem {
     pub title: String,
     pub message: String,
     pub category: NotificationCategory,
-    pub agent: NotificationSourceAgent,
+    pub agent: CLIAgent,
     /// Whether the user has already seen this notification
     /// (either because they clicked into it or because it was emitted for a conversation
     /// that they've since navigated to).
     pub is_read: bool,
     pub created_at: Instant,
     pub terminal_view_id: EntityId,
-    pub artifacts: Vec<Artifact>,
     /// The git branch associated with this notification's conversation/session.
     /// When present, the notification renders in "rich" layout with a branch header row.
     /// When absent, it falls back to the "simple" layout.
@@ -100,11 +84,10 @@ impl NotificationItem {
         title: String,
         message: String,
         category: NotificationCategory,
-        agent: NotificationSourceAgent,
+        agent: CLIAgent,
         origin: NotificationOrigin,
         is_read: bool,
         terminal_view_id: EntityId,
-        artifacts: Vec<Artifact>,
         branch: Option<String>,
     ) -> Self {
         Self {
@@ -117,7 +100,6 @@ impl NotificationItem {
             is_read,
             created_at: Instant::now(),
             terminal_view_id,
-            artifacts,
             branch,
         }
     }

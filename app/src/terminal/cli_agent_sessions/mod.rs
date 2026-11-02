@@ -1,6 +1,7 @@
 pub mod event;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod notifications;
 pub(crate) mod plugin_manager;
 pub mod registry;
 
