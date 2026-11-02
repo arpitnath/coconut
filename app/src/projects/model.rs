@@ -153,7 +153,16 @@ impl ProjectsModel {
             Err(err) => return Err(err).with_context(|| format!("removing {path:?}")),
         }
         if let Some(config) = self.projects.remove(id) {
-            remove_git_identity(id.as_str(), &config.roots, ctx);
+            let mut roots = config.canonical_roots().to_vec();
+            roots.extend(
+                config
+                    .roots
+                    .iter()
+                    .map(|root| super::config::expand_tilde(root)),
+            );
+            roots.sort();
+            roots.dedup();
+            remove_git_identity(id.as_str(), &roots, ctx);
         }
         ctx.emit(ProjectsModelEvent::Deleted(id.clone()));
         ctx.notify();
@@ -169,7 +178,7 @@ impl ProjectsModel {
         let Some(git) = &config.git else {
             return Ok(());
         };
-        write_git_identity(id.as_str(), &git.user, &config.roots, ctx)
+        write_git_identity(id.as_str(), &git.user, config.canonical_roots(), ctx)
     }
 }
 

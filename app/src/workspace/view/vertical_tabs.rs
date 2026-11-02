@@ -4100,7 +4100,10 @@ fn project_group_subtitle(
             .as_ref(app)
             .active_session_view(app)?;
         let view = view.as_ref(app);
-        if view.current_local_repo_path()? != root.as_path() {
+        let repo_path = view.current_local_repo_path()?;
+        if repo_path != root.as_path()
+            && dunce::canonicalize(repo_path).ok().as_deref() != Some(root.as_path())
+        {
             return None;
         }
         view.current_git_branch(app)

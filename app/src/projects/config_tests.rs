@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 
@@ -56,9 +56,52 @@ fn defaults_role_and_tabs() {
 }
 
 #[test]
-fn expands_tilde_in_roots() {
-    let config = ProjectConfig::from_toml("name = \"x\"\nroots = [\"~/repo\"]\n").unwrap();
-    assert_eq!(config.roots[0], dirs::home_dir().unwrap().join("repo"));
+fn expands_tilde_in_canonical_roots_only() {
+    let config =
+        ProjectConfig::from_toml("name = \"x\"\nroots = [\"~/no-such-coconut-repo\"]\n").unwrap();
+    assert_eq!(config.roots[0], PathBuf::from("~/no-such-coconut-repo"));
+    assert_eq!(
+        config.primary_root(),
+        Some(
+            dirs::home_dir()
+                .unwrap()
+                .join("no-such-coconut-repo")
+                .as_path()
+        )
+    );
+    assert!(
+        config
+            .to_toml()
+            .unwrap()
+            .contains("\"~/no-such-coconut-repo\"")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn canonicalises_symlinked_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let real = dunce::canonicalize(&real).unwrap();
+
+    assert_eq!(canonical_root(&link), real);
+    assert_eq!(canonical_root(&link.join("")), real);
+    assert_eq!(
+        canonical_root(Path::new("/no/such/root")),
+        PathBuf::from("/no/such/root")
+    );
+
+    let config = ProjectConfig::new("x".into(), vec![link.clone()], Role::Develop);
+    assert_eq!(config.roots, [link.clone()]);
+    assert_eq!(config.canonical_roots(), [real.clone()]);
+
+    let mut dir = Some(real.join("sub"));
+    let mut env = HashMap::new();
+    config.apply_to_terminal("x", &mut dir, &mut env);
+    assert_eq!(dir, Some(real.join("sub")));
 }
 
 #[test]

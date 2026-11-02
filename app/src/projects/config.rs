@@ -98,6 +98,8 @@ pub struct ProjectConfig {
     pub agents: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewSection>,
+    #[serde(skip)]
+    canonical_roots: Vec<PathBuf>,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -107,6 +109,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 impl ProjectConfig {
     pub fn new(name: String, roots: Vec<PathBuf>, role: Role) -> Self {
         Self {
+            canonical_roots: roots.iter().map(|root| canonical_root(root)).collect(),
             name,
             roots,
             role,
@@ -120,12 +123,15 @@ impl ProjectConfig {
         }
     }
 
-    /// Parses a project file, expanding `~` in roots.
+    /// Parses a project file. `roots` keeps the written form; comparisons use
+    /// [`Self::canonical_roots`].
     pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
         let mut config: Self = toml::from_str(source)?;
-        for root in &mut config.roots {
-            *root = expand_tilde(root);
-        }
+        config.canonical_roots = config
+            .roots
+            .iter()
+            .map(|root| canonical_root(root))
+            .collect();
         Ok(config)
     }
 
@@ -133,8 +139,13 @@ impl ProjectConfig {
         toml::to_string_pretty(self)
     }
 
+    /// Roots with `~` expanded and symlinks resolved, in the order of `roots`.
+    pub fn canonical_roots(&self) -> &[PathBuf] {
+        &self.canonical_roots
+    }
+
     pub fn primary_root(&self) -> Option<&Path> {
-        self.roots.first().map(PathBuf::as_path)
+        self.canonical_roots.first().map(PathBuf::as_path)
     }
 
     pub fn default_tabs(&self) -> Vec<String> {
@@ -152,9 +163,12 @@ impl ProjectConfig {
         initial_directory: &mut Option<PathBuf>,
         env_vars: &mut HashMap<OsString, OsString>,
     ) {
-        let inside_root = initial_directory
-            .as_deref()
-            .is_some_and(|dir| self.roots.iter().any(|root| dir.starts_with(root)));
+        let inside_root = initial_directory.as_deref().is_some_and(|dir| {
+            let dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            self.canonical_roots
+                .iter()
+                .any(|root| dir.starts_with(root))
+        });
         if !inside_root && let Some(primary) = self.primary_root() {
             *initial_directory = Some(primary.to_path_buf());
         }
@@ -171,8 +185,14 @@ impl ProjectConfig {
     }
 }
 
-fn expand_tilde(path: &Path) -> PathBuf {
+pub(super) fn expand_tilde(path: &Path) -> PathBuf {
     PathBuf::from(shellexpand::tilde(&path.to_string_lossy()).into_owned())
+}
+
+/// `root` with `~` expanded and symlinks resolved; the expanded path when it does not exist.
+fn canonical_root(root: &Path) -> PathBuf {
+    let expanded = expand_tilde(root);
+    dunce::canonicalize(&expanded).unwrap_or(expanded)
 }
 
 /// File-name-safe id for a project name: lowercase ASCII alphanumerics joined by single dashes.
