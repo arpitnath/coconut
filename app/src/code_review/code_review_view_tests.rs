@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use code_types::InsertReviewComment;
 use chrono::Local;
+use code_types::InsertReviewComment;
 use lsp::LspManagerModel;
 use repo_metadata::repositories::DetectedRepositories;
 use warp_core::ui::appearance::Appearance;
@@ -15,13 +15,13 @@ use warpui::{App, ViewHandle};
 
 use super::*;
 use crate::NotebookKeybindings;
-use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::ai::request_usage_model::AIRequestUsageModel;
 use crate::auth::AuthStateProvider;
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor::view::{CodeEditorRenderOptions, CodeEditorView};
 use crate::code::local_code_editor::LocalCodeEditorView;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::code_review::GlobalCodeReviewModel;
 use crate::code_review::comments::{
     AttachedReviewComment, AttachedReviewCommentTarget, CommentId, CommentOrigin,

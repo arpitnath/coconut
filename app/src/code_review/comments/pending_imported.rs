@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 use std::path::PathBuf;
 
-use code_types::ReviewCommentThreadItem;
 use chrono::{DateTime, Local};
+use code_types::ReviewCommentThreadItem;
 
 use super::comment::{ImportedCommentDetails, LineDiffContent};
 use crate::code::editor::line::EditorLineLocation;

@@ -1,6 +1,4 @@
-use code_types::{
-    ReviewCommentThread, format_review_comment_thread, group_review_comment_threads,
-};
+use code_types::{ReviewCommentThread, format_review_comment_thread, group_review_comment_threads};
 
 use super::comment::{
     AttachedReviewComment, AttachedReviewCommentTarget, CommentId, CommentOrigin,

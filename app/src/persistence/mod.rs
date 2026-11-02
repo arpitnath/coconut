@@ -23,8 +23,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use ai::project_context::model::ProjectRulePath;
-use code_types::WorkspaceMetadata as CodeWorkspaceMetadata;
 use chrono::{DateTime, Local, Utc};
+use code_types::WorkspaceMetadata as CodeWorkspaceMetadata;
 use instant::Instant;
 use lsp::ServerId;
 #[cfg(any(feature = "local_fs", feature = "integration_tests"))]
@@ -46,7 +46,6 @@ use warpui::{AppContext, Entity, SingletonEntity};
 use self::model::{AgentConversation, AgentConversationData, Project};
 use crate::ai::blocklist::PersistedAIInput;
 use crate::ai::mcp::TemplatableMCPServerInstallation;
-use crate::code::lsp_workspace::EnablementState;
 use crate::app_state::AppState;
 use crate::auth::auth_manager::PersistedCurrentUserInformation;
 use crate::cloud_object::model::actions::ObjectAction;
@@ -54,6 +53,7 @@ use crate::cloud_object::model::generic_string_model::CloudStringObject;
 use crate::cloud_object::{
     CloudObject, CloudObjectMetadata, ObjectIdType, RevisionAndLastEditor, ServerCreationInfo,
 };
+use crate::code::lsp_workspace::EnablementState;
 use crate::drive::folders::CloudFolder;
 use crate::notebooks::CloudNotebook;
 use crate::server::experiments::ServerExperiment;
@@ -70,10 +70,6 @@ use crate::workspaces::workspace::{Workspace as WorkspaceMetadata, WorkspaceUid}
 pub enum PersistenceScope {
     /// The GUI app (and other launch modes that share its database).
     App,
-    /// The `warp-tui` front-end, which keeps its own database so GUI/TUI
-    /// version skew can never migrate a shared database out from under the
-    /// older binary. Cloud sync is the cross-front-end sharing mechanism.
-    Tui,
     RemoteServerDaemon {
         identity_key: String,
     },
@@ -108,10 +104,6 @@ pub enum PersistedDataScope {
     /// The GUI app: everything, including window/tab/block session
     /// restoration and command history.
     Full,
-    /// The `warp-tui` front-end: command history, cloud objects, user profiles,
-    /// and agent/conversation state, but no GUI session restoration or pending
-    /// object actions.
-    TuiFrontend,
     /// The remote server daemon: only codebase index metadata.
     CodebaseIndicesOnly,
 }
@@ -122,15 +114,12 @@ impl PersistedDataScope {
         matches!(self, PersistedDataScope::Full)
     }
 
-    /// Shell-command history consumed by both interactive front-ends.
+    /// Shell-command history.
     fn command_history(self) -> bool {
-        matches!(
-            self,
-            PersistedDataScope::Full | PersistedDataScope::TuiFrontend
-        )
+        matches!(self, PersistedDataScope::Full)
     }
 
-    /// User profiles used to identify cloud-object creators in both interactive frontends.
+    /// User profiles used to identify cloud-object creators.
     fn user_profiles(self) -> bool {
         self != PersistedDataScope::CodebaseIndicesOnly
     }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use code_types::InsertReviewComment;
 use chrono::{DateTime, Local};
+use code_types::InsertReviewComment;
 
 use super::comment::ImportedCommentDetails;
 use super::{PendingImportedReviewComment, PendingImportedReviewCommentTarget};

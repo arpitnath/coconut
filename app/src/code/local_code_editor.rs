@@ -63,9 +63,6 @@ use warpui::{
     ViewHandle, WindowId,
 };
 
-use crate::code::lsp_workspace::{
-    LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
-};
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
 use crate::code::editor::code_actions::CodeActionsRequest;
@@ -77,6 +74,9 @@ use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
+use crate::code::lsp_workspace::{
+    LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
+};
 use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};

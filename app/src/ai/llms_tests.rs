@@ -5,6 +5,7 @@ use std::sync::Arc;
 use warpui::App;
 
 use super::*;
+use crate::LaunchMode;
 use crate::ai::aws_credentials::AwsCredentialRefresher;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::mcp::TemplatableMCPServerManager;
@@ -26,7 +27,6 @@ use crate::workspaces::user_workspaces::{
     TeamContextForOperation, TeamlessScopeForTest, UserWorkspaces,
 };
 use crate::workspaces::workspace::Workspace;
-use crate::{LaunchMode, TuiEntryPoint};
 
 // -- DisableReason::should_clear_preference tests --
 
@@ -1292,6 +1292,8 @@ fn preferences_for_profile_model_tests(ctx: &mut ModelContext<LLMPreferences>) -
 #[cfg(not(target_family = "wasm"))]
 fn with_computer_use_test_context(f: impl FnOnce(&mut App) + 'static) {
     App::test((), |mut app| async move {
+        let _guard =
+            warp_core::features::FeatureFlag::FileBackedExecutionProfiles.override_enabled(true);
         initialize_settings_for_tests(&mut app);
         app.add_singleton_model(|_| ServerApiProvider::new_for_test());
         app.add_singleton_model(|_| AuthStateProvider::new_for_test());
@@ -1304,15 +1306,7 @@ fn with_computer_use_test_context(f: impl FnOnce(&mut App) + 'static) {
         app.add_singleton_model(UpdateManager::mock);
         app.add_singleton_model(|_| TemplatableMCPServerManager::default());
         app.add_singleton_model(|ctx| {
-            AIExecutionProfilesModel::new(
-                &LaunchMode::Tui {
-                    entrypoint: TuiEntryPoint::Interactive {
-                        mount: Box::new(|_| {}),
-                        api_key: None,
-                    },
-                },
-                ctx,
-            )
+            AIExecutionProfilesModel::new(&LaunchMode::new_for_unit_test(), ctx)
         });
         app.add_singleton_model(|ctx| {
             UserWorkspaces::handle(ctx).update(ctx, |workspaces, _| {
@@ -1677,6 +1671,8 @@ fn shared_model_picker_query_orders_filters_and_marks_disabled_choices() {
 #[test]
 fn updating_active_profile_base_model_persists_and_updates_resolution() {
     App::test((), |mut app| async move {
+        let _guard =
+            warp_core::features::FeatureFlag::FileBackedExecutionProfiles.override_enabled(true);
         initialize_settings_for_tests(&mut app);
         app.add_singleton_model(|_| ServerApiProvider::new_for_test());
         app.add_singleton_model(|_| AuthStateProvider::new_for_test());
@@ -1689,15 +1685,7 @@ fn updating_active_profile_base_model_persists_and_updates_resolution() {
         app.add_singleton_model(UpdateManager::mock);
         app.add_singleton_model(|_| TemplatableMCPServerManager::default());
         let profiles = app.add_singleton_model(|ctx| {
-            AIExecutionProfilesModel::new(
-                &LaunchMode::Tui {
-                    entrypoint: TuiEntryPoint::Interactive {
-                        mount: Box::new(|_| {}),
-                        api_key: None,
-                    },
-                },
-                ctx,
-            )
+            AIExecutionProfilesModel::new(&LaunchMode::new_for_unit_test(), ctx)
         });
         let preferences = app.add_singleton_model(preferences_for_profile_model_tests);
         let surface_id = EntityId::new();

@@ -5,12 +5,12 @@ use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use itertools::Itertools as _;
 pub use code_types::{
     CommentSide, InsertReviewComment, InsertedCommentLine, InsertedCommentLocation,
     ReviewCommentThread, ReviewCommentThreadItem, format_review_comment_thread,
     group_review_comment_threads,
 };
+use itertools::Itertools as _;
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumDiscriminants;
 use uuid::Uuid;

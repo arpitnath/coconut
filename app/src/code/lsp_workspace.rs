@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 
-use code_types::WorkspaceMetadata;
 use anyhow::Context;
 use chrono::Utc;
+use code_types::WorkspaceMetadata;
 use itertools::Itertools;
 use lsp::LanguageId;
 #[cfg(feature = "local_fs")]
