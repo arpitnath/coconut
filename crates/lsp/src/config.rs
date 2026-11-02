@@ -109,6 +109,15 @@ impl LspServerConfig {
         self.server_id.to_string()
     }
 
+    /// The candidate that installs and locates this server, with the PATH it starts with.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "local_fs"))]
+    pub(crate) fn candidate(&self) -> (crate::ManifestCandidate, crate::CommandBuilder) {
+        (
+            crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone()),
+            crate::CommandBuilder::new(self.path_env_var.clone()),
+        )
+    }
+
     pub(crate) fn manifest_name(&self) -> &str {
         &self.manifest.name
     }

@@ -39,6 +39,8 @@ use crate::{LspServiceInitializationResult, spawn_lsp_service};
 static NEXT_LANGUAGE_SERVER_ID: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_AUTO_RESTARTS: u32 = 3;
+/// Failed starts in a row after which a data-dir install is deleted and installed again.
+const REINSTALL_AFTER_FAILED_STARTS: u32 = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
 /// Unique identifier for a running language server instance.
@@ -114,6 +116,11 @@ pub struct LspServerModel {
     crash_count: u32,
     last_crash: Option<Instant>,
     pending_restart: Option<SpawnedFutureHandle>,
+    /// Starts in a row that failed before the server came up.
+    failed_starts: u32,
+    /// Set once an automatic reinstall ran; no further one happens until the server starts.
+    reinstall_attempted: bool,
+    reinstalling: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +208,11 @@ fn advertises(capabilities: &lsp_types::ServerCapabilities, capability: LspCapab
     }
 }
 
+/// Whether `failed_starts` failed starts in a row call for deleting and reinstalling the server.
+fn should_reinstall(failed_starts: u32, reinstall_attempted: bool) -> bool {
+    !reinstall_attempted && failed_starts >= REINSTALL_AFTER_FAILED_STARTS
+}
+
 /// Returns the consecutive crash count after a crash `since_last_crash` after the previous one,
 /// and the delay before the next automatic restart, or `None` once the limit is reached.
 fn next_crash(previous_count: u32, since_last_crash: Option<Duration>) -> (u32, Option<Duration>) {
@@ -243,6 +255,9 @@ impl LspServerModel {
             crash_count: 0,
             last_crash: None,
             pending_restart: None,
+            failed_starts: 0,
+            reinstall_attempted: false,
+            reinstalling: false,
         }
     }
 
@@ -277,6 +292,16 @@ impl LspServerModel {
                 .as_ref()
                 .is_some_and(|capabilities| advertises(capabilities, capability))
         })
+    }
+
+    /// Whether the server's install is being deleted and installed again.
+    pub fn is_reinstalling(&self) -> bool {
+        self.reinstalling
+    }
+
+    /// The automatic restart waiting after a crash, as its attempt number.
+    pub fn pending_restart_attempt(&self) -> Option<u32> {
+        self.pending_restart.as_ref().map(|_| self.crash_count)
     }
 
     /// Crashes in a row; zero until the server first crashes or after a manual restart.
@@ -390,13 +415,19 @@ impl LspServerModel {
                                 me.repo_watcher.ensure(&me.config, ctx);
                             }
 
+                            me.failed_starts = 0;
+                            me.reinstall_attempted = false;
                             ctx.emit(LspEvent::Started);
                         }
                         Err(e) => {
                             report_error!(&e);
+                            me.failed_starts += 1;
                             let error = format!("{e:#}");
                             me.server_state = LspState::Failed { error };
                             ctx.emit(LspEvent::Failed(e));
+                            if should_reinstall(me.failed_starts, me.reinstall_attempted) {
+                                me.reinstall(false, ctx);
+                            }
                         }
                     },
                 );
@@ -531,6 +562,84 @@ impl LspServerModel {
 
     #[cfg(target_arch = "wasm32")]
     pub fn restart(&mut self, _ctx: &mut ModelContext<Self>) {}
+
+    /// Deletes the data-dir install, installs the server again and starts it. Automatic
+    /// (`manual` false) only acts on a data-dir install and runs once until the server starts.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "local_fs"))]
+    pub fn reinstall(&mut self, manual: bool, ctx: &mut ModelContext<Self>) {
+        use crate::LanguageServerCandidate as _;
+
+        match &self.server_state {
+            LspState::Failed { .. } | LspState::Stopped { .. } => {}
+            LspState::Starting | LspState::Stopping { .. } | LspState::Available { .. } => {
+                log::debug!(
+                    "Unable to reinstall LSP server in state: {}",
+                    self.server_state.name()
+                );
+                return;
+            }
+        }
+        let name = self.server_name();
+        let previous_error = match &self.server_state {
+            LspState::Failed { error } => error.clone(),
+            _ => String::new(),
+        };
+        if manual {
+            self.reset_crash_tracking();
+            self.failed_starts = 0;
+        }
+        self.reinstall_attempted = true;
+        self.reinstalling = true;
+        self.server_state = LspState::Starting;
+        ctx.emit(LspEvent::Starting);
+        log::info!("Reinstalling LSP server {name}");
+
+        let (candidate, executor) = self.config.candidate();
+        ctx.spawn(
+            async move {
+                if !manual && candidate.install_state(&executor).await != crate::InstallState::DataDir
+                {
+                    return Ok(false);
+                }
+                candidate.remove_installation().await?;
+                let metadata = candidate.fetch_latest_server_metadata().await?;
+                candidate.install(metadata, &executor).await?;
+                Ok::<_, Error>(true)
+            },
+            move |me, result, ctx| {
+                me.reinstalling = false;
+                match result {
+                    Ok(true) => {
+                        log::info!("Reinstalled LSP server {name}; starting it");
+                        me.server_state = LspState::Stopped {
+                            manually_stopped: false,
+                        };
+                        if let Err(e) = me.start(ctx) {
+                            log::warn!("Failed to start reinstalled LSP server {name}: {e}");
+                        }
+                    }
+                    Ok(false) => {
+                        log::info!("LSP server {name} is not installed in the data directory; not reinstalling");
+                        me.server_state = LspState::Failed {
+                            error: previous_error.clone(),
+                        };
+                        ctx.emit(LspEvent::Failed(anyhow::anyhow!(previous_error)));
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to reinstall LSP server {name}: {e:#}");
+                        let error = format!("reinstall failed: {e:#}");
+                        me.server_state = LspState::Failed {
+                            error: error.clone(),
+                        };
+                        ctx.emit(LspEvent::Failed(anyhow::anyhow!(error)));
+                    }
+                }
+            },
+        );
+    }
+
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "local_fs")))]
+    pub fn reinstall(&mut self, _manual: bool, _ctx: &mut ModelContext<Self>) {}
 
     /// Forgets past crashes and cancels any scheduled automatic restart.
     #[cfg(not(target_arch = "wasm32"))]

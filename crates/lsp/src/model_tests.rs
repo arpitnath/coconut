@@ -41,3 +41,10 @@ fn capabilities_follow_the_advertised_providers() {
     assert!(!advertises(&capabilities, LspCapability::Completion));
     assert!(!advertises(&capabilities, LspCapability::Formatting));
 }
+
+#[test]
+fn reinstalls_once_after_three_failed_starts() {
+    assert!(!should_reinstall(2, false));
+    assert!(should_reinstall(3, false));
+    assert!(!should_reinstall(4, true));
+}
