@@ -1,0 +1,108 @@
+use std::fs;
+
+use super::*;
+
+#[test]
+fn every_built_in_manifest_parses() {
+    for (file, source) in BUILT_IN_MANIFESTS {
+        let manifest = ServerManifest::parse(source, Origin::BuiltIn)
+            .unwrap_or_else(|e| panic!("{file}: {e:#}"));
+        assert_eq!(format!("{}.toml", manifest.id), *file);
+        assert!(!manifest.languages.is_empty(), "{file} has no languages");
+    }
+    assert_eq!(
+        ServerRegistry::built_in().servers().len(),
+        BUILT_IN_MANIFESTS.len()
+    );
+}
+
+#[test]
+fn built_ins_keep_todays_commands() {
+    let registry = ServerRegistry::built_in();
+    let pyright = registry.get("pyright").unwrap();
+    assert_eq!(pyright.command, "pyright-langserver");
+    assert_eq!(pyright.args, ["--stdio"]);
+    assert_eq!(
+        pyright.install,
+        Install::Npm {
+            packages: vec!["pyright".to_string()]
+        }
+    );
+    let typescript = registry.get("typescript-language-server").unwrap();
+    assert_eq!(
+        typescript.languages,
+        [
+            LanguageId::TypeScript,
+            LanguageId::TypeScriptReact,
+            LanguageId::JavaScript,
+            LanguageId::JavaScriptReact
+        ]
+    );
+    assert!(matches!(
+        registry.get("gopls").unwrap().install,
+        Install::GoInstall { .. }
+    ));
+    assert!(matches!(
+        registry.get("clangd").unwrap().install,
+        Install::GithubRelease { .. }
+    ));
+    assert_eq!(
+        registry.get("rust-analyzer").unwrap().args,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn user_manifest_overrides_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("my-pyright.toml"),
+        r#"
+id = "pyright"
+name = "Pyright (mine)"
+languages = ["python"]
+command = "pyright-langserver"
+args = ["--stdio", "--verbose"]
+"#,
+    )
+    .unwrap();
+
+    let registry = ServerRegistry::load(Some(dir.path()));
+    let pyright = registry.get("pyright").unwrap();
+    assert_eq!(pyright.args, ["--stdio", "--verbose"]);
+    assert_eq!(pyright.install, Install::PathOnly { hint: None });
+    assert_eq!(
+        pyright.origin,
+        Origin::User(dir.path().join("my-pyright.toml"))
+    );
+    assert_eq!(
+        registry.servers().len(),
+        ServerRegistry::built_in().servers().len()
+    );
+}
+
+#[test]
+fn invalid_user_manifest_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("broken.toml"), "id = \"x\"\nlanguages = [").unwrap();
+    fs::write(
+        dir.path().join("unknown-language.toml"),
+        "id = \"y\"\nname = \"y\"\nlanguages = [\"cobol\"]\ncommand = \"y\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("good.toml"),
+        "id = \"z\"\nname = \"z\"\nlanguages = [\"go\"]\ncommand = \"z\"\npriority = 20\n",
+    )
+    .unwrap();
+
+    let registry = ServerRegistry::load(Some(dir.path()));
+    assert!(registry.get("x").is_none());
+    assert!(registry.get("y").is_none());
+    let go: Vec<_> = registry
+        .servers_for(LanguageId::Go)
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(go, ["z", "gopls"]);
+}

@@ -7,6 +7,7 @@ pub use language_server_candidate::LanguageServerCandidate;
 pub mod install;
 mod manager;
 mod model;
+pub mod registry;
 
 #[cfg_attr(not(target_family = "wasm"), path = "server_repo_watcher.rs")]
 #[cfg_attr(target_family = "wasm", path = "server_repo_watcher_wasm.rs")]

@@ -1,0 +1,11 @@
+id = "gopls"
+name = "gopls"
+languages = ["go"]
+command = "gopls"
+version_arg = "version"
+root_markers = ["go.mod"]
+priority = 10
+
+[install]
+kind = "go_install"
+package = "golang.org/x/tools/gopls"
