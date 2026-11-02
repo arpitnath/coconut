@@ -54,7 +54,6 @@ pub use agent_tips::*;
 pub use credit_availability::*;
 pub use request_usage_model::*;
 use warpui::AppContext;
-pub mod cloud_agent_config;
 pub mod cloud_agent_settings;
 pub mod cloud_environments;
 pub mod connected_self_hosted_workers;
