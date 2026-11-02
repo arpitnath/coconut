@@ -6,7 +6,10 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use std::{cmp, mem};
+
+use futures::stream::AbortHandle;
 
 use ai::diff_validation::DiffDelta;
 use itertools::Itertools;
@@ -55,6 +58,7 @@ use warp_editor::render::model::{
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
 use warp_util::standardized_path::StandardizedPath;
+use warpui::r#async::Timer;
 use warpui::elements::{
     AnchorPair, OffsetPositioning, OffsetType, PositionedElementOffsetBounds, PositioningAxis,
     XAxisAnchor, YAxisAnchor,
@@ -119,6 +123,8 @@ pub enum DiffNavigationState {
     /// All diff hunks are expanded and one specific hunk is focused
     Focused(usize),
 }
+
+const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
 
 enum IndentMode {
     NewlineAbove,
@@ -314,6 +320,8 @@ pub struct CodeEditorModel {
     lazy_layout_initialized: bool,
     /// Whether syntax parsing should be bootstrapped from the latest full buffer content.
     pending_syntax_tree_bootstrap: bool,
+    /// Pending debounced diff recompute.
+    diff_debounce: Option<AbortHandle>,
 }
 
 impl CodeEditorModel {
@@ -471,6 +479,7 @@ impl CodeEditorModel {
             lazy_layout_enabled,
             lazy_layout_initialized,
             pending_syntax_tree_bootstrap: false,
+            diff_debounce: None,
         }
     }
 
@@ -617,6 +626,31 @@ impl CodeEditorModel {
             buffer_version,
         )));
     }
+    /// Recomputes the diff after typing pauses for `DIFF_DEBOUNCE`, or immediately when rendering
+    /// waits on the diff.
+    fn schedule_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        if let Some(handle) = self.diff_debounce.take() {
+            handle.abort();
+        }
+        if cfg!(test) || self.delay_rendering.is_some() {
+            self.compute_diff(buffer_version, ctx);
+            return;
+        }
+        let handle = ctx.spawn(async { Timer::after(DIFF_DEBOUNCE).await }, |me, _, ctx| {
+            me.diff_debounce = None;
+            let buffer_version = me.buffer_version(ctx);
+            me.compute_diff(buffer_version, ctx);
+        });
+        self.diff_debounce = Some(handle.abort_handle());
+    }
+
+    fn compute_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        let content = self.content().as_ref(ctx).text();
+        self.diff.update(ctx, move |diff, ctx| {
+            diff.compute_diff(content, buffer_version, ctx)
+        });
+    }
+
     /// Requests hidden-line recalculation after a diff reaches `buffer_version`.
     fn request_hidden_lines_recalculation_after_diff(&mut self, buffer_version: BufferVersion) {
         self.recalculate_hidden_lines_after_diff = Some(
@@ -1573,7 +1607,6 @@ impl CodeEditorModel {
                 selection_model_id,
             } => {
                 let buffer = self.content().as_ref(ctx);
-                let content = buffer.text();
                 if self.should_defer_syntax_tree_parsing() {
                     self.pending_syntax_tree_bootstrap = true;
                 } else {
@@ -1622,9 +1655,9 @@ impl CodeEditorModel {
                     }
                 }
 
-                self.diff.update(ctx, move |diff, ctx| {
-                    diff.compute_diff(content, *buffer_version, ctx)
-                });
+                if self.diff.as_ref(ctx).base().is_some() {
+                    self.schedule_diff(*buffer_version, ctx);
+                }
 
                 // If we are delaying rendering, push these updates to the delay rendering state. Otherwise, flush them to diff and rendering model.
                 if let Some(delay_rendering) = &mut self.delay_rendering {
