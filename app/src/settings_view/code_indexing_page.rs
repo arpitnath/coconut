@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ai::project_context::model::{ProjectContextModel, ProjectContextModelEvent};
 use code_types::WorkspaceMetadata;
 use lsp::ServerId;
 use lsp::{LspManagerModel, LspManagerModelEvent, LspServerModel, LspState};
@@ -15,7 +14,7 @@ use warpui::elements::{
 use warpui::fonts::Weight;
 use warpui::platform::Cursor;
 use warpui::ui_components::button::ButtonVariant;
-use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
+use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
@@ -98,7 +97,6 @@ fn server_instances(id: ServerId, app: &AppContext) -> Vec<ModelHandle<LspServer
 #[derive(Clone)]
 struct InitializedFoldersMouseStates {
     lsp_rows: Vec<LspServerRowMouseStates>,
-    open_project_rules: Vec<MouseStateHandle>,
 }
 
 pub struct CodeIndexingPageView {
@@ -108,7 +106,6 @@ pub struct CodeIndexingPageView {
     /// LSP servers, so the count doesn't match 1:1 with workspaces. The states are flattened into a single Vec, indexed by iterating through workspaces
     /// and their enabled servers in order.
     lsp_row_mouse_states: Vec<LspServerRowMouseStates>,
-    open_project_rules_mouse_states: Vec<MouseStateHandle>,
     /// Tracks installation status for suggested LSP servers so the UI can decide
     /// whether to show "Available for download" vs "Installed" and whether the
     /// "+" button should trigger install or just enable.
@@ -136,8 +133,6 @@ impl CodeIndexingPageView {
                         me.lsp_row_mouse_states
                             .resize_with(new_count, Default::default);
                     }
-
-                    me.resize_workspace_mouse_states(ctx);
 
                     ctx.notify();
                 }
@@ -173,7 +168,6 @@ impl CodeIndexingPageView {
                     me.lsp_row_mouse_states
                         .resize_with(new_count, Default::default);
                 }
-                me.resize_workspace_mouse_states(ctx);
                 ctx.notify();
             }
             PersistedWorkspaceEvent::InstallStatusUpdate {
@@ -195,23 +189,10 @@ impl CodeIndexingPageView {
             }
         });
 
-        // Re-render when project rules are added or removed so the
-        // "Open project rules" button visibility stays up to date.
-        ctx.subscribe_to_model(&ProjectContextModel::handle(ctx), |_me, _, event, ctx| {
-            if matches!(event, ProjectContextModelEvent::KnownRulesChanged(_)) {
-                ctx.notify();
-            }
-        });
-
-        let workspace_count = PersistedWorkspace::as_ref(ctx).workspaces().count();
-
         Self {
             page: Self::build_page(),
             window_id: ctx.window_id(),
             lsp_row_mouse_states: (0..lsp_server_count).map(|_| Default::default()).collect(),
-            open_project_rules_mouse_states: (0..workspace_count)
-                .map(|_| Default::default())
-                .collect(),
             suggested_server_statuses: HashMap::new(),
             server_row_mouse_states: Vec::new(),
             server_statuses: HashMap::new(),
@@ -310,15 +291,6 @@ impl CodeIndexingPageView {
         PageType::new_monolith(widget, Some(PAGE_TITLE), true)
     }
 
-    /// Resize `open_project_rules_mouse_states` to match the current workspace count.
-    fn resize_workspace_mouse_states(&mut self, ctx: &AppContext) {
-        let workspace_count = PersistedWorkspace::as_ref(ctx).workspaces().count();
-        if self.open_project_rules_mouse_states.len() != workspace_count {
-            self.open_project_rules_mouse_states
-                .resize_with(workspace_count, Default::default);
-        }
-    }
-
 }
 
 impl Entity for CodeIndexingPageView {
@@ -339,7 +311,6 @@ impl View for CodeIndexingPageView {
 pub enum CodeIndexingPageEvent {
     SignupAnonymousUser,
     OpenLspLogs { log_path: PathBuf },
-    OpenProjectRules { rule_paths: Vec<PathBuf> },
 }
 
 // Define the code page actions.
@@ -357,9 +328,6 @@ pub enum CodeIndexingPageAction {
     },
     OpenLspLogs {
         log_path: PathBuf,
-    },
-    OpenProjectRules {
-        rule_paths: Vec<PathBuf>,
     },
     /// Install (if needed) and enable a suggested LSP server.
     InstallAndEnableLspServer {
@@ -424,11 +392,6 @@ impl TypedActionView for CodeIndexingPageView {
             CodeIndexingPageAction::OpenLspLogs { log_path } => {
                 ctx.emit(CodeIndexingPageEvent::OpenLspLogs {
                     log_path: log_path.clone(),
-                });
-            }
-            CodeIndexingPageAction::OpenProjectRules { rule_paths } => {
-                ctx.emit(CodeIndexingPageEvent::OpenProjectRules {
-                    rule_paths: rule_paths.clone(),
                 });
             }
             CodeIndexingPageAction::InstallAndEnableLspServer {
@@ -518,7 +481,6 @@ impl CodePageWidget {
 
         let InitializedFoldersMouseStates {
             lsp_rows: lsp_row_mouse_states,
-            open_project_rules: open_project_rules_mouse_states,
         } = mouse_states;
 
         let mut content = Flex::column();
@@ -550,7 +512,7 @@ impl CodePageWidget {
         let mut lsp_mouse_index = 0;
         let mut rendered_folder = false;
 
-        for (workspace_idx, workspace) in workspaces.iter().enumerate() {
+        for workspace in workspaces.iter() {
             let workspace_path = &workspace.path;
 
             // Get all LSP servers (enabled + disabled + suggested) for this workspace
@@ -580,17 +542,11 @@ impl CodePageWidget {
                 })
                 .collect();
 
-            let open_rules_mouse = open_project_rules_mouse_states
-                .get(workspace_idx)
-                .cloned()
-                .unwrap_or_default();
-
             content.add_child(self.render_workspace_row(
                 workspace_path,
                 &all_servers,
                 lsp_manager,
                 lsp_mouse_states,
-                open_rules_mouse,
                 suggested_server_statuses,
                 appearance,
                 app,
@@ -829,17 +785,12 @@ impl CodePageWidget {
         all_servers: &[(ServerId, EnablementState)],
         lsp_manager: &LspManagerModel,
         lsp_mouse_states: Vec<LspServerRowMouseStates>,
-        open_rules_mouse: MouseStateHandle,
         suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let ui_builder = appearance.ui_builder();
-        let theme = appearance.theme();
-
         let mut workspace_content = Flex::column().with_spacing(MAIN_SECTION_MARGIN);
 
-        // Workspace path header with "Open project rules" button
         let home_dir =
             dirs::home_dir().and_then(|home_dir| home_dir.to_str().map(|s| s.to_owned()));
         let user_friendly = user_friendly_path(
@@ -848,60 +799,7 @@ impl CodePageWidget {
         )
         .to_string();
 
-        // Query ProjectContextModel for rules under this workspace
-        let workspace_rule_paths =
-            ProjectContextModel::as_ref(app).rules_for_workspace(workspace_path);
-
-        // Only show "Open project rules" button if rules exist for this workspace
-        let open_rules_button: Option<Box<dyn Element>> = if !workspace_rule_paths.is_empty() {
-            let open_rules_button = ui_builder
-                .button(ButtonVariant::Secondary, open_rules_mouse)
-                .with_style(UiComponentStyles {
-                    font_size: Some(12.),
-                    padding: Some(Coords {
-                        top: 4.,
-                        bottom: 4.,
-                        left: 8.,
-                        right: 8.,
-                    }),
-                    ..Default::default()
-                })
-                .with_hovered_styles(UiComponentStyles {
-                    background: Some(theme.surface_3().into()),
-                    ..Default::default()
-                })
-                .with_text_and_icon_label(
-                    warpui::ui_components::button::TextAndIcon::new(
-                        warpui::ui_components::button::TextAndIconAlignment::IconFirst,
-                        "Open project rules",
-                        warpui::elements::Icon::new(
-                            "bundled/svg/file-code-02.svg",
-                            theme.foreground(),
-                        ),
-                        warpui::elements::MainAxisSize::Min,
-                        warpui::elements::MainAxisAlignment::Center,
-                        pathfinder_geometry::vector::vec2f(14., 14.),
-                    )
-                    .with_inner_padding(4.),
-                )
-                .build()
-                .with_cursor(Cursor::PointingHand)
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeIndexingPageAction::OpenProjectRules {
-                        rule_paths: workspace_rule_paths.clone(),
-                    });
-                })
-                .finish();
-            Some(open_rules_button)
-        } else {
-            None
-        };
-
-        workspace_content.add_child(self.render_workspace_header(
-            user_friendly,
-            open_rules_button,
-            appearance,
-        ));
+        workspace_content.add_child(self.render_workspace_header(user_friendly, appearance));
 
         // LSP Servers section (if any servers known)
         if !all_servers.is_empty() {
@@ -922,7 +820,6 @@ impl CodePageWidget {
     fn render_workspace_header(
         &self,
         label: String,
-        action_button: Option<Box<dyn Element>>,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
@@ -948,9 +845,6 @@ impl CodePageWidget {
             .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
             .with_cross_axis_alignment(CrossAxisAlignment::Center);
         header_row.add_child(Expanded::new(1., path_label).finish());
-        if let Some(action_button) = action_button {
-            header_row.add_child(action_button);
-        }
         header_row.finish()
     }
 
@@ -1418,7 +1312,6 @@ impl SettingsWidget for CodeIndexingPageWidget {
 
         let mouse_states = InitializedFoldersMouseStates {
             lsp_rows: view.lsp_row_mouse_states.clone(),
-            open_project_rules: view.open_project_rules_mouse_states.clone(),
         };
         content.add_child(self.inner.render_initialized_folders(
             mouse_states,

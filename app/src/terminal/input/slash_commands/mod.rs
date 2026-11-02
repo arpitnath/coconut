@@ -850,13 +850,6 @@ impl Input {
                     return true;
                 }
             }
-            SlashCommandKind::Index => {
-                ctx.dispatch_typed_action(&TerminalAction::IndexProjectSpeedbump);
-            }
-            SlashCommandKind::Init => {
-                ctx.dispatch_typed_action(&TerminalAction::InitProject);
-            }
-
             SlashCommandKind::Feedback => {
                 ctx.dispatch_typed_action(&WorkspaceAction::SendFeedback);
             }
@@ -870,9 +863,6 @@ impl Input {
                     return false;
                 }
                 ctx.dispatch_typed_action(&WorkspaceAction::OpenSettingsFile);
-            }
-            SlashCommandKind::OpenProjectRules => {
-                ctx.dispatch_typed_action(&TerminalAction::OpenProjectRulesPane);
             }
             SlashCommandKind::OpenRules => {
                 ctx.dispatch_typed_action(&TerminalAction::OpenRulesPane);

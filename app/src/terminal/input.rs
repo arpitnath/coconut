@@ -1040,7 +1040,6 @@ pub enum Event {
     },
     OpenCodeReviewPane,
     OpenConversationHistory,
-    OpenProjectRulesPane,
     OpenEnvironmentManagementPane,
     OpenFilesPalette {
         source: PaletteSource,
@@ -14051,7 +14050,7 @@ impl Input {
         let attachments: Vec<AgentAttachment> = self
             .ai_context_model
             .as_ref(ctx)
-            .pending_context(ctx, true, None)
+            .pending_context(ctx, true)
             .into_iter()
             .filter_map(|context| match context {
                 AIAgentContext::Block(block) => Some(AgentAttachment::BlockReference {

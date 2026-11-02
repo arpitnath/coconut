@@ -5,10 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ai::project_context::model::ProjectContextModel;
 use parking_lot::FairMutex;
 use warp_core::features::FeatureFlag;
-use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::{
     AppContext, Entity, EntityId, ModelContext, ModelHandle, SingletonEntity, WeakModelHandle,
 };
@@ -21,7 +19,7 @@ use crate::ai::agent::conversation::{
 };
 use crate::ai::agent::todos::AIAgentTodoList;
 use crate::ai::agent::{
-    AIAgentAttachment, AIAgentContext, AnyFileContent, FileContext, ImageContext,
+    AIAgentAttachment, AIAgentContext, ImageContext,
 };
 use crate::ai::block_context::BlockContext;
 use crate::ai::document::ai_document_model::AIDocumentId;
@@ -348,14 +346,8 @@ impl BlocklistAIContextModel {
         &self,
         app: &AppContext,
         is_user_query: bool,
-        current_working_directory_location: Option<&LocalOrRemotePath>,
     ) -> Vec<AIAgentContext> {
-        // `pwd` is the shell-reported path used for directory context and local indexing.
-        // The location is passed separately because it preserves remote host identity for rules.
         let pwd = self.current_pwd();
-
-        let project_rules = current_working_directory_location
-            .and_then(|pwd| ProjectContextModel::as_ref(app).find_applicable_rules(pwd));
 
         let mut context = Vec::new();
 
@@ -389,27 +381,6 @@ impl BlocklistAIContextModel {
             context.push(pull_request_context);
         }
 
-        // Always include project rules if available
-        if let Some(rules) = project_rules {
-            context.push(AIAgentContext::ProjectRules {
-                root_path: rules.root_path.display_path(),
-                active_rules: rules
-                    .active_rules
-                    .into_iter()
-                    .map(|rule| {
-                        let line_count = rule.content.lines().count();
-                        FileContext {
-                            file_name: rule.path.display_path(),
-                            content: AnyFileContent::StringContent(rule.content.clone()),
-                            line_range: None,
-                            last_modified: None,
-                            line_count,
-                        }
-                    })
-                    .collect(),
-                additional_rule_paths: rules.additional_rule_paths,
-            });
-        }
 
         // If this is a user query, add user-selected contexts
         if is_user_query {

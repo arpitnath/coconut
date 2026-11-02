@@ -22,7 +22,6 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
-use ai::project_context::model::ProjectRulePath;
 use chrono::{DateTime, Local, Utc};
 use code_types::WorkspaceMetadata as CodeWorkspaceMetadata;
 use instant::Instant;
@@ -285,7 +284,6 @@ pub struct PersistedData {
     pub workspace_language_servers: HashMap<PathBuf, HashMap<ServerId, EnablementState>>,
     pub multi_agent_conversations: Vec<AgentConversation>,
     pub projects: Vec<Project>,
-    pub project_rules: Vec<ProjectRulePath>,
     pub ignored_suggestions: Vec<(String, SuggestionType)>,
     pub mcp_server_installations: HashMap<Uuid, TemplatableMCPServerInstallation>,
     pub mcp_servers_to_restore: Vec<Uuid>,
@@ -442,12 +440,6 @@ pub enum ModelEvent {
     UpsertMCPServerEnvironmentVariables {
         mcp_server_uuid: Vec<u8>,
         environment_variables: String,
-    },
-    UpsertProjectRules {
-        project_rule_paths: Vec<ProjectRulePath>,
-    },
-    DeleteProjectRules {
-        path: Vec<PathBuf>,
     },
     AddIgnoredSuggestion {
         suggestion: String,
