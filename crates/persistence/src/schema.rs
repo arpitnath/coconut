@@ -378,6 +378,7 @@ diesel::table! {
         view_kind -> Nullable<Text>,
         view_root -> Nullable<Text>,
         default_view -> Bool,
+        view_roots -> Nullable<Text>,
     }
 }
 

@@ -362,6 +362,7 @@ pub struct Tab {
     pub view_kind: Option<String>,
     pub view_root: Option<String>,
     pub default_view: bool,
+    pub view_roots: Option<String>,
 }
 
 #[derive(Insertable)]
@@ -375,6 +376,7 @@ pub struct NewTab {
     pub view_kind: Option<String>,
     pub view_root: Option<String>,
     pub default_view: bool,
+    pub view_roots: Option<String>,
 }
 
 /// Persisted form of a tab group. `name` is optional — untitled groups omit

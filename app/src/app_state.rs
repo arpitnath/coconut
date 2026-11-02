@@ -85,8 +85,8 @@ pub struct TabSnapshot {
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
     pub kind: ViewKind,
-    /// Root directory of an Editor view.
-    pub view_root: Option<PathBuf>,
+    /// Root directories of an Editor view, primary first.
+    pub view_roots: Vec<PathBuf>,
     pub default_view: bool,
 }
 

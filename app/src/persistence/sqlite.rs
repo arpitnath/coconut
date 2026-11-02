@@ -1001,10 +1001,17 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                     pinned: tab.pinned,
                     view_kind: tab.kind.as_persisted().map(str::to_owned),
                     view_root: tab
-                        .view_root
-                        .as_ref()
+                        .view_roots
+                        .first()
                         .map(|root| root.to_string_lossy().into_owned()),
                     default_view: tab.default_view,
+                    view_roots: (tab.view_roots.len() > 1).then(|| {
+                        tab.view_roots[1..]
+                            .iter()
+                            .map(|root| root.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }),
                 })
                 .collect();
 
@@ -2462,7 +2469,18 @@ fn read_sqlite_data(
                                 group_id,
                                 pinned: tab.pinned,
                                 kind: ViewKind::from_persisted(tab.view_kind.as_deref()),
-                                view_root: tab.view_root.map(PathBuf::from),
+                                view_roots: tab
+                                    .view_root
+                                    .into_iter()
+                                    .chain(
+                                        tab.view_roots
+                                            .iter()
+                                            .flat_map(|rest| rest.lines())
+                                            .filter(|line| !line.is_empty())
+                                            .map(str::to_owned),
+                                    )
+                                    .map(PathBuf::from)
+                                    .collect(),
                                 default_view: tab.default_view,
                             })
                         })

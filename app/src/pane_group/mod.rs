@@ -879,9 +879,9 @@ pub struct PaneGroup {
     pub right_panel_open: bool,
     /// If the right panel is maximized
     pub is_right_panel_maximized: bool,
-    /// Root of the Editor view this group backs; `Some` locks the layout against splits and new
-    /// terminal panes.
-    pub editor_root: Option<PathBuf>,
+    /// Roots of the Editor view this group backs, primary first; non-empty locks the layout
+    /// against splits and new terminal panes.
+    pub editor_roots: Vec<PathBuf>,
     /// The Editor view's scratch terminal, kept out of snapshots and the tab strip.
     scratch_drawer: Option<PaneId>,
 
@@ -3092,7 +3092,7 @@ impl PaneGroup {
             right_panel_open: false,
             left_panel_open: false,
             is_right_panel_maximized: false,
-            editor_root: None,
+            editor_roots: Vec::new(),
             scratch_drawer: None,
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             pending_child_hydrations: HashMap::new(),
@@ -3814,7 +3814,7 @@ impl PaneGroup {
 
     /// Shows a toast and returns true when this group backs a locked Editor view.
     fn reject_if_layout_locked(&self, ctx: &mut ViewContext<Self>) -> bool {
-        if self.editor_root.is_none() {
+        if self.editor_roots.is_empty() {
             return false;
         }
         ctx.emit(Event::ShowToast {
@@ -3862,7 +3862,7 @@ impl PaneGroup {
 
         let Some(drawer) = self.live_scratch_drawer() else {
             let (pane, _) = self.create_terminal_pane_data(
-                directory.or_else(|| self.editor_root.clone()),
+                directory.or_else(|| self.editor_roots.first().cloned()),
                 env_vars,
                 IsSharedSessionCreator::No,
                 None,

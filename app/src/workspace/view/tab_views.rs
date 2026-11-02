@@ -8,7 +8,7 @@ use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::pane_group::{CodePane, PaneGroup};
-use crate::projects::{ProjectConfig, ProjectsModel};
+use crate::projects::{ProjectConfig, ProjectId, ProjectsModel};
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::tab_group::TabGroupId;
 
@@ -137,13 +137,24 @@ impl Workspace {
             .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()))
     }
 
-    fn editor_root_for_group(
+    /// Every root of the project the group is bound to, primary first.
+    pub(super) fn project_roots_for_group(
         &self,
         group_id: TabGroupId,
         ctx: &ViewContext<Self>,
-    ) -> Option<PathBuf> {
-        if let Some(root) = self.project_root_for_group(group_id, ctx) {
-            return Some(root);
+    ) -> Option<Vec<PathBuf>> {
+        self.group_project(group_id, ctx)
+            .map(|(_, config)| config.canonical_roots().to_vec())
+            .filter(|roots| !roots.is_empty())
+    }
+
+    fn editor_roots_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<PathBuf> {
+        if let Some(roots) = self.project_roots_for_group(group_id, ctx) {
+            return roots;
         }
         let active = self
             .tabs
@@ -158,41 +169,45 @@ impl Workspace {
             )
             .find_map(|tab| tab.pane_group.as_ref(ctx).active_session_path(ctx))
             .or_else(dirs::home_dir)
+            .into_iter()
+            .collect()
     }
 
     fn add_editor_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
-        let root = self.editor_root_for_group(group_id, ctx);
+        let roots = self.editor_roots_for_group(group_id, ctx);
         let pane = CodePane::new(
             CodeSource::New {
-                default_directory: root.clone(),
+                default_directory: roots.first().cloned(),
             },
             None,
             ctx,
         );
         let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
         self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
-        self.apply_view_kind(self.active_tab_index, ViewKind::Editor, root, ctx);
+        self.apply_view_kind(self.active_tab_index, ViewKind::Editor, roots, ctx);
         self.open_left_panel_view(&LeftPanelAction::ProjectExplorer, ctx);
     }
 
-    /// Sets a tab's kind and the matching pane group lock, refreshing the file tree roots.
+    /// Sets a tab's kind and the matching pane group lock, refreshing the file tree roots. An
+    /// Editor view without roots falls back to the home directory.
     pub(super) fn apply_view_kind(
         &mut self,
         index: usize,
         kind: ViewKind,
-        root: Option<PathBuf>,
+        roots: Vec<PathBuf>,
         ctx: &mut ViewContext<Self>,
     ) {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         tab.kind = kind;
-        let editor_root = match kind {
-            ViewKind::Editor => root.or_else(dirs::home_dir),
-            ViewKind::Terminal | ViewKind::Review => None,
+        let editor_roots = match kind {
+            ViewKind::Editor if roots.is_empty() => dirs::home_dir().into_iter().collect(),
+            ViewKind::Editor => roots,
+            ViewKind::Terminal | ViewKind::Review => Vec::new(),
         };
         let pane_group = tab.pane_group.clone();
-        pane_group.update(ctx, |pane_group, _| pane_group.editor_root = editor_root);
+        pane_group.update(ctx, |pane_group, _| pane_group.editor_roots = editor_roots);
         if index == self.active_tab_index {
             let working_directories_model = self.working_directories_model.clone();
             self.left_panel_view.update(ctx, |left_panel, ctx| {
@@ -299,6 +314,39 @@ impl Workspace {
         tab.pane_group.clone().update(ctx, |pane_group, ctx| {
             pane_group.toggle_scratch_drawer(directory, env_vars, ctx);
         });
+    }
+
+    /// Re-roots every Editor view of the project's groups at the project's current roots.
+    pub(super) fn refresh_project_editor_roots(
+        &mut self,
+        id: &ProjectId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(roots) = ProjectsModel::as_ref(ctx)
+            .get(id)
+            .map(|config| config.canonical_roots().to_vec())
+            .filter(|roots| !roots.is_empty())
+        else {
+            return;
+        };
+        let indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.kind == ViewKind::Editor
+                    && tab
+                        .group_id
+                        .and_then(|group_id| self.tab_groups.get(&group_id))
+                        .is_some_and(|group| group.project.as_ref() == Some(id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in indices {
+            if self.tabs[index].pane_group.as_ref(ctx).editor_roots != roots {
+                self.apply_view_kind(index, ViewKind::Editor, roots.clone(), ctx);
+            }
+        }
     }
 
     /// The slug and config of the project the group is bound to.

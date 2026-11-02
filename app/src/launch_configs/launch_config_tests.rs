@@ -23,7 +23,7 @@ fn single_tab_snapshot(root: PaneNodeSnapshot) -> AppState {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             }],
             active_tab_index: 0,
@@ -391,7 +391,7 @@ fn test_config_with_active_tab_index() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             };
             3
@@ -429,7 +429,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             },
             TabSnapshot {
@@ -463,7 +463,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             },
         ],
@@ -509,7 +509,7 @@ fn test_config_with_active_tab_being_filtered() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             },
             TabSnapshot {
@@ -534,7 +534,7 @@ fn test_config_with_active_tab_being_filtered() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             },
         ],
@@ -574,7 +574,7 @@ fn terminal_tab(cwd: &str, group_id: Option<TabGroupId>) -> TabSnapshot {
         group_id,
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     }
 }
@@ -598,7 +598,7 @@ fn unsaveable_tab(group_id: Option<TabGroupId>) -> TabSnapshot {
         group_id,
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     }
 }

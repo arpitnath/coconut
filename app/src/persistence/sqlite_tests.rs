@@ -404,7 +404,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
             group_id: None,
             pinned: false,
             kind: Default::default(),
-            view_root: None,
+            view_roots: Vec::new(),
             default_view: false,
         }],
         active_tab_index: 0,
@@ -522,7 +522,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             }],
             active_tab_index: 0,
@@ -604,7 +604,7 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
                 group_id: None,
                 pinned: false,
                 kind: Default::default(),
-                view_root: None,
+                view_roots: Vec::new(),
                 default_view: false,
             }],
             active_tab_index: 0,
@@ -694,7 +694,7 @@ fn test_sqlite_round_trips_tab_groups() {
         group_id: Some(group_id),
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     };
     let tab_outside_group = TabSnapshot {
@@ -725,7 +725,7 @@ fn test_sqlite_round_trips_tab_groups() {
         group_id: None,
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     };
 
@@ -825,7 +825,7 @@ fn test_sqlite_round_trips_pinned_state() {
         group_id: None,
         pinned: true,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     };
     let unpinned_tab = TabSnapshot {
@@ -856,7 +856,7 @@ fn test_sqlite_round_trips_pinned_state() {
         group_id: Some(unpinned_group_id),
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     };
     let tab_in_pinned_group = TabSnapshot {
@@ -887,7 +887,7 @@ fn test_sqlite_round_trips_pinned_state() {
         group_id: Some(pinned_group_id),
         pinned: false,
         kind: Default::default(),
-        view_root: None,
+        view_roots: Vec::new(),
         default_view: false,
     };
 

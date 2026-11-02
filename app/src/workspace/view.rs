@@ -3757,12 +3757,11 @@ impl Workspace {
                         self.tabs[tab_index].group_id = saved_tab
                             .group_id
                             .filter(|group_id| self.tab_groups.contains_key(group_id));
-                        self.apply_view_kind(
-                            tab_index,
-                            saved_tab.kind,
-                            saved_tab.view_root.clone(),
-                            ctx,
-                        );
+                        let view_roots = self.tabs[tab_index]
+                            .group_id
+                            .and_then(|group_id| self.project_roots_for_group(group_id, ctx))
+                            .unwrap_or_else(|| saved_tab.view_roots.clone());
+                        self.apply_view_kind(tab_index, saved_tab.kind, view_roots, ctx);
                         self.tabs[tab_index].default_view = saved_tab.default_view;
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
@@ -7012,6 +7011,7 @@ impl Workspace {
                         group.name = Some(name.clone());
                     }
                 }
+                self.refresh_project_editor_roots(id, ctx);
                 ctx.notify();
             }
             ProjectsModelEvent::Deleted(id) => {
@@ -10710,7 +10710,7 @@ impl Workspace {
                         .get(tab_index)
                         .map(|tab| tab.kind)
                         .unwrap_or_default(),
-                    view_root: pane_group.editor_root.clone(),
+                    view_roots: pane_group.editor_roots.clone(),
                     default_view: self.tabs.get(tab_index).is_some_and(|tab| tab.default_view),
                 }
             })

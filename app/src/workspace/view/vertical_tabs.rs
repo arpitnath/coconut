@@ -3921,7 +3921,7 @@ impl<'a> PaneProps<'a> {
             pane_configuration.title().trim(),
             pane_configuration.title_secondary().trim(),
         );
-        let display_subtitle = match (&typed, &pane_group.editor_root) {
+        let display_subtitle = match (&typed, pane_group.editor_roots.first()) {
             (TypedPane::Code(_), Some(root)) => {
                 let home_dir = dirs::home_dir();
                 warp_util::path::user_friendly_path(

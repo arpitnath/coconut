@@ -162,6 +162,7 @@ impl ProjectsModel {
         std::fs::write(&path, config.to_toml()?).with_context(|| format!("writing {path:?}"))?;
         self.projects.insert(id.clone(), config);
         self.sync_git_identity(&id, ctx)?;
+        ctx.emit(ProjectsModelEvent::Updated(id));
         ctx.notify();
         Ok(())
     }
