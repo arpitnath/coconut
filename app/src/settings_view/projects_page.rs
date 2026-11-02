@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use chrono::Utc;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::theme::Fill;
 use warp_util::path::user_friendly_path;
@@ -20,7 +21,7 @@ use super::settings_page::{
     SettingsWidget,
 };
 use crate::appearance::Appearance;
-use crate::projects::{ProjectId, ProjectsModel, Role};
+use crate::projects::{ProjectId, ProjectsModel, Role, format_last_opened};
 use crate::ui_components::dialog::{Dialog, dialog_styles};
 use crate::view_components::action_button::{
     ActionButton, DangerPrimaryTheme, KeystrokeSource, NakedTheme,
@@ -51,6 +52,7 @@ struct ProjectRow {
     name: String,
     roots: Vec<PathBuf>,
     role: Role,
+    last_opened: Option<String>,
     path: PathBuf,
     open_mouse_state: MouseStateHandle,
     open_in_new_window_mouse_state: MouseStateHandle,
@@ -98,13 +100,19 @@ impl ProjectsPageView {
 
     fn rows(app: &AppContext) -> Vec<ProjectRow> {
         let dir = ProjectsModel::config_dir(app);
-        ProjectsModel::as_ref(app)
-            .projects()
+        let model = ProjectsModel::as_ref(app);
+        let now = Utc::now();
+        model
+            .projects_by_last_opened()
+            .into_iter()
             .map(|(id, config)| ProjectRow {
                 id: id.clone(),
                 name: config.name.clone(),
                 roots: config.roots.clone(),
                 role: config.role,
+                last_opened: model
+                    .last_opened(id)
+                    .map(|then| format!("Opened {}", format_last_opened(then, now))),
                 path: dir.join(format!("{}.toml", id.as_str())),
                 open_mouse_state: Default::default(),
                 open_in_new_window_mouse_state: Default::default(),
@@ -198,8 +206,12 @@ impl ProjectsWidget {
                 .finish(),
             );
         }
+        let role = match &row.last_opened {
+            Some(last_opened) => format!("{} · {last_opened}", row.role.label()),
+            None => row.role.label().to_string(),
+        };
         details.add_child(
-            Text::new_inline(row.role.label().to_string(), font, size)
+            Text::new_inline(role, font, size)
                 .with_color(sub_color.into())
                 .finish(),
         );

@@ -12,6 +12,7 @@ use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 use watcher::{BulkFilesystemWatcher, BulkFilesystemWatcherEvent};
 
 use super::config::{GitUser, ProjectConfig};
+use super::state::{self, LastOpened};
 use crate::settings::ProjectsSettings;
 
 /// A project's id: the slug of its config file name.
@@ -37,6 +38,7 @@ pub enum ProjectsModelEvent {
 /// Project configs on disk, cached in memory and reloaded when the config dir changes.
 pub struct ProjectsModel {
     projects: BTreeMap<ProjectId, ProjectConfig>,
+    last_opened: LastOpened,
     #[cfg(not(target_family = "wasm"))]
     _watcher: ModelHandle<BulkFilesystemWatcher>,
 }
@@ -51,6 +53,7 @@ impl ProjectsModel {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
         let mut model = Self {
             projects: BTreeMap::new(),
+            last_opened: LastOpened::new(),
             #[cfg(not(target_family = "wasm"))]
             _watcher: Self::watch_config_dir(ctx),
         };
@@ -91,10 +94,13 @@ impl ProjectsModel {
     }
 
     pub fn reload(&mut self, ctx: &mut ModelContext<Self>) {
-        let projects = load_dir(&Self::config_dir(ctx));
-        if projects == self.projects {
+        let dir = Self::config_dir(ctx);
+        let last_opened = state::load(&dir);
+        let projects = load_dir(&dir);
+        if projects == self.projects && last_opened == self.last_opened {
             return;
         }
+        self.last_opened = last_opened;
         let old = std::mem::replace(&mut self.projects, projects);
         for id in changed_projects(&old, &self.projects) {
             ctx.emit(ProjectsModelEvent::Updated(id));
@@ -102,8 +108,25 @@ impl ProjectsModel {
         ctx.notify();
     }
 
-    pub fn projects(&self) -> impl Iterator<Item = (&ProjectId, &ProjectConfig)> {
-        self.projects.iter()
+    /// Projects with the most recently opened first; never-opened ones last.
+    pub fn projects_by_last_opened(&self) -> Vec<(&ProjectId, &ProjectConfig)> {
+        let mut projects: Vec<_> = self.projects.iter().collect();
+        state::sort_by_last_opened(&mut projects, &self.last_opened);
+        projects
+    }
+
+    pub fn last_opened(&self, id: &ProjectId) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.last_opened.get(id.as_str()).copied()
+    }
+
+    /// Stamps the project as opened now in the state file next to the project files.
+    pub fn record_opened(&mut self, id: &ProjectId, ctx: &mut ModelContext<Self>) {
+        self.last_opened
+            .insert(id.as_str().to_string(), chrono::Utc::now());
+        if let Err(err) = state::save(&Self::config_dir(ctx), &self.last_opened) {
+            log::warn!("Failed to save project state: {err:#}");
+        }
+        ctx.notify();
     }
 
     pub fn get(&self, id: &ProjectId) -> Option<&ProjectConfig> {
@@ -151,6 +174,11 @@ impl ProjectsModel {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => return Err(err).with_context(|| format!("removing {path:?}")),
+        }
+        if self.last_opened.remove(id.as_str()).is_some()
+            && let Err(err) = state::save(&Self::config_dir(ctx), &self.last_opened)
+        {
+            log::warn!("Failed to save project state: {err:#}");
         }
         if let Some(config) = self.projects.remove(id) {
             let mut roots = config.canonical_roots().to_vec();

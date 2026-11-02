@@ -6567,7 +6567,7 @@ impl Workspace {
                     .into_item(),
             );
             ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.reload(ctx));
-            for (id, config) in ProjectsModel::as_ref(ctx).projects() {
+            for (id, config) in ProjectsModel::as_ref(ctx).projects_by_last_opened() {
                 menu_items.push(
                     MenuItemFields::new(format!("Open project: {}", config.name))
                         .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
@@ -6940,6 +6940,7 @@ impl Workspace {
         if !FeatureFlag::GroupedTabs.is_enabled() {
             return;
         }
+        ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.record_opened(&id, ctx));
         if let Some(tab_index) = self.project_tab_index(&id) {
             self.activate_tab(tab_index, ctx);
             return;
@@ -21369,6 +21370,7 @@ impl TypedActionView for Workspace {
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
             OpenProjectInNewWindow(id) => {
+                ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.record_opened(id, ctx));
                 ctx.dispatch_global_action("root_view:open_project_in_new_window", id.clone())
             }
             OpenTabConfigErrorFile {
