@@ -1,8 +1,5 @@
 //! Tips for cloud mode loading screen.
 
-use warpui::AppContext;
-use warpui::keymap::Keystroke;
-
 use crate::ai::agent_tips::AITip;
 
 /// A cloud mode tip with text and optional link.
@@ -22,10 +19,6 @@ impl CloudModeTip {
 }
 
 impl AITip for CloudModeTip {
-    fn keystroke(&self, _app: &AppContext) -> Option<Keystroke> {
-        None
-    }
-
     fn link(&self) -> Option<String> {
         self.link.clone()
     }
