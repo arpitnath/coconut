@@ -18,9 +18,6 @@ use warpui::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity};
 use crate::ai::agent::SearchCodebaseFailureReason;
 use crate::ai::agent::{AIAgentActionId, SearchCodebaseResult};
 use crate::ai::blocklist::SessionContext;
-use crate::ai::get_relevant_files::api::{FileContext as FileContextRequest, GetRelevantFiles};
-use crate::ai::outline::{OutlineStatus, RepoOutlines};
-use crate::server::server_api::{AIApiError, ServerApiProvider};
 use crate::server::team_scope::RequestTeamScope;
 #[cfg_attr(not(target_family = "wasm"), path = "remote_search/native.rs")]
 #[cfg_attr(target_family = "wasm", path = "remote_search/wasm.rs")]
@@ -201,12 +198,7 @@ impl GetRelevantFilesController {
         self.cancel_request_for_action(&action_id, ctx);
         match target {
             GetRelevantFilesRequestTarget::Local { directory } => self.send_local_request(
-                &directory,
-                query,
-                partial_path_segments,
-                action_id,
-                team_scope,
-                ctx,
+                &directory, query, action_id, ctx,
             ),
             GetRelevantFilesRequestTarget::Remote {
                 session_context,
@@ -226,13 +218,9 @@ impl GetRelevantFilesController {
         &mut self,
         directory: &Path,
         query: String,
-        partial_path_segments: Option<&Vec<String>>,
         action_id: AIAgentActionId,
-        team_scope: RequestTeamScope,
         ctx: &mut ModelContext<Self>,
     ) -> Result<(), GetRelevantFilesError> {
-        const MINIMUM_FILE_COUNT_FOR_API_CALL: usize = 2;
-
         if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
             let codebase_mgr = CodebaseIndexManager::handle(ctx);
             if let Some(base_path) = codebase_mgr.as_ref(ctx).root_path_for_codebase(directory) {
@@ -262,80 +250,7 @@ impl GetRelevantFilesController {
             }
         }
 
-        match RepoOutlines::as_ref(ctx).get_outline(directory) {
-            Some((OutlineStatus::Complete(outline), base_path)) => {
-                let server_api = ServerApiProvider::as_ref(ctx).get();
-
-                let file_outlines = outline.to_file_symbols(partial_path_segments);
-                if file_outlines.len() < MINIMUM_FILE_COUNT_FOR_API_CALL {
-                    ctx.emit(GetRelevantFilesControllerEvent::Success {
-                        action_id,
-                        result: GetRelevantFilesControllerResult::Locations(Arc::new(
-                            file_outlines
-                                .into_iter()
-                                .map(|file| {
-                                    CodeContextLocation::WholeFile(PathBuf::from(file.path))
-                                })
-                                .collect(),
-                        )),
-                    });
-                } else {
-                    let outline_request = GetRelevantFiles {
-                        query,
-                        files: file_outlines
-                            .into_iter()
-                            .map(|outline| FileContextRequest {
-                                path: outline.path,
-                                symbols: outline.symbols,
-                            })
-                            .collect(),
-                    };
-                    let action_id_clone = action_id.clone();
-                    let request_abort_handle = ctx
-                        .spawn(
-                            async move {
-                                let response = server_api
-                                    .get_relevant_files(&outline_request, team_scope)
-                                    .await?;
-                                Ok(Arc::new(
-                                    response
-                                        .relevant_file_paths
-                                        .into_iter()
-                                        .filter_map(|path| {
-                                            let file_path = base_path.join(path);
-                                            // Validate the returned file paths.
-                                            if file_path.exists() {
-                                                Some(CodeContextLocation::WholeFile(file_path))
-                                            } else {
-                                                None
-                                            }
-                                        })
-                                        .collect(),
-                                ))
-                            },
-                            move |me,
-                                  relevant_file_paths: Result<
-                                Arc<HashSet<CodeContextLocation>>,
-                                AIApiError,
-                            >,
-                                  ctx| {
-                                me.handle_relevant_file_paths_result(
-                                    relevant_file_paths.map_err(|e| anyhow!(e)),
-                                    action_id_clone,
-                                    ctx,
-                                )
-                            },
-                        )
-                        .abort_handle();
-                    self.pending_requests
-                        .insert(action_id, RequestHandle::AbortHandle(request_abort_handle));
-                }
-                Ok(())
-            }
-            Some((OutlineStatus::Pending, _)) => Err(GetRelevantFilesError::Pending),
-            Some((OutlineStatus::Failed, _)) => Err(GetRelevantFilesError::CreateFailed),
-            None => Err(GetRelevantFilesError::Missing),
-        }
+        Err(GetRelevantFilesError::Missing)
     }
 
     fn send_remote_request(
@@ -420,11 +335,7 @@ impl GetRelevantFilesController {
         if FeatureFlag::FullSourceCodeEmbedding.is_enabled() {
             start = CodebaseIndexManager::as_ref(app).root_path_for_codebase(directory);
         }
-        start.or_else(|| {
-            RepoOutlines::as_ref(app)
-                .get_outline(directory)
-                .map(|(_, root)| root)
-        })
+        start
     }
 
     pub fn root_directory_for_remote_search(
