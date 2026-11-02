@@ -6968,6 +6968,9 @@ impl Workspace {
         for tab in &tabs {
             self.open_project_default_tab(group_id, tab, ctx);
         }
+        if let Some(index) = self.view_index_in_group(group_id, ViewKind::Editor) {
+            self.activate_tab(index, ctx);
+        }
         self.sync_tab_projects(ctx);
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();

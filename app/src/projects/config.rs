@@ -25,6 +25,14 @@ impl Role {
         }
     }
 
+    pub fn description(self) -> &'static str {
+        match self {
+            Role::Develop => "Editor first",
+            Role::Review => "Review first, no format on save, reviewer rules",
+            Role::Terminal => "Shells only",
+        }
+    }
+
     /// Tabs a project with this role opens when `[tabs] default` is not set.
     pub fn default_tabs(self) -> Vec<String> {
         let tabs: &[&str] = match self {

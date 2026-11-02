@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use warp_util::path::user_friendly_path;
 use warpui::elements::{
@@ -12,7 +12,8 @@ use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
-use super::config::{ProjectConfig, Role};
+use super::config::{ProjectConfig, Role, slugify};
+use super::{ProjectId, ProjectsModel};
 use crate::ai::persisted_workspace::PersistedWorkspace;
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
@@ -142,17 +143,29 @@ impl NewProjectModal {
         );
     }
 
-    fn config(&self, app: &AppContext) -> Option<ProjectConfig> {
-        let name = self
-            .name_editor
+    fn name(&self, app: &AppContext) -> String {
+        self.name_editor
             .as_ref(app)
             .buffer_text(app)
             .trim()
-            .to_string();
-        let primary = self.primary_root.clone()?;
-        if name.is_empty() {
+            .to_string()
+    }
+
+    fn validation_error(&self, app: &AppContext) -> Option<String> {
+        let config_dir = ProjectsModel::config_dir(app);
+        let projects = ProjectsModel::as_ref(app);
+        validation_error(&self.name(app), self.primary_root.as_deref(), |slug| {
+            projects.get(&ProjectId(slug.to_string())).is_some()
+                || config_dir.join(format!("{slug}.toml")).exists()
+        })
+    }
+
+    fn config(&self, app: &AppContext) -> Option<ProjectConfig> {
+        if self.validation_error(app).is_some() {
             return None;
         }
+        let name = self.name(app);
+        let primary = self.primary_root.clone()?;
         let roots = std::iter::once(primary)
             .chain(self.extra_roots.iter().cloned())
             .collect();
@@ -196,23 +209,43 @@ impl NewProjectModal {
                     blended_colors::neutral_4(theme),
                 )
             };
+            let description_color = blended_colors::text_sub(theme, theme.background());
             let pill = Hoverable::new(mouse_state.clone(), move |_| {
                 let mut pill = Container::new(
                     Flex::row()
                         .with_main_axis_size(MainAxisSize::Max)
                         .with_main_axis_alignment(MainAxisAlignment::Center)
                         .with_child(
-                            Text::new_inline(
-                                role.label().to_string(),
-                                appearance.ui_font_family(),
-                                14.,
-                            )
-                            .with_color(text_color)
-                            .finish(),
+                            Flex::column()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_child(
+                                    Text::new_inline(
+                                        role.label().to_string(),
+                                        appearance.ui_font_family(),
+                                        14.,
+                                    )
+                                    .with_color(text_color)
+                                    .finish(),
+                                )
+                                .with_child(
+                                    Container::new(
+                                        Text::new(
+                                            role.description().to_string(),
+                                            appearance.ui_font_family(),
+                                            11.,
+                                        )
+                                        .with_color(description_color)
+                                        .finish(),
+                                    )
+                                    .with_margin_top(2.)
+                                    .finish(),
+                                )
+                                .finish(),
                         )
                         .finish(),
                 )
                 .with_vertical_padding(8.)
+                .with_horizontal_padding(6.)
                 .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
                 .with_border(Border::all(1.).with_border_color(border_color));
                 if selected {
@@ -324,6 +357,21 @@ impl View for NewProjectModal {
                 .finish(),
         );
         body.add_child(self.render_roles(appearance));
+        if let Some(error) = self.validation_error(app) {
+            body.add_child(
+                Container::new(
+                    Text::new(
+                        error,
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size(),
+                    )
+                    .with_color(theme.ui_error_color())
+                    .finish(),
+                )
+                .with_margin_top(SECTION_GAP)
+                .finish(),
+            );
+        }
 
         let footer = Container::new(
             Flex::row()
@@ -400,3 +448,27 @@ impl TypedActionView for NewProjectModal {
         }
     }
 }
+
+/// Why the form cannot be submitted yet, or `None` when it can.
+fn validation_error(
+    name: &str,
+    primary_root: Option<&Path>,
+    slug_taken: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some("Enter a project name".to_string());
+    }
+    let Some(root) = primary_root else {
+        return Some("Pick a primary root".to_string());
+    };
+    if !root.is_dir() {
+        return Some(format!("{} is not a directory", root.display()));
+    }
+    let slug = slugify(name);
+    slug_taken(&slug).then(|| format!("A project with the id \"{slug}\" already exists"))
+}
+
+#[cfg(test)]
+#[path = "new_project_modal_tests.rs"]
+mod tests;

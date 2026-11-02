@@ -105,7 +105,11 @@ impl Workspace {
             .collect()
     }
 
-    fn view_index_in_group(&self, group_id: TabGroupId, kind: ViewKind) -> Option<usize> {
+    pub(super) fn view_index_in_group(
+        &self,
+        group_id: TabGroupId,
+        kind: ViewKind,
+    ) -> Option<usize> {
         let candidates: Vec<usize> = self
             .group_views(group_id)
             .into_iter()

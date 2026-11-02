@@ -108,28 +108,18 @@ impl ProjectsModel {
         self.projects.get(id)
     }
 
-    /// Saves `config` under a fresh slug derived from its name.
+    /// Saves `config` under the slug of its name. Fails when that slug is taken.
     pub fn create(
         &mut self,
         config: ProjectConfig,
         ctx: &mut ModelContext<Self>,
     ) -> Result<ProjectId> {
-        let dir = Self::config_dir(ctx);
-        let base = super::config::slugify(&config.name);
-        let slug = (1..)
-            .map(|n| {
-                if n == 1 {
-                    base.clone()
-                } else {
-                    format!("{base}-{n}")
-                }
-            })
-            .find(|slug| {
-                !self.projects.contains_key(&ProjectId(slug.clone()))
-                    && !dir.join(format!("{slug}.toml")).exists()
-            })
-            .unwrap_or(base);
+        let slug = super::config::slugify(&config.name);
+        let path = Self::config_dir(ctx).join(format!("{slug}.toml"));
         let id = ProjectId(slug);
+        if self.projects.contains_key(&id) || path.exists() {
+            anyhow::bail!("project {} already exists", id.as_str());
+        }
         self.save(id.clone(), config, ctx)?;
         Ok(id)
     }
