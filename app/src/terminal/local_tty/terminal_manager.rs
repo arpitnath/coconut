@@ -30,7 +30,7 @@ use super::spawner::{PtySpawnHooks, PtySpawnMode};
 #[cfg(unix)]
 use super::terminal_attributes::TerminalAttributesPoller;
 use super::{mio_channel, recorder};
-use crate::ai::blocklist::SerializedBlockListItem;
+use crate::terminal::model::block::SerializedBlockListItem;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_state::AuthState;
 use crate::banner::BannerState;
@@ -56,7 +56,7 @@ use crate::terminal::session_settings::{SessionSettings, ToolbarChipSelection};
 use crate::terminal::shared_session::sharer::network::Network;
 use crate::terminal::shared_session::{IsSharedSessionCreator, SharedSessionStatus};
 use crate::terminal::shell::ShellName;
-use crate::terminal::shell_recovery::{CloudShellRecoveryRequest, ShellReplacementRequest};
+use crate::terminal::shell_recovery::ShellReplacementRequest;
 use crate::terminal::terminal_manager::BlockSpacing;
 use crate::terminal::warpify::settings::WarpifySettings;
 use crate::terminal::writeable_pty::pty_controller::{EventLoopSendError, EventLoopSender};
@@ -692,71 +692,6 @@ impl<S> TerminalManager<S> {
         Ok(())
     }
 
-    /// Spawns a replacement shell on the exited PTY's channel. Returns `false` if this shell
-    /// cannot be respawned at all; otherwise the outcome is reported through the surface's
-    /// recovery callbacks.
-    pub(super) fn recover_cloud_shell(
-        &mut self,
-        request: CloudShellRecoveryRequest,
-        ctx: &mut ModelContext<Box<dyn TerminalManagerTrait>>,
-    ) -> bool
-    where
-        S: TerminalSurface,
-        <S as Entity>::Event: PtyIntentEvent,
-    {
-        let Some(resources) = self.recovery_resources.clone() else {
-            return false;
-        };
-        let Some(replacement_starter) = resources.starter.replacement() else {
-            return false;
-        };
-
-        let session = request
-            .session_id
-            .and_then(|session_id| self.sessions.as_ref(ctx).get(session_id));
-        let (restored_working_directory, used_fallback_directory) =
-            match resources.starter.recovery_working_directory(
-                request.requested_working_directory.as_deref(),
-                session.as_ref().and_then(|session| session.home_dir()),
-            ) {
-                Ok(directory) => directory,
-                Err(error) => {
-                    self.fail_pending_shell_recovery(error, ctx);
-                    return true;
-                }
-            };
-        let session_env = request.session_id.and_then(|session_id| {
-            self.sessions
-                .as_ref(ctx)
-                .get_env_vars_for_session(session_id)
-        });
-        let restored_env = resources.recovery_environment(session_env);
-        let Some(startup_directory) = replacement_starter
-            .launch_data()
-            .maybe_convert_absolute_path(&restored_working_directory)
-        else {
-            self.fail_pending_shell_recovery(
-                anyhow::anyhow!("failed to convert shell recovery directory"),
-                ctx,
-            );
-            return true;
-        };
-        let pending = PendingShellRecovery {
-            restored_working_directory,
-            used_fallback_directory,
-            replacement_session_id: replacement_starter.session_id(),
-            planned_request_id: None,
-        };
-        self.begin_shell_replacement(
-            resources,
-            replacement_starter,
-            startup_directory,
-            restored_env,
-            pending,
-            ctx,
-        );
-        true
-    }
 
     fn begin_shell_replacement(
         &mut self,

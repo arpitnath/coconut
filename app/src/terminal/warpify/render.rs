@@ -15,7 +15,6 @@ use warpui::{AppContext, Element, EventContext, PaintContext, SingletonEntity as
 
 use super::SubshellSource;
 use super::settings::WarpifySettings;
-use crate::ai::blocklist::inline_action::inline_action_icons;
 use crate::ui_components::blended_colors;
 
 /// The flag font size varies with the monospace font width, but if it gets too big it will start
@@ -86,7 +85,12 @@ pub fn header_row(
 }
 
 fn green_check_icon(appearance: &Appearance, size: f32) -> Box<dyn Element> {
-    ConstrainedBox::new(inline_action_icons::green_check_icon(appearance).finish())
+    let icon = Icon::new(
+        crate::ui_components::icons::Icon::Check.into(),
+        warp_core::ui::theme::AnsiColorIdentifier::Green
+            .to_ansi_color(&appearance.theme().terminal_colors().normal),
+    );
+    ConstrainedBox::new(icon.finish())
         .with_max_height(size)
         .with_max_width(size)
         .finish()

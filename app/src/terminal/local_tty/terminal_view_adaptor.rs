@@ -2219,13 +2219,6 @@ impl TerminalManagerTrait for TerminalManager<TerminalView> {
     fn model(&self) -> Arc<FairMutex<TerminalModel>> {
         self.model.clone()
     }
-    fn recover_cloud_shell(
-        &mut self,
-        request: crate::terminal::shell_recovery::CloudShellRecoveryRequest,
-        ctx: &mut ModelContext<Box<dyn TerminalManagerTrait>>,
-    ) -> bool {
-        TerminalManager::recover_cloud_shell(self, request, ctx)
-    }
     fn replace_shell(
         &mut self,
         request: crate::terminal::shell_recovery::ShellReplacementRequest,

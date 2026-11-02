@@ -1,21 +1,19 @@
-use std::iter;
-
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use pathfinder_geometry::vector::vec2f;
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
     Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
     Empty, Expanded, Flex, FormattedTextElement, HyperlinkLens, MainAxisAlignment, MainAxisSize,
-    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, Stack, Text,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Stack, Text,
 };
+use warpui::ui_components::button::ButtonVariant;
+use warpui::ui_components::components::UiComponent as _;
 use warpui::fonts::{Properties, Weight};
 use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
-use crate::ai::blocklist::code_block::{
-    CodeBlockOptions, CodeSnippetButtonHandles, render_code_block_plain,
-};
 use crate::appearance::Appearance;
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::plugin_manager::PluginInstructions;
@@ -23,6 +21,12 @@ use crate::ui_components::icons::Icon;
 use crate::view_components::DismissibleToast;
 use crate::view_components::action_button::{ActionButton, ButtonSize, NakedTheme};
 use crate::workspace::{ToastStack, WorkspaceAction};
+
+#[derive(Default, Clone)]
+struct CodeSnippetButtonHandles {
+    run: MouseStateHandle,
+    copy: MouseStateHandle,
+}
 
 pub(crate) struct PluginInstructionsBlock {
     instructions: &'static PluginInstructions,
@@ -136,32 +140,56 @@ impl PluginInstructionsBlock {
         column.add_child(title_row);
 
         if !command.is_empty() {
-            let code_block = render_code_block_plain(
-                command,
-                Box::new(iter::empty()),
-                CodeBlockOptions {
-                    on_open: None,
-                    on_execute: if executable {
-                        Some(Box::new(move |code, ctx| {
-                            ctx.dispatch_typed_action(WorkspaceAction::RunCommand(code));
-                        }))
-                    } else {
-                        None
-                    },
-                    on_copy: Some(Box::new(move |_code, ctx| {
+            let mut row = Flex::row()
+                .with_spacing(8.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Expanded::new(
+                        1.,
+                        Text::new(
+                            command.to_owned(),
+                            appearance.monospace_font_family(),
+                            appearance.monospace_font_size(),
+                        )
+                        .with_color(theme.main_text_color(theme.background()).into_solid())
+                        .finish(),
+                    )
+                    .finish(),
+                );
+            if executable {
+                let command = command.to_owned();
+                row.add_child(
+                    appearance
+                        .ui_builder()
+                        .button(ButtonVariant::Secondary, handles.run)
+                        .with_centered_text_label("Run".to_owned())
+                        .build()
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(WorkspaceAction::RunCommand(
+                                command.clone(),
+                            ));
+                        })
+                        .finish(),
+                );
+            }
+            row.add_child(
+                appearance
+                    .ui_builder()
+                    .button(ButtonVariant::Secondary, handles.copy)
+                    .with_centered_text_label("Copy".to_owned())
+                    .build()
+                    .on_click(move |ctx, _, _| {
                         ctx.dispatch_typed_action(PluginInstructionsBlockAction::CopyCommand(
                             index,
                         ));
-                    })),
-                    on_insert: None,
-                    footer_element: None,
-                    mouse_handles: Some(handles),
-                    file_path: None,
-                },
-                true,
-                app,
-                None,
+                    })
+                    .finish(),
             );
+            let code_block = Container::new(row.finish())
+                .with_uniform_padding(8.)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                .with_background(theme.surface_2())
+                .finish();
             column.add_child(Container::new(code_block).with_padding_left(40.).finish());
         }
 
