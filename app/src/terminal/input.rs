@@ -1348,9 +1348,7 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(
         id!("Input")
             & id!(SharedSessionStatus::ActiveSharer.as_keymap_context())
-            & !id!("LongRunningCommand")
-            & !id!(flags::ACTIVE_AGENT_VIEW)
-            & !id!(flags::ACTIVE_INLINE_AGENT_VIEW),
+            & !id!("LongRunningCommand"),
     )]);
 
     if FeatureFlag::ClassicCompletions.is_enabled()
@@ -1438,15 +1436,12 @@ pub fn init(app: &mut AppContext) {
             ),
         ]);
     }
-
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CompletionsTrigger {
     Keybinding,
     AsYouType,
-    /// Completions opened automatically by a slash command.
-    SlashCommandAutoOpen,
 }
 
 /// Represents whether the input editor should render the subshell flag.
@@ -3489,14 +3484,13 @@ impl Input {
             }
             InputSuggestionsEvent::IgnoreItem { item } => {
                 let command_text = item.text();
-                let suggestion_type = if item.is_ai_query() {
-                    SuggestionType::AIQuery
-                } else {
-                    SuggestionType::ShellCommand
-                };
 
                 IgnoredSuggestionsModel::handle(ctx).update(ctx, |model, ctx| {
-                    model.add_ignored_suggestion(command_text.to_string(), suggestion_type, ctx);
+                    model.add_ignored_suggestion(
+                        command_text.to_string(),
+                        SuggestionType::ShellCommand,
+                        ctx,
+                    );
                 });
 
                 // Refresh the history suggestions menu and keep it open
@@ -4368,15 +4362,7 @@ impl Input {
                                 return;
                             }
 
-                            let has_active_ai_block =
-                                self.model.lock().block_list().has_active_ai_block(ctx);
-                            // We only focus the input if there is no active AI
-                            // block. Otherwise, the input is incorrectly focused
-                            // when executing an AI query from the history menu.
-                            self.close_input_suggestions(
-                                !has_active_ai_block, /*should_focus_input=*/
-                                ctx,
-                            );
+                            self.close_input_suggestions(/*should_focus_input=*/ true, ctx);
                         }
                     }
                     InputSuggestionsMode::Closed => {
@@ -5029,9 +5015,7 @@ impl Input {
         let fallback_strategy = {
             let use_native_shell_completions = comp_sources.uses_native();
             match completions_trigger {
-                CompletionsTrigger::Keybinding | CompletionsTrigger::SlashCommandAutoOpen
-                    if !use_native_shell_completions =>
-                {
+                CompletionsTrigger::Keybinding if !use_native_shell_completions => {
                     CompletionsFallbackStrategy::FilePaths
                 }
                 _ => CompletionsFallbackStrategy::None,
@@ -6256,16 +6240,7 @@ impl Input {
         let mode = self.suggestions_mode_model.as_ref(ctx).mode().clone();
         match &mode {
             InputSuggestionsMode::CompletionSuggestions { .. }
-            | InputSuggestionsMode::HistoryUp { .. }
-                // If FeatureFlag::AgentView is enabled, cmd-enter should unconditionally enter the
-                // agent view with the current buffer contents as agent input.
-                //
-                // I'm (ZB) not even sure what this legacy behavior is for, because if you have any
-                // selected completion or history suggestion, that suggestion has already been
-                // inserted into the buffer so enter (without cmd- prefix) would directly execute
-                // it anyway.
-                if !FeatureFlag::AgentView.is_enabled() =>
-            {
+            | InputSuggestionsMode::HistoryUp { .. } => {
                 self.input_suggestions.update(ctx, |suggestions, ctx| {
                     suggestions.confirm_and_execute(ctx);
                 });
