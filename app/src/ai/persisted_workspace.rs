@@ -1056,11 +1056,11 @@ impl PersistedWorkspace {
         path_env_var: Option<String>,
         ctx: &mut ModelContext<Self>,
     ) {
-        let Some(workspace_root) = self.root_for_workspace(file_path) else {
+        let Some(workspace_root) = crate::code::format_service::lsp_root_for(file_path, ctx) else {
             return;
         };
 
-        let Some(servers) = self.enabled_lsp_servers(workspace_root) else {
+        let Some(servers) = self.enabled_lsp_servers(&workspace_root) else {
             return;
         };
 
@@ -1071,7 +1071,6 @@ impl PersistedWorkspace {
         }
 
         let mut new_servers_available_to_start = false;
-        let workspace_root = workspace_root.to_path_buf();
 
         for server in supported_servers {
             if LspManagerModel::as_ref(ctx).server_registered_and_started(

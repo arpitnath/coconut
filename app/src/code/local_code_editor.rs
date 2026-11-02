@@ -2745,7 +2745,7 @@ impl LocalCodeEditorView {
             return;
         }
 
-        let Some(repo_root) = format_service::project_root_for(path, ctx) else {
+        let Some(repo_root) = format_service::lsp_root_for(path, ctx) else {
             return;
         };
 
@@ -2774,7 +2774,7 @@ impl LocalCodeEditorView {
             return;
         }
         let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
-        let project_root = format_service::project_root_for(&path, ctx);
+        let project_root = format_service::lsp_root_for(&path, ctx);
 
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
             if auto_start && let Some(root) = project_root {
@@ -2811,7 +2811,7 @@ impl LocalCodeEditorView {
         };
         let path = path.to_path_buf();
 
-        let Some(repo_root) = format_service::project_root_for(&path, ctx) else {
+        let Some(repo_root) = format_service::lsp_root_for(&path, ctx) else {
             return;
         };
 
