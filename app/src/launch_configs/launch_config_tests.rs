@@ -24,6 +24,7 @@ fn single_tab_snapshot(root: PaneNodeSnapshot) -> AppState {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             }],
             active_tab_index: 0,
             team_uid: None,
@@ -391,6 +392,7 @@ fn test_config_with_active_tab_index() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             };
             3
         ],
@@ -428,6 +430,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             },
             TabSnapshot {
                 custom_title: None,
@@ -461,6 +464,7 @@ fn test_config_with_active_tab_index_and_filtered_tabs() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             },
         ],
     );
@@ -506,6 +510,7 @@ fn test_config_with_active_tab_being_filtered() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             },
             TabSnapshot {
                 custom_title: None,
@@ -530,6 +535,7 @@ fn test_config_with_active_tab_being_filtered() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             },
         ],
     );
@@ -569,6 +575,7 @@ fn terminal_tab(cwd: &str, group_id: Option<TabGroupId>) -> TabSnapshot {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     }
 }
 
@@ -592,6 +599,7 @@ fn unsaveable_tab(group_id: Option<TabGroupId>) -> TabSnapshot {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     }
 }
 

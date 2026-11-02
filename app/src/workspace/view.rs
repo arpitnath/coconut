@@ -3756,6 +3756,7 @@ impl Workspace {
                             saved_tab.view_root.clone(),
                             ctx,
                         );
+                        self.tabs[tab_index].default_view = saved_tab.default_view;
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -5153,6 +5154,9 @@ impl Workspace {
 
     pub fn rename_tab(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         let tab = &self.tabs[index];
+        if tab.default_view {
+            return;
+        }
         let title = tab.pane_group.as_ref(ctx).display_title(ctx);
 
         self.rename_tab_internal(index, &title, ctx);
@@ -5376,6 +5380,9 @@ impl Workspace {
             log::warn!("Tried to rename pane in a missing tab");
             return;
         };
+        if tab.default_view {
+            return;
+        }
 
         let Some(title) = tab
             .pane_group
@@ -6948,6 +6955,9 @@ impl Workspace {
     ) {
         let kind = ViewKind::from_name(kind).unwrap_or(ViewKind::Terminal);
         self.open_view_in_group(group_id, kind, ctx);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
+            tab.default_view = true;
+        }
     }
 
     /// Closes every tab in the given group and removes the group.
@@ -10594,6 +10604,7 @@ impl Workspace {
                         .map(|tab| tab.kind)
                         .unwrap_or_default(),
                     view_root: pane_group.editor_root.clone(),
+                    default_view: self.tabs.get(tab_index).is_some_and(|tab| tab.default_view),
                 }
             })
             .filter(|tab| {

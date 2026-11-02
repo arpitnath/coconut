@@ -87,6 +87,7 @@ pub struct TabSnapshot {
     pub kind: ViewKind,
     /// Root directory of an Editor view.
     pub view_root: Option<PathBuf>,
+    pub default_view: bool,
 }
 
 impl TabSnapshot {

@@ -363,6 +363,8 @@ pub struct TabData {
     pub pinned: bool,
     /// Which fixed view this tab is inside its group.
     pub kind: ViewKind,
+    /// True for the views a project opens by default.
+    pub default_view: bool,
 }
 
 /// The fixed role a tab plays inside a tab group.
@@ -431,6 +433,14 @@ impl ViewKind {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewKind::Editor => "Editor",
+            ViewKind::Terminal => "Terminal",
+            ViewKind::Review => "Review",
+        }
+    }
+
     pub fn as_persisted(self) -> Option<&'static str> {
         match self {
             ViewKind::Terminal => None,
@@ -493,6 +503,7 @@ impl TabData {
             in_multi_selection: false,
             pinned: false,
             kind: ViewKind::Terminal,
+            default_view: false,
         }
     }
 
@@ -787,7 +798,7 @@ impl TabData {
         // In Panes view the tab in a group has no visible top-level name (only pane
         // rows are shown), so skip tab rename/reset and rely on the pane name
         // items below instead.
-        if !self.tab_name_hidden_in_grouped_pane_view(ctx) {
+        if !self.default_view && !self.tab_name_hidden_in_grouped_pane_view(ctx) {
             // TODO add option to show the keybinding once we figure out a nice API to retrieve
             // the actual keybinding (based on the user's preferences etc.)
             menu_items.append(&mut vec![
@@ -806,7 +817,7 @@ impl TabData {
                 );
             }
         }
-        if let Some(pane_name_target) = pane_name_target {
+        if let Some(pane_name_target) = pane_name_target.filter(|_| !self.default_view) {
             menu_items.extend(self.pane_name_menu_items(pane_name_target, ctx));
         }
         // `can_move_left` / `can_move_right` come from `Workspace::can_move_tab`

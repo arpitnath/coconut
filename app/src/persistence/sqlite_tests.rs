@@ -405,6 +405,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
             pinned: false,
             kind: Default::default(),
             view_root: None,
+            default_view: false,
         }],
         active_tab_index: 0,
         team_uid: None,
@@ -522,6 +523,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             }],
             active_tab_index: 0,
             team_uid: None,
@@ -603,6 +605,7 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
                 pinned: false,
                 kind: Default::default(),
                 view_root: None,
+                default_view: false,
             }],
             active_tab_index: 0,
             team_uid: None,
@@ -692,6 +695,7 @@ fn test_sqlite_round_trips_tab_groups() {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     };
     let tab_outside_group = TabSnapshot {
         custom_title: None,
@@ -722,6 +726,7 @@ fn test_sqlite_round_trips_tab_groups() {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     };
 
     let app_state = AppState {
@@ -821,6 +826,7 @@ fn test_sqlite_round_trips_pinned_state() {
         pinned: true,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     };
     let unpinned_tab = TabSnapshot {
         custom_title: None,
@@ -851,6 +857,7 @@ fn test_sqlite_round_trips_pinned_state() {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     };
     let tab_in_pinned_group = TabSnapshot {
         custom_title: None,
@@ -881,6 +888,7 @@ fn test_sqlite_round_trips_pinned_state() {
         pinned: false,
         kind: Default::default(),
         view_root: None,
+        default_view: false,
     };
 
     let app_state = AppState {

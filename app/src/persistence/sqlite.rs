@@ -1004,6 +1004,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         .view_root
                         .as_ref()
                         .map(|root| root.to_string_lossy().into_owned()),
+                    default_view: tab.default_view,
                 })
                 .collect();
 
@@ -2462,6 +2463,7 @@ fn read_sqlite_data(
                                 pinned: tab.pinned,
                                 kind: ViewKind::from_persisted(tab.view_kind.as_deref()),
                                 view_root: tab.view_root.map(PathBuf::from),
+                                default_view: tab.default_view,
                             })
                         })
                         .collect();

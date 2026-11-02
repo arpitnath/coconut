@@ -53,7 +53,7 @@ use crate::pane_group::{CodePane, PaneGroup, PaneId, TabBarHoverIndex, TerminalP
 use crate::projects::ProjectsModel;
 use crate::safe_triangle::SafeTriangle;
 use crate::tab::{
-    SelectedTabColor, TAB_INDICATOR_SYNCED_COLOR, TabData, reveals_tab_shortcut_hints,
+    SelectedTabColor, TAB_INDICATOR_SYNCED_COLOR, TabData, ViewKind, reveals_tab_shortcut_hints,
     tab_activate_binding_name, tab_position_id,
 };
 use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
@@ -402,6 +402,8 @@ fn render_pane_row_element(
         is_pinned,
         container_is_hovered,
         shortcut_hint_binding_name: _,
+        view_kind: _,
+        default_view: _,
     } = props;
     let is_selected = is_active_tab && is_focused;
     let show_pin = FeatureFlag::PinnedTabs.is_enabled() && is_pinned && !container_is_hovered;
@@ -848,6 +850,8 @@ struct PaneProps<'a> {
     /// The pin icon is hidden when a tab is hovered.
     container_is_hovered: bool,
     shortcut_hint_binding_name: Option<&'static str>,
+    view_kind: ViewKind,
+    default_view: bool,
 }
 
 struct PaneRowState {
@@ -959,6 +963,7 @@ impl TabGroupColorMode {
 
 struct GroupHeaderProps<'a> {
     tab_index: usize,
+    tab: &'a TabData,
     pane_group: &'a PaneGroup,
     is_being_renamed: bool,
     rename_editor: ViewHandle<EditorView>,
@@ -1239,6 +1244,7 @@ impl VerticalTabsPanelState {
                                 None,
                                 app,
                             )
+                            .map(|props| props.with_view(tab))
                             .is_some_and(|props| pane_matches_query(&props, &query_lower, app))
                         })
                     }
@@ -1847,6 +1853,7 @@ fn render_groups(
                                     None,
                                     app,
                                 )
+                                .map(|props| props.with_view(tab))
                                 .is_some_and(|props| {
                                     pane_matches_query(&props, &query_lower, app)
                                 });
@@ -1879,6 +1886,7 @@ fn render_groups(
                                 None,
                                 app,
                             )
+                            .map(|props| props.with_view(tab))
                             .is_some_and(|props| pane_matches_query(&props, &query_lower, app))
                         })
                         .collect();
@@ -2253,7 +2261,8 @@ fn render_tab_group_internal(
                     group_state.is_hovered(),
                     tab_activate_binding_name(tab_index, workspace.tabs.len()),
                     app,
-                ) else {
+                )
+                .map(|props| props.with_view(tab)) else {
                     return Empty::new().finish();
                 };
                 rows.add_child(render_summary_tab_item(
@@ -2313,7 +2322,8 @@ fn render_tab_group_internal(
                     group_state.is_hovered(),
                     tab_activate_binding_name(tab_index, workspace.tabs.len()),
                     app,
-                ) else {
+                )
+                .map(|props| props.with_view(tab)) else {
                     continue;
                 };
                 if stack_panes_flush {
@@ -2345,6 +2355,7 @@ fn render_tab_group_internal(
                 group.add_child(render_group_header(
                     GroupHeaderProps {
                         tab_index,
+                        tab,
                         pane_group,
                         is_being_renamed,
                         rename_editor: rename_editor.clone(),
@@ -3257,6 +3268,7 @@ fn render_grouped_tab_container(
 fn render_group_header(props: GroupHeaderProps<'_>, app: &AppContext) -> Box<dyn Element> {
     let GroupHeaderProps {
         tab_index,
+        tab,
         pane_group,
         is_being_renamed,
         rename_editor,
@@ -3265,7 +3277,9 @@ fn render_group_header(props: GroupHeaderProps<'_>, app: &AppContext) -> Box<dyn
     let appearance = Appearance::as_ref(app);
     let theme = appearance.theme();
     let title = pane_group.display_title(app);
-    let title = if title.is_empty() {
+    let title = if tab.default_view {
+        tab.kind.label().to_string()
+    } else if title.is_empty() {
         "Untitled tab".to_string()
     } else {
         title
@@ -3937,7 +3951,23 @@ impl<'a> PaneProps<'a> {
             is_pinned,
             container_is_hovered,
             shortcut_hint_binding_name,
+            view_kind: ViewKind::Terminal,
+            default_view: false,
         })
+    }
+
+    /// Applies the owning tab's view kind; default views show the kind as a locked title.
+    fn with_view(mut self, tab: &TabData) -> Self {
+        self.view_kind = tab.kind;
+        self.default_view = tab.default_view;
+        if tab.default_view {
+            self.custom_vertical_tabs_title = None;
+            self.display_title_override = Some(tab.kind.label().to_string());
+            if matches!(self.typed, TypedPane::Code(_)) {
+                self.subtitle = self.title.clone();
+            }
+        }
+        self
     }
 
     /// Window this row is rendered in. Sourced from the detail hover state,
@@ -4519,16 +4549,16 @@ fn render_terminal_row_content(
     // | Command          | command/conversation | working directory       | git branch           |
     // | WorkingDirectory | working directory    | command/conversation    | git branch           |
     // | Branch           | git branch           | command/conversation    | working directory    |
-    let (first_line, second_line, metadata_left) = match primary_info {
-        VerticalTabsPrimaryInfo::Command => (
+    let (first_line, second_line, metadata_left) = if props.default_view {
+        (
             render_pane_title_slot(
                 props,
                 || {
-                    render_terminal_primary_line_for_view(
-                        terminal_view,
-                        appearance,
+                    render_text_line(
+                        props.view_kind.label(),
                         main_text_color,
-                        app,
+                        ClipConfig::ellipsis(),
+                        appearance,
                     )
                 },
                 12.,
@@ -4538,50 +4568,55 @@ fn render_terminal_row_content(
                 app,
             ),
             render_text_line(
-                &working_directory,
+                &default_view_terminal_subtitle(
+                    props.view_kind,
+                    terminal_view,
+                    &working_directory,
+                    app,
+                ),
                 sub_text_color,
                 ClipConfig::start(),
                 appearance,
             ),
             MetadataLeftContent::GitBranch(git_branch),
-        ),
-        VerticalTabsPrimaryInfo::WorkingDirectory => (
-            render_pane_title_slot(
-                props,
-                || {
-                    render_text_line(
-                        &working_directory,
-                        main_text_color,
-                        ClipConfig::start(),
-                        appearance,
-                    )
-                },
-                12.,
-                main_text_color,
-                ClipConfig::ellipsis(),
-                appearance,
-                app,
-            ),
-            render_terminal_primary_line_for_view(terminal_view, appearance, sub_text_color, app),
-            MetadataLeftContent::GitBranch(git_branch),
-        ),
-        VerticalTabsPrimaryInfo::Branch => {
-            let (branch_text, show_branch_icon) =
-                branch_label_display(git_branch.as_deref(), working_directory.as_str());
-            (
+        )
+    } else {
+        match primary_info {
+            VerticalTabsPrimaryInfo::Command => (
                 render_pane_title_slot(
                     props,
                     || {
-                        if show_branch_icon {
-                            render_git_branch_text(&branch_text, main_text_color, 12., appearance)
-                        } else {
-                            render_text_line(
-                                &branch_text,
-                                main_text_color,
-                                ClipConfig::start(),
-                                appearance,
-                            )
-                        }
+                        render_terminal_primary_line_for_view(
+                            terminal_view,
+                            appearance,
+                            main_text_color,
+                            app,
+                        )
+                    },
+                    12.,
+                    main_text_color,
+                    ClipConfig::ellipsis(),
+                    appearance,
+                    app,
+                ),
+                render_text_line(
+                    &working_directory,
+                    sub_text_color,
+                    ClipConfig::start(),
+                    appearance,
+                ),
+                MetadataLeftContent::GitBranch(git_branch),
+            ),
+            VerticalTabsPrimaryInfo::WorkingDirectory => (
+                render_pane_title_slot(
+                    props,
+                    || {
+                        render_text_line(
+                            &working_directory,
+                            main_text_color,
+                            ClipConfig::start(),
+                            appearance,
+                        )
                     },
                     12.,
                     main_text_color,
@@ -4595,8 +4630,46 @@ fn render_terminal_row_content(
                     sub_text_color,
                     app,
                 ),
-                MetadataLeftContent::WorkingDirectory(working_directory),
-            )
+                MetadataLeftContent::GitBranch(git_branch),
+            ),
+            VerticalTabsPrimaryInfo::Branch => {
+                let (branch_text, show_branch_icon) =
+                    branch_label_display(git_branch.as_deref(), working_directory.as_str());
+                (
+                    render_pane_title_slot(
+                        props,
+                        || {
+                            if show_branch_icon {
+                                render_git_branch_text(
+                                    &branch_text,
+                                    main_text_color,
+                                    12.,
+                                    appearance,
+                                )
+                            } else {
+                                render_text_line(
+                                    &branch_text,
+                                    main_text_color,
+                                    ClipConfig::start(),
+                                    appearance,
+                                )
+                            }
+                        },
+                        12.,
+                        main_text_color,
+                        ClipConfig::ellipsis(),
+                        appearance,
+                        app,
+                    ),
+                    render_terminal_primary_line_for_view(
+                        terminal_view,
+                        appearance,
+                        sub_text_color,
+                        app,
+                    ),
+                    MetadataLeftContent::WorkingDirectory(working_directory),
+                )
+            }
         }
     };
 
@@ -4627,6 +4700,29 @@ fn render_terminal_row_content(
         .finish(),
     );
     content.finish()
+}
+
+/// Subtitle of a terminal row in a default view: the running command or shell, or the repo for Review.
+fn default_view_terminal_subtitle(
+    kind: ViewKind,
+    terminal_view: &TerminalView,
+    working_directory: &str,
+    app: &AppContext,
+) -> String {
+    match kind {
+        ViewKind::Review => working_directory.to_string(),
+        ViewKind::Editor | ViewKind::Terminal => {
+            let title = terminal_view.terminal_title_from_shell();
+            let title = title.trim();
+            if terminal_view.is_long_running_and_user_controlled() && !title.is_empty() {
+                title.to_string()
+            } else {
+                terminal_view
+                    .active_session_shell_type(app)
+                    .map_or_else(|| title.to_string(), |shell| shell.name().to_string())
+            }
+        }
+    }
 }
 
 fn branch_label_display(git_branch: Option<&str>, fallback: &str) -> (String, bool) {
@@ -7316,46 +7412,64 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
             );
 
             // Subtitle based on "Additional metadata"
-            let subtitle: Option<Box<dyn Element>> = match compact_subtitle {
-                VerticalTabsCompactSubtitle::Branch => compact_branch_subtitle_display(
-                    git_branch.as_deref(),
-                    working_directory.as_deref(),
+            let subtitle: Option<Box<dyn Element>> = if props.default_view {
+                Some(
+                    Text::new_inline(
+                        default_view_terminal_subtitle(
+                            props.view_kind,
+                            terminal_view,
+                            &working_directory_text,
+                            app,
+                        ),
+                        font_family,
+                        10.,
+                    )
+                    .with_clip(ClipConfig::start())
+                    .with_color(sub_text_color.into())
+                    .finish(),
                 )
-                .map(|(text, show_branch_icon)| {
-                    if show_branch_icon {
-                        render_git_branch_text(&text, sub_text_color, 10., appearance)
-                    } else {
-                        Text::new_inline(text, font_family, 10.)
+            } else {
+                match compact_subtitle {
+                    VerticalTabsCompactSubtitle::Branch => compact_branch_subtitle_display(
+                        git_branch.as_deref(),
+                        working_directory.as_deref(),
+                    )
+                    .map(|(text, show_branch_icon)| {
+                        if show_branch_icon {
+                            render_git_branch_text(&text, sub_text_color, 10., appearance)
+                        } else {
+                            Text::new_inline(text, font_family, 10.)
+                                .with_clip(ClipConfig::start())
+                                .with_color(sub_text_color.into())
+                                .finish()
+                        }
+                    }),
+                    VerticalTabsCompactSubtitle::WorkingDirectory => working_directory.map(|wd| {
+                        Text::new_inline(wd, font_family, 10.)
                             .with_clip(ClipConfig::start())
                             .with_color(sub_text_color.into())
                             .finish()
+                    }),
+                    VerticalTabsCompactSubtitle::Command => {
+                        let agent_text = terminal_agent_text(terminal_view, app);
+                        let (conv_title, cli_title) =
+                            preferred_agent_tab_titles(&agent_text, agent_tab_text_preference(app));
+                        let line_data = terminal_primary_line_data(
+                            terminal_view.is_long_running_and_user_controlled(),
+                            conv_title,
+                            cli_title,
+                            terminal_title.as_str(),
+                            working_directory_text.as_str(),
+                            terminal_title_fallback_font(&agent_text),
+                            terminal_view.last_completed_command_text(),
+                        );
+                        Some(
+                            Text::new_inline(line_data.text().to_string(), font_family, 10.)
+                                .with_clip(ClipConfig::ellipsis())
+                                .with_color(sub_text_color.into())
+                                .finish(),
+                        )
                     }
-                }),
-                VerticalTabsCompactSubtitle::WorkingDirectory => working_directory.map(|wd| {
-                    Text::new_inline(wd, font_family, 10.)
-                        .with_clip(ClipConfig::start())
-                        .with_color(sub_text_color.into())
-                        .finish()
-                }),
-                VerticalTabsCompactSubtitle::Command => {
-                    let agent_text = terminal_agent_text(terminal_view, app);
-                    let (conv_title, cli_title) =
-                        preferred_agent_tab_titles(&agent_text, agent_tab_text_preference(app));
-                    let line_data = terminal_primary_line_data(
-                        terminal_view.is_long_running_and_user_controlled(),
-                        conv_title,
-                        cli_title,
-                        terminal_title.as_str(),
-                        working_directory_text.as_str(),
-                        terminal_title_fallback_font(&agent_text),
-                        terminal_view.last_completed_command_text(),
-                    );
-                    Some(
-                        Text::new_inline(line_data.text().to_string(), font_family, 10.)
-                            .with_clip(ClipConfig::ellipsis())
-                            .with_color(sub_text_color.into())
-                            .finish(),
-                    )
                 }
             };
 

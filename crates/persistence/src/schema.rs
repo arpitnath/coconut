@@ -377,6 +377,7 @@ diesel::table! {
         pinned -> Bool,
         view_kind -> Nullable<Text>,
         view_root -> Nullable<Text>,
+        default_view -> Bool,
     }
 }
 
