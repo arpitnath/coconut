@@ -53,8 +53,6 @@ pub struct Workspace {
     pub billing_cycle_usage: Option<BillingCycleUsageData>,
     pub has_billing_history: bool,
     pub settings: WorkspaceSettings,
-    /// The resolved-teamless model catalog -- fallback to this when teams[x].feature_model_choice isn't available
-    pub feature_model_choice: ModelsByFeature,
     pub invite_link_domain_restrictions: Vec<InviteLinkDomainRestriction>,
     pub pending_email_invites: Vec<EmailInvite>,
     // If the team is eligible for discovery, then show toggle for setting discoverability to the team's admin
@@ -68,7 +66,6 @@ impl Workspace {
         uid: WorkspaceUid,
         name: String,
         teams: Option<Vec<Team>>,
-        feature_model_choice: Option<ModelsByFeature>,
     ) -> Self {
         // Derive the workspace billing metadata from the first team's cached billing
         // metadata, if available. This ensures the workspace-level billing info is
@@ -89,7 +86,6 @@ impl Workspace {
             billing_cycle_usage: None,
             has_billing_history: false,
             settings: Default::default(), // TODO: persistence wrapper instead of default
-            feature_model_choice: feature_model_choice.unwrap_or_default(),
             invite_link_domain_restrictions: Default::default(),
             pending_email_invites: Default::default(),
             is_eligible_for_discovery: false,
