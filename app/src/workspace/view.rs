@@ -17755,7 +17755,7 @@ impl Workspace {
                 .visible_pane_ids()
                 .iter()
                 .filter_map(|pane_id| {
-                    pane_summary_kind(pane_group, *pane_id, ctx)
+                    pane_summary_kind(pane_group, *pane_id, tab.kind, ctx)
                         .map(|kind| (pane_id.creation_order_id(), kind))
                 })
                 .collect();

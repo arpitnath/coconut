@@ -1140,10 +1140,11 @@ fn select_summary_pane_kind_icons(
 fn resolve_summary_pane_kind_icons(
     pane_group: &PaneGroup,
     visible_pane_ids: &[PaneId],
+    view_kind: ViewKind,
     app: &AppContext,
 ) -> Option<SummaryPaneKindIcons> {
     select_summary_pane_kind_icons(visible_pane_ids.iter().filter_map(|pane_id| {
-        let kind = pane_summary_kind(pane_group, *pane_id, app)?;
+        let kind = pane_summary_kind(pane_group, *pane_id, view_kind, app)?;
         Some((pane_id.creation_order_id(), kind))
     }))
 }
@@ -2185,7 +2186,7 @@ fn render_tab_group_internal(
     let summary = matches!(resolved_mode, VerticalTabsResolvedMode::Summary)
         .then(|| build_vertical_tabs_summary_data(pane_group, &visible_pane_ids, app));
     let summary_pane_kind_icons = matches!(resolved_mode, VerticalTabsResolvedMode::Summary)
-        .then(|| resolve_summary_pane_kind_icons(pane_group, &visible_pane_ids, app))
+        .then(|| resolve_summary_pane_kind_icons(pane_group, &visible_pane_ids, tab.kind, app))
         .flatten();
     let active_pane_context_menu_target = PaneViewLocator {
         pane_group_id,
@@ -3342,6 +3343,7 @@ fn render_passive_terminal_diff_stats_badge(
 fn resolve_icon_with_status_variant(
     typed: &TypedPane<'_>,
     title: &str,
+    view_kind: ViewKind,
     appearance: &Appearance,
     app: &AppContext,
 ) -> IconWithStatusVariant {
@@ -3357,22 +3359,24 @@ fn resolve_icon_with_status_variant(
         TypedPane::Terminal(terminal_pane) => {
             let terminal_view = terminal_pane.terminal_view(app);
             let terminal_view = terminal_view.as_ref(app);
-            match terminal_view_agent_icon_variant(terminal_view, app) {
-                Some(variant) => variant,
-                _ => {
-                    // Plain terminal: use foreground color per design spec
-                    IconWithStatusVariant::Neutral {
-                        icon: WarpIcon::Terminal,
-                        icon_color: main_text,
-                    }
-                }
-            }
+            terminal_view_agent_icon_variant(terminal_view, app).unwrap_or(
+                IconWithStatusVariant::Neutral {
+                    icon: icon_for_view(view_kind),
+                    icon_color: main_text,
+                },
+            )
         }
-        TypedPane::Code(_) => match icon_from_file_path(title, appearance) {
-            Some(icon_element) => IconWithStatusVariant::NeutralElement { icon_element },
-            _ => IconWithStatusVariant::Neutral {
-                icon: WarpIcon::Code2,
+        TypedPane::Code(_) => match view_kind {
+            ViewKind::Editor => IconWithStatusVariant::Neutral {
+                icon: icon_for_view(view_kind),
                 icon_color: sub_text,
+            },
+            ViewKind::Terminal | ViewKind::Review => match icon_from_file_path(title, appearance) {
+                Some(icon_element) => IconWithStatusVariant::NeutralElement { icon_element },
+                _ => IconWithStatusVariant::Neutral {
+                    icon: WarpIcon::Code2,
+                    icon_color: sub_text,
+                },
             },
         },
         // Settings uses the foreground color per design spec
@@ -3520,7 +3524,13 @@ fn render_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn Element> {
     let font_family = appearance.ui_font_family();
 
     let icon = render_pane_icon_with_status(
-        resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
+        resolve_icon_with_status_variant(
+            &props.typed,
+            &props.title,
+            props.view_kind,
+            appearance,
+            app,
+        ),
         theme,
     );
 
@@ -4477,6 +4487,7 @@ impl PaneGroup {
 pub(super) fn pane_summary_kind(
     pane_group: &PaneGroup,
     pane_id: PaneId,
+    view_kind: ViewKind,
     app: &AppContext,
 ) -> Option<SummaryPaneKind> {
     let pane = pane_group.pane_by_id(pane_id)?;
@@ -4484,7 +4495,34 @@ pub(super) fn pane_summary_kind(
     let pane_configuration = pane_configuration.as_ref(app);
     let title = pane_configuration.title().trim();
     let typed = pane_group.resolve_pane_type(pane_id);
-    Some(typed.summary_pane_kind(title, app))
+    Some(view_summary_kind(
+        view_kind,
+        typed.summary_pane_kind(title, app),
+    ))
+}
+
+/// Glyph for a view's own content; agent terminals keep their agent icon instead.
+fn icon_for_view(kind: ViewKind) -> WarpIcon {
+    match kind {
+        ViewKind::Editor => WarpIcon::File,
+        ViewKind::Terminal => WarpIcon::Terminal,
+        ViewKind::Review => WarpIcon::Diff,
+    }
+}
+
+/// Summary kind of a pane shown in a view, mirroring the row icons from [`icon_for_view`].
+fn view_summary_kind(view_kind: ViewKind, kind: SummaryPaneKind) -> SummaryPaneKind {
+    match view_kind {
+        ViewKind::Editor => match kind {
+            SummaryPaneKind::Code { .. } => SummaryPaneKind::File,
+            other => other,
+        },
+        ViewKind::Terminal => kind,
+        ViewKind::Review => match kind {
+            SummaryPaneKind::Terminal => SummaryPaneKind::CodeDiff,
+            other => other,
+        },
+    }
 }
 
 /// Returns the best available working-directory string for a terminal pane,
@@ -4906,7 +4944,13 @@ fn render_summary_tab_item(
         .map(|icons| render_summary_pane_kind_icons(icons, VERTICAL_TABS_ICON_SIZE, appearance))
         .unwrap_or_else(|| {
             render_pane_icon_with_status(
-                resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
+                resolve_icon_with_status_variant(
+                    &props.typed,
+                    &props.title,
+                    props.view_kind,
+                    appearance,
+                    app,
+                ),
                 theme,
             )
         });
@@ -7356,7 +7400,13 @@ fn render_compact_pane_row(props: PaneProps<'_>, app: &AppContext) -> Box<dyn El
     let has_indicator = props.typed.badge(app).is_some() || has_unread_activity(&props.typed, app);
 
     let icon = render_pane_icon_with_status(
-        resolve_icon_with_status_variant(&props.typed, &props.title, appearance, app),
+        resolve_icon_with_status_variant(
+            &props.typed,
+            &props.title,
+            props.view_kind,
+            appearance,
+            app,
+        ),
         theme,
     );
 
