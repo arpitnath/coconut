@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp::{
     LanguageId, LanguageServerId, LspManagerModel, LspManagerModelEvent, LspServerModel,
     LspState as LspModelState,
@@ -217,7 +217,7 @@ pub struct CodeFooterView {
 /// already started) can never clobber a live server's `Ready` status.
 #[derive(Debug, Default)]
 struct LspRepoStatuses {
-    inner: HashMap<LSPServerType, LspRepoStatus>,
+    inner: HashMap<ServerId, LspRepoStatus>,
 }
 
 impl LspRepoStatuses {
@@ -228,7 +228,7 @@ impl LspRepoStatuses {
     /// Otherwise `proposed` is used as-is.
     fn update_status(
         &mut self,
-        server_type: LSPServerType,
+        server_type: ServerId,
         proposed: LspRepoStatus,
         lsp_servers: &[WeakModelHandle<LspServerModel>],
         app: &AppContext,
@@ -250,7 +250,7 @@ impl LspRepoStatuses {
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    fn contains_key(&self, server_type: &LSPServerType) -> bool {
+    fn contains_key(&self, server_type: &ServerId) -> bool {
         self.inner.contains_key(server_type)
     }
 
@@ -359,12 +359,12 @@ impl CodeFooterView {
             return footer;
         }
 
-        let server_type = LanguageId::from_path(&path).and_then(lsp::server_type_for);
+        let server_type = LanguageId::from_path(&path).and_then(lsp::server_for);
 
         // Create a button that dispatches EnableLSP action
         // The action handler will check lsp_repo_status to decide whether to install first
         let enable_lsp_button = server_type.map(|st| {
-            let label = format!("Enable {}", st.binary_name());
+            let label = format!("Enable {}", st.as_str());
             ctx.add_typed_action_view(|_ctx| {
                 ActionButton::new(label, NakedTheme)
                     .with_size(ButtonSize::Small)
@@ -405,7 +405,7 @@ impl CodeFooterView {
                 };
 
                 let Some(current_server_type) =
-                    LanguageId::from_path(path).and_then(lsp::server_type_for)
+                    LanguageId::from_path(path).and_then(lsp::server_for)
                 else {
                     return;
                 };
@@ -651,10 +651,10 @@ impl CodeFooterView {
     fn button_label_for_status(status: &LspRepoStatus) -> Option<String> {
         match status {
             LspRepoStatus::DisabledAndNotInstalled { server_type } => {
-                Some(format!("Install {}", server_type.binary_name()))
+                Some(format!("Install {}", server_type.as_str()))
             }
             LspRepoStatus::DisabledAndInstalled { server_type } => {
-                Some(format!("Enable {}", server_type.binary_name()))
+                Some(format!("Enable {}", server_type.as_str()))
             }
             _ => None,
         }
@@ -688,7 +688,7 @@ impl CodeFooterView {
         file_path: &std::path::Path,
         ctx: &mut ViewContext<Self>,
     ) -> LspRepoStatus {
-        let server_type = LanguageId::from_path(file_path).and_then(lsp::server_type_for);
+        let server_type = LanguageId::from_path(file_path).and_then(lsp::server_for);
         let Some(server_type) = server_type else {
             return LspRepoStatus::CheckingForInstallation;
         };
@@ -1609,7 +1609,7 @@ impl CodeFooterView {
                         true,
                     ),
                     LspRepoStatus::Installing { server_type } => (
-                        Some(format!("Installing {}...", server_type.binary_name())),
+                        Some(format!("Installing {}...", server_type.as_str())),
                         false,
                     ),
                 },
@@ -1639,7 +1639,7 @@ impl CodeFooterView {
                 for status in lsp_repo_statuses.values() {
                     if let LspRepoStatus::Installing { server_type } = status {
                         return (
-                            Some(format!("Installing {}...", server_type.binary_name())),
+                            Some(format!("Installing {}...", server_type.as_str())),
                             false,
                         );
                     }
@@ -1671,11 +1671,11 @@ pub enum CodeFooterViewEvent {
     },
     EnableLSP {
         path: PathBuf,
-        server_type: Option<LSPServerType>,
+        server_type: Option<ServerId>,
     },
     InstallAndEnableLSP {
         path: PathBuf,
-        server_type: Option<LSPServerType>,
+        server_type: Option<ServerId>,
     },
     OpenLogs {
         path: PathBuf,

@@ -14,7 +14,7 @@ use itertools::Itertools;
 use lsp::LanguageId;
 #[cfg(feature = "local_fs")]
 use lsp::LspEvent;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 #[cfg(feature = "local_fs")]
 use lsp::{LspManagerModel, LspServerConfig};
 #[cfg(feature = "local_fs")]
@@ -73,7 +73,7 @@ pub enum LspTask {
     Install {
         file_path: PathBuf,
         repo_root: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
     },
     /// Spawn LSP servers for a file path.
     Spawn { file_path: PathBuf },
@@ -95,11 +95,11 @@ pub enum LspRepoStatus {
     /// We are checking installation status (only for disabled case).
     CheckingForInstallation,
     /// LSP is disabled and globally installed.
-    DisabledAndInstalled { server_type: LSPServerType },
+    DisabledAndInstalled { server_type: ServerId },
     /// LSP is disabled and not installed.
-    DisabledAndNotInstalled { server_type: LSPServerType },
+    DisabledAndNotInstalled { server_type: ServerId },
     /// LSP is currently being installed.
-    Installing { server_type: LSPServerType },
+    Installing { server_type: ServerId },
 }
 
 /// Global installation status for an LSP server (across all projects).
@@ -114,10 +114,7 @@ pub enum LSPInstallationStatus {
 impl LspRepoStatus {
     /// Converts an [`LSPInstallationStatus`] (global, per-server-type) into an
     /// [`LspRepoStatus`] (per-repo view of enablement/installation).
-    pub fn from_installation_status(
-        status: &LSPInstallationStatus,
-        server_type: LSPServerType,
-    ) -> Self {
+    pub fn from_installation_status(status: &LSPInstallationStatus, server_type: ServerId) -> Self {
         match status {
             LSPInstallationStatus::Installed => Self::DisabledAndInstalled { server_type },
             LSPInstallationStatus::NotInstalled => Self::DisabledAndNotInstalled { server_type },
@@ -129,7 +126,7 @@ impl LspRepoStatus {
 
 pub struct Workspace {
     metadata: WorkspaceMetadata,
-    language_servers: HashMap<LSPServerType, EnablementState>,
+    language_servers: HashMap<ServerId, EnablementState>,
 }
 
 impl Workspace {
@@ -162,7 +159,7 @@ pub struct PersistedWorkspace {
     model_event_sender: Option<SyncSender<ModelEvent>>,
     /// Global installation status per LSP server type.
     #[cfg(feature = "local_fs")]
-    lsp_installation_status: HashMap<LSPServerType, LSPInstallationStatus>,
+    lsp_installation_status: HashMap<ServerId, LSPInstallationStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,7 +167,7 @@ pub enum PersistedWorkspaceEvent {
     /// Emitted when LSP installation status changes.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     InstallStatusUpdate {
-        server_type: LSPServerType,
+        server_type: ServerId,
         status: LSPInstallationStatus,
     },
     /// Emitted when LSP installation completes successfully.
@@ -186,7 +183,7 @@ pub enum PersistedWorkspaceEvent {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     AvailableServersDetected {
         workspace_path: PathBuf,
-        servers: Vec<LSPServerType>,
+        servers: Vec<ServerId>,
     },
     /// Emitted when the user explicitly adds a repo via a picker (e.g. the tab-config
     /// params modal's repo dropdown). Subscribers can use this to refresh their list.
@@ -213,7 +210,7 @@ impl PersistedWorkspace {
 
     pub fn new(
         metadata: Vec<WorkspaceMetadata>,
-        workspace_language_servers: HashMap<PathBuf, HashMap<LSPServerType, EnablementState>>,
+        workspace_language_servers: HashMap<PathBuf, HashMap<ServerId, EnablementState>>,
         model_event_sender: Option<SyncSender<ModelEvent>>,
         ctx: &mut ModelContext<Self>,
     ) -> Self {
@@ -354,12 +351,12 @@ impl PersistedWorkspace {
     }
 
     /// Given a repo path, enables the specified LSP server. If the workspace doesn't exist, it will be created.
-    pub fn enable_lsp_server_for_path(&mut self, path: &Path, server_type: LSPServerType) {
+    pub fn enable_lsp_server_for_path(&mut self, path: &Path, server_type: ServerId) {
         self.set_lsp_server_for_path(path, server_type, EnablementState::Yes);
     }
 
     /// Given a repo path, disables the specified LSP server.
-    pub fn disable_lsp_server_for_path(&mut self, path: &Path, server_type: LSPServerType) {
+    pub fn disable_lsp_server_for_path(&mut self, path: &Path, server_type: ServerId) {
         self.set_lsp_server_for_path(path, server_type, EnablementState::No);
     }
 
@@ -400,7 +397,7 @@ impl PersistedWorkspace {
     fn set_lsp_server_for_path(
         &mut self,
         path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         state: EnablementState,
     ) {
         // Check if the workspace needs to be persisted before we take a
@@ -465,7 +462,7 @@ impl PersistedWorkspace {
     pub fn lsp_server_enablement(
         &self,
         path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
     ) -> Option<EnablementState> {
         let root = self.root_for_workspace(path)?;
         self.workspaces
@@ -479,7 +476,7 @@ impl PersistedWorkspace {
     pub fn enabled_lsp_servers(
         &self,
         path: &Path,
-    ) -> Option<impl Iterator<Item = LSPServerType> + use<'_>> {
+    ) -> Option<impl Iterator<Item = ServerId> + use<'_>> {
         let root = self.root_for_workspace(path)?;
 
         self.workspaces.get(root).map(|workspace| {
@@ -505,7 +502,7 @@ impl PersistedWorkspace {
         &self,
         path: &Path,
         include_suggested: bool,
-    ) -> Option<impl Iterator<Item = (LSPServerType, EnablementState)> + use<'_>> {
+    ) -> Option<impl Iterator<Item = (ServerId, EnablementState)> + use<'_>> {
         let root = self.root_for_workspace(path)?;
 
         self.workspaces.get(root).map(move |workspace| {
@@ -520,7 +517,7 @@ impl PersistedWorkspace {
     }
 
     /// Asynchronously detects which LSP server types are relevant for the given workspaces
-    /// by calling `should_suggest_for_repo` on each `LSPServerType`. Results are stored
+    /// by calling `should_suggest_for_repo` on each `ServerId`. Results are stored
     /// as `Suggested` entries in the workspaces map and emitted via `AvailableServersDetected`.
     ///
     /// Workspaces that already have language server entries are skipped (results emitted
@@ -542,8 +539,7 @@ impl PersistedWorkspace {
                 && let Some(workspace) = self.workspaces.get(&workspace_path)
                 && !workspace.language_servers.is_empty()
             {
-                let servers: Vec<LSPServerType> =
-                    workspace.language_servers.keys().copied().collect();
+                let servers: Vec<ServerId> = workspace.language_servers.keys().copied().collect();
                 ctx.emit(PersistedWorkspaceEvent::AvailableServersDetected {
                     workspace_path,
                     servers,
@@ -568,10 +564,10 @@ impl PersistedWorkspace {
                 let path_env_var = path_future.await;
                 let executor = lsp::CommandBuilder::new(path_env_var);
 
-                let mut results: Vec<(PathBuf, Vec<LSPServerType>)> = Vec::new();
+                let mut results: Vec<(PathBuf, Vec<ServerId>)> = Vec::new();
                 for workspace_path in paths_to_scan {
                     let mut suggested = Vec::new();
-                    for server_type in LSPServerType::all() {
+                    for server_type in ServerId::all() {
                         let candidate = server_type.candidate(http_client.clone());
                         if candidate
                             .should_suggest_for_repo(&workspace_path, &executor)
@@ -946,7 +942,7 @@ impl PersistedWorkspace {
         &mut self,
         file_path: PathBuf,
         repo_root: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         path_env_var: Option<String>,
         ctx: &mut ModelContext<Self>,
     ) {
@@ -991,7 +987,7 @@ impl PersistedWorkspace {
                             toast_stack.add_ephemeral_toast(
                                 DismissibleToast::success(format!(
                                     "{} installed and enabled successfully.",
-                                    server_type.binary_name()
+                                    server_type.as_str()
                                 )),
                                 window_id,
                                 ctx,
@@ -1030,7 +1026,7 @@ impl PersistedWorkspace {
                             toast_stack.add_ephemeral_toast(
                                 DismissibleToast::error(format!(
                                     "Failed to install {}: {}",
-                                    server_type.binary_name(),
+                                    server_type.as_str(),
                                     e
                                 )),
                                 window_id,
@@ -1068,7 +1064,7 @@ impl PersistedWorkspace {
             return;
         };
 
-        let supported_servers = servers.collect::<Vec<LSPServerType>>();
+        let supported_servers = servers.collect::<Vec<ServerId>>();
 
         if supported_servers.is_empty() {
             return;
@@ -1088,7 +1084,7 @@ impl PersistedWorkspace {
 
             log::info!(
                 "Starting {} LSP server for {}",
-                server.binary_name(),
+                server.as_str(),
                 workspace_root.display()
             );
             let log_relative_path =
@@ -1096,7 +1092,7 @@ impl PersistedWorkspace {
             let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
             let server_settings = settings::Setting::value(&CodeSettings::as_ref(ctx).lsp)
                 .0
-                .get(server.binary_name())
+                .get(server.manifest().settings_key())
                 .cloned()
                 .unwrap_or_default();
             let config = LspServerConfig::new(
@@ -1210,7 +1206,7 @@ impl PersistedWorkspace {
     pub fn detect_lsp_workspace_status(
         &mut self,
         repo_root: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         ctx: &mut ModelContext<Self>,
     ) -> LspRepoStatus {
         // Determine enablement

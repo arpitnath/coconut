@@ -9,7 +9,7 @@ use ai::index::full_source_code_embedding::manager::{
 };
 use ai::project_context::model::{ProjectContextModel, ProjectContextModelEvent};
 use ai::workspace::WorkspaceMetadata;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp::{LspManagerModel, LspManagerModelEvent, LspServerModel, LspState};
 use pathfinder_color::ColorU;
 #[cfg(not(target_family = "wasm"))]
@@ -198,7 +198,7 @@ pub struct CodeIndexingPageView {
     /// Tracks installation status for suggested LSP servers so the UI can decide
     /// whether to show "Available for download" vs "Installed" and whether the
     /// "+" button should trigger install or just enable.
-    suggested_server_statuses: HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+    suggested_server_statuses: HashMap<(PathBuf, ServerId), LspRepoStatus>,
 }
 
 impl CodeIndexingPageView {
@@ -456,7 +456,7 @@ pub enum CodeIndexingPageAction {
     /// Toggle an LSP server on/off for a workspace.
     ToggleLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         currently_enabled: bool,
     },
     RestartLspServer {
@@ -471,12 +471,12 @@ pub enum CodeIndexingPageAction {
     /// Install (if needed) and enable a suggested LSP server.
     InstallAndEnableLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
     },
     /// Enable a suggested LSP server that is already installed.
     EnableSuggestedLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
     },
 }
 
@@ -975,7 +975,7 @@ impl CodePageWidget {
     fn render_initialized_folders(
         &self,
         mouse_states: InitializedFoldersMouseStates,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1047,7 +1047,7 @@ impl CodePageWidget {
                 codebase_manager.get_codebase_index_status_for_path(workspace_path, app);
 
             // Get all LSP servers (enabled + disabled + suggested) for this workspace
-            let all_servers: Vec<(LSPServerType, EnablementState)> = persisted_workspace
+            let all_servers: Vec<(ServerId, EnablementState)> = persisted_workspace
                 .all_lsp_servers(workspace_path, true)
                 .map(|iter| iter.collect())
                 .unwrap_or_default();
@@ -1146,13 +1146,13 @@ impl CodePageWidget {
         &self,
         workspace_path: &Path,
         index_status: Option<&CodebaseIndexStatus>,
-        all_servers: &[(LSPServerType, EnablementState)],
+        all_servers: &[(ServerId, EnablementState)],
         lsp_manager: &LspManagerModel,
         resync_mouse: MouseStateHandle,
         delete_mouse: MouseStateHandle,
         lsp_mouse_states: Vec<LspServerRowMouseStates>,
         open_rules_mouse: MouseStateHandle,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1690,10 +1690,10 @@ impl CodePageWidget {
     fn render_lsp_servers_subsection(
         &self,
         workspace_path: &Path,
-        all_servers: &[(LSPServerType, EnablementState)],
+        all_servers: &[(ServerId, EnablementState)],
         lsp_manager: &LspManagerModel,
         lsp_mouse_states: Vec<LspServerRowMouseStates>,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1763,7 +1763,7 @@ impl CodePageWidget {
     fn render_suggested_lsp_server_row(
         &self,
         workspace_path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         repo_status: Option<LspRepoStatus>,
         mouse_states: LspServerRowMouseStates,
         appearance: &Appearance,
@@ -1782,7 +1782,7 @@ impl CodePageWidget {
         // Language initial badge (no status dot for suggested servers)
         let badge_size = 36.0;
         let avatar = Avatar::new(
-            AvatarContent::DisplayName(server_type.binary_name().to_string()),
+            AvatarContent::DisplayName(server_type.as_str().to_string()),
             UiComponentStyles {
                 width: Some(badge_size),
                 height: Some(badge_size),
@@ -1807,7 +1807,7 @@ impl CodePageWidget {
 
         name_desc_column.add_child(
             ui_builder
-                .span(server_type.binary_name())
+                .span(server_type.as_str())
                 .with_style(UiComponentStyles {
                     font_size: Some(12.0),
                     font_color: Some(theme.active_ui_text_color().into()),
@@ -1888,7 +1888,7 @@ impl CodePageWidget {
     fn render_lsp_server_row(
         &self,
         workspace_path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         server_model: Option<&warpui::ModelHandle<LspServerModel>>,
         is_enabled: bool,
         mouse_states: LspServerRowMouseStates,
@@ -1914,7 +1914,7 @@ impl CodePageWidget {
         // Language initial badge with status dot overlay (using Avatar component)
         let badge_size = 36.0;
         let mut avatar = Avatar::new(
-            AvatarContent::DisplayName(server_type.binary_name().to_string()),
+            AvatarContent::DisplayName(server_type.as_str().to_string()),
             UiComponentStyles {
                 width: Some(badge_size),
                 height: Some(badge_size),
@@ -1953,7 +1953,7 @@ impl CodePageWidget {
         // Server name
         name_status_column.add_child(
             ui_builder
-                .span(server_type.binary_name())
+                .span(server_type.as_str())
                 .with_style(UiComponentStyles {
                     font_size: Some(12.0),
                     font_color: Some(theme.active_ui_text_color().into()),

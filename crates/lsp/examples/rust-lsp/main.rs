@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use log::LevelFilter;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp::{LspServerConfig, LspService, LspServiceInitializationResult, spawn_lsp_service};
 use lsp_types::Position;
 use warp_errors::report_error;
@@ -120,7 +120,7 @@ async fn async_main(executor: Arc<Background>, workspace_root: PathBuf) -> anyho
     println!("Initializing LSP Server (rust-analyzer)...");
 
     let config = LspServerConfig::new(
-        LSPServerType::RustAnalyzer,
+        ServerId::new("rust-analyzer"),
         workspace_root,
         None,
         "warp-dev-example".to_string(),

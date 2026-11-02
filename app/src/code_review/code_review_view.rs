@@ -857,13 +857,13 @@ impl CodeReviewView {
     #[cfg(feature = "local_fs")]
     fn handle_enable_lsp(
         path: &Path,
-        server_type: Option<lsp::supported_servers::LSPServerType>,
+        server_type: Option<lsp::ServerId>,
         ctx: &mut ViewContext<Self>,
     ) {
         use crate::ai::persisted_workspace::{LspTask, PersistedWorkspace};
 
         let server_type =
-            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_type_for));
+            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_for));
         let Some(server_type) = server_type else {
             return;
         };
@@ -902,13 +902,13 @@ impl CodeReviewView {
     #[cfg(feature = "local_fs")]
     fn handle_install_and_enable_lsp(
         path: &Path,
-        server_type: Option<lsp::supported_servers::LSPServerType>,
+        server_type: Option<lsp::ServerId>,
         ctx: &mut ViewContext<Self>,
     ) {
         use crate::ai::persisted_workspace::{LspTask, PersistedWorkspace};
 
         let server_type =
-            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_type_for));
+            server_type.or_else(|| lsp::LanguageId::from_path(path).and_then(lsp::server_for));
         let Some(server_type) = server_type else {
             return;
         };
@@ -944,7 +944,7 @@ impl CodeReviewView {
     #[cfg(not(feature = "local_fs"))]
     fn handle_enable_lsp(
         _path: &Path,
-        _server_type: Option<lsp::supported_servers::LSPServerType>,
+        _server_type: Option<lsp::ServerId>,
         _ctx: &mut ViewContext<Self>,
     ) {
     }
@@ -952,7 +952,7 @@ impl CodeReviewView {
     #[cfg(not(feature = "local_fs"))]
     fn handle_install_and_enable_lsp(
         _path: &Path,
-        _server_type: Option<lsp::supported_servers::LSPServerType>,
+        _server_type: Option<lsp::ServerId>,
         _ctx: &mut ViewContext<Self>,
     ) {
     }

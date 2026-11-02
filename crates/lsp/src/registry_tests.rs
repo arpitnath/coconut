@@ -106,3 +106,33 @@ fn invalid_user_manifest_is_skipped() {
         .collect();
     assert_eq!(go, ["z", "gopls"]);
 }
+
+#[test]
+fn legacy_enum_names_deserialize_to_ids() {
+    for (legacy, id) in [
+        ("RustAnalyzer", "rust-analyzer"),
+        ("GoPls", "gopls"),
+        ("Pyright", "pyright"),
+        ("TypeScriptLanguageServer", "typescript-language-server"),
+        ("Clangd", "clangd"),
+    ] {
+        let parsed: ServerId = serde_json::from_str(&format!("\"{legacy}\"")).unwrap();
+        assert_eq!(parsed.as_str(), id);
+        assert_eq!(parsed.legacy_name(), Some(legacy));
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), format!("\"{id}\""));
+        let round_trip: ServerId = serde_json::from_str(&format!("\"{id}\"")).unwrap();
+        assert_eq!(round_trip, parsed);
+        assert!(ServerRegistry::built_in().get(id).is_some());
+    }
+    assert_eq!(ServerId::new("ruff").legacy_name(), None);
+}
+
+#[test]
+fn language_names_dedupe_variants() {
+    assert_eq!(
+        ServerId::new("typescript-language-server").language_name(),
+        "TypeScript/JavaScript"
+    );
+    assert_eq!(ServerId::new("clangd").language_name(), "C/C++");
+    assert!(ServerId::new("no-such-server").languages().is_empty());
+}

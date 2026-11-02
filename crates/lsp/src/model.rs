@@ -26,8 +26,8 @@ use warpui_core::r#async::{SpawnedFutureHandle, Timer};
 use warpui_core::{Entity, ModelContext};
 
 use crate::config::{LanguageId, lsp_uri_to_path};
+use crate::registry::ServerId;
 use crate::server_repo_watcher::LspRepoWatcher;
-use crate::supported_servers::LSPServerType;
 use crate::types::{
     DefinitionLocation, DocumentVersion, HoverResult, Location, ReferenceLocation,
     TextDocumentContentChangeEvent, TextEdit, WatchedFileChangeEvent,
@@ -214,8 +214,8 @@ impl LspServerModel {
         self.id
     }
 
-    pub fn server_type(&self) -> LSPServerType {
-        self.config.server_type()
+    pub fn server_type(&self) -> ServerId {
+        self.config.server_id()
     }
 
     pub fn server_name(&self) -> String {

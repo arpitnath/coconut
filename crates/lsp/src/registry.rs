@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock, RwLockReadGuard};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 
-use serde::{Deserialize, Deserializer};
+use itertools::Itertools;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::LanguageId;
+use crate::{LanguageId, LanguageServerCandidate};
 
 const BUILT_IN_MANIFESTS: &[(&str, &str)] = &[
     (
@@ -118,6 +120,23 @@ impl ServerManifest {
         Ok(manifest)
     }
 
+    fn path_only(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: id.to_string(),
+            languages: Vec::new(),
+            command: id.to_string(),
+            args: Vec::new(),
+            version_arg: default_version_arg(),
+            install: Install::default(),
+            initialization_options: None,
+            settings_section: None,
+            root_markers: Vec::new(),
+            priority: 0,
+            origin: Origin::BuiltIn,
+        }
+    }
+
     /// The key under `code.lsp` for this server's settings.
     pub fn settings_key(&self) -> &str {
         self.settings_section.as_deref().unwrap_or(&self.id)
@@ -218,6 +237,125 @@ pub fn registry() -> RwLockReadGuard<'static, ServerRegistry> {
 pub fn reload_registry() {
     let registry = ServerRegistry::load(user_manifest_dir().as_deref());
     *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = registry;
+}
+
+/// The highest-priority server for `language`, if any.
+pub fn server_for(language: LanguageId) -> Option<ServerId> {
+    registry()
+        .servers_for(language)
+        .first()
+        .map(|manifest| ServerId::new(&manifest.id))
+}
+
+/// Identifies a language server by its manifest id. Interned, so it is `Copy`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServerId(&'static str);
+
+/// Enum names persisted before servers were data-driven, mapped to their manifest ids.
+const LEGACY_NAMES: &[(&str, &str)] = &[
+    ("RustAnalyzer", "rust-analyzer"),
+    ("GoPls", "gopls"),
+    ("Pyright", "pyright"),
+    ("TypeScriptLanguageServer", "typescript-language-server"),
+    ("Clangd", "clangd"),
+];
+
+static INTERNED: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+
+impl ServerId {
+    pub fn new(id: &str) -> Self {
+        let mut interned = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+        // ponytail: leaks one string per distinct id ever seen; ids are a handful of manifests.
+        let id = match interned.get(id) {
+            Some(id) => *id,
+            None => {
+                let leaked: &'static str = Box::leak(id.to_string().into_boxed_str());
+                interned.insert(leaked);
+                leaked
+            }
+        };
+        Self(id)
+    }
+
+    /// Resolves an id or a legacy enum name.
+    pub fn from_persisted(name: &str) -> Self {
+        let id = LEGACY_NAMES
+            .iter()
+            .find(|(legacy, _)| *legacy == name)
+            .map_or(name, |(_, id)| id);
+        Self::new(id)
+    }
+
+    /// The enum name this id was persisted under before ids, if it is a former built-in.
+    pub fn legacy_name(self) -> Option<&'static str> {
+        LEGACY_NAMES
+            .iter()
+            .find(|(_, id)| *id == self.0)
+            .map(|(legacy, _)| *legacy)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    /// Every registered server.
+    pub fn all() -> Vec<ServerId> {
+        registry()
+            .servers()
+            .iter()
+            .map(|manifest| ServerId::new(&manifest.id))
+            .collect()
+    }
+
+    /// The registered manifest, or a PATH-only manifest with no languages for an id that is no
+    /// longer registered.
+    pub fn manifest(self) -> ServerManifest {
+        registry()
+            .get(self.0)
+            .cloned()
+            .unwrap_or_else(|| ServerManifest::path_only(self.0))
+    }
+
+    pub fn languages(self) -> Vec<LanguageId> {
+        self.manifest().languages
+    }
+
+    /// The languages as display names joined with `/`, e.g. "TypeScript/JavaScript".
+    pub fn language_name(self) -> String {
+        self.languages()
+            .into_iter()
+            .map(LanguageId::display_name)
+            .unique()
+            .join("/")
+    }
+
+    pub fn candidate(self, client: Arc<http_client::Client>) -> Box<dyn LanguageServerCandidate> {
+        crate::servers::candidate_for(self, client)
+    }
+}
+
+impl fmt::Debug for ServerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl fmt::Display for ServerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl Serialize for ServerId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ServerId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from_persisted(&String::deserialize(deserializer)?))
+    }
 }
 
 #[cfg(test)]

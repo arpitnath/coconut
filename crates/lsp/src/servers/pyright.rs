@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use command::r#async::Command;
 
 use crate::CommandBuilder;
-use crate::language_server_candidate::{LanguageServerCandidate, LanguageServerMetadata};
 #[cfg(feature = "local_fs")]
-use crate::supported_servers::CustomBinaryConfig;
+use crate::language_server_candidate::CustomBinaryConfig;
+use crate::language_server_candidate::{LanguageServerCandidate, LanguageServerMetadata};
 
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub struct PyrightCandidate {

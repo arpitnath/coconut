@@ -5,7 +5,7 @@ use warpui_core::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity
 
 use crate::config::LanguageId;
 use crate::model::LanguageServerId;
-use crate::supported_servers::LSPServerType;
+use crate::registry::ServerId;
 use crate::{LspEvent, LspServerConfig, LspServerModel};
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ pub enum LspManagerModelEvent {
     /// Contains the workspace path, server type, and the unique server ID.
     ServerRemoved {
         workspace_root: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         server_id: LanguageServerId,
     },
 }
@@ -55,12 +55,7 @@ impl LspManagerModel {
 
     /// Returns true if a server of the given type is already registered for this workspace.
     /// This is used to prevent duplicate registrations.
-    pub fn server_registered(
-        &self,
-        path: &Path,
-        server_type: LSPServerType,
-        ctx: &AppContext,
-    ) -> bool {
+    pub fn server_registered(&self, path: &Path, server_type: ServerId, ctx: &AppContext) -> bool {
         let Some(servers) = self.servers.get(path) else {
             return false;
         };
@@ -77,7 +72,7 @@ impl LspManagerModel {
     pub fn server_registered_and_started(
         &self,
         path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         ctx: &AppContext,
     ) -> bool {
         let Some(servers) = self.servers.get(path) else {
@@ -173,10 +168,10 @@ impl LspManagerModel {
         ctx: &mut ModelContext<Self>,
     ) -> bool {
         // Check if a server of the same type is already registered for this workspace.
-        if self.server_registered(&path, config.server_type(), ctx) {
+        if self.server_registered(&path, config.server_id(), ctx) {
             log::debug!(
                 "LSP server {} already registered for path: {}",
-                config.server_type().binary_name(),
+                config.server_id(),
                 path.display()
             );
             return false;
@@ -252,7 +247,7 @@ impl LspManagerModel {
     pub fn remove_server(
         &mut self,
         workspace_root: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         ctx: &mut ModelContext<Self>,
     ) {
         let Some(servers) = self.servers.get_mut(workspace_root) else {
@@ -287,7 +282,7 @@ impl LspManagerModel {
         if let Some(server_id) = removed_server_id {
             log::info!(
                 "Removed {} LSP server for {}",
-                server_type.binary_name(),
+                server_type,
                 workspace_root.display()
             );
             ctx.emit(LspManagerModelEvent::ServerRemoved {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use warpui::elements::{
     Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
     MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Shrinkable,
@@ -22,7 +22,7 @@ use crate::ui_components::blended_colors;
 
 #[derive(Debug, Clone)]
 pub struct LSPServerInfo {
-    pub server_type: LSPServerType,
+    pub server_type: ServerId,
     pub is_installed: bool,
 }
 
@@ -37,7 +37,7 @@ pub fn create_lsp_server_selector(
             let appearance = Appearance::as_ref(app);
             let theme = appearance.theme();
             Span::new(
-                info.server_type.binary_name(),
+                info.server_type.as_str(),
                 UiComponentStyles {
                     font_family_id: Some(appearance.ui_font_family()),
                     font_color: Some(theme.main_text_color(theme.background()).into_solid()),

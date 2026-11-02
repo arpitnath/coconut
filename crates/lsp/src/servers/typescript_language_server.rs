@@ -12,9 +12,13 @@ use async_trait::async_trait;
 use command::r#async::Command;
 
 use crate::CommandBuilder;
-use crate::language_server_candidate::{LanguageServerCandidate, LanguageServerMetadata};
 #[cfg(feature = "local_fs")]
-use crate::supported_servers::CustomBinaryConfig;
+use crate::language_server_candidate::CustomBinaryConfig;
+use crate::language_server_candidate::{LanguageServerCandidate, LanguageServerMetadata};
+
+/// The manifest id whose initialization options are computed per workspace.
+#[cfg(feature = "local_fs")]
+pub(crate) const SERVER_ID: &str = "typescript-language-server";
 
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub struct TypeScriptLanguageServerCandidate {

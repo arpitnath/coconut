@@ -61,3 +61,12 @@ pub struct LanguageServerMetadata {
     pub url: Option<String>,
     pub digest: Option<String>,
 }
+
+/// How to run a server installed in the data directory: an executable plus arguments placed
+/// before the manifest's args (e.g. `node <server.js>`).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub struct CustomBinaryConfig {
+    pub binary_path: std::path::PathBuf,
+    pub prepend_args: Vec<String>,
+}
