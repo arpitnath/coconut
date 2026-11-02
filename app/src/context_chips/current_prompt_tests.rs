@@ -15,7 +15,6 @@ use warpui_extras::user_preferences;
 
 use super::{ActiveChipSurfaces, ChipUpdateStatus, CurrentPrompt, PromptContext};
 use crate::CLIAgentSessionsModel;
-use crate::terminal::view::agent_input_footer::toolbar_item::AgentToolbarItemKind;
 use crate::auth::AuthStateProvider;
 use crate::auth::auth_manager::AuthManager;
 #[cfg(feature = "local_fs")]
@@ -47,6 +46,7 @@ use crate::terminal::session_settings::{
 };
 use crate::terminal::shell::Shell;
 use crate::terminal::view::PromptPosition;
+use crate::terminal::view::agent_input_footer::toolbar_item::AgentToolbarItemKind;
 use crate::terminal::{CLIAgent, History};
 #[cfg(feature = "local_fs")]
 use crate::util::git::PrInfo;

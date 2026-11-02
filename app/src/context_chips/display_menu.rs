@@ -359,7 +359,6 @@ impl DisplayChipMenu {
             search_query: String::new(),
             chip_menu_type,
             create_item_from_query: None,
-
         }
     }
 
