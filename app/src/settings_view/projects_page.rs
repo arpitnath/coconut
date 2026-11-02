@@ -53,6 +53,7 @@ struct ProjectRow {
     role: Role,
     path: PathBuf,
     open_mouse_state: MouseStateHandle,
+    open_in_new_window_mouse_state: MouseStateHandle,
     reveal_mouse_state: MouseStateHandle,
     delete_mouse_state: MouseStateHandle,
 }
@@ -106,6 +107,7 @@ impl ProjectsPageView {
                 role: config.role,
                 path: dir.join(format!("{}.toml", id.as_str())),
                 open_mouse_state: Default::default(),
+                open_in_new_window_mouse_state: Default::default(),
                 reveal_mouse_state: Default::default(),
                 delete_mouse_state: Default::default(),
             })
@@ -213,6 +215,17 @@ impl ProjectsWidget {
             ctx.dispatch_typed_action(WorkspaceAction::OpenProject(id.clone()))
         })
         .finish();
+        let id = row.id.clone();
+        let open_in_new_window = Self::button(
+            "Open in new window",
+            ButtonVariant::Secondary,
+            row.open_in_new_window_mouse_state.clone(),
+            appearance,
+        )
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(WorkspaceAction::OpenProjectInNewWindow(id.clone()))
+        })
+        .finish();
         let path = row.path.clone();
         let reveal = Self::button(
             "Reveal",
@@ -245,6 +258,7 @@ impl ProjectsWidget {
                 .with_spacing(8.)
                 .with_child(Expanded::new(1., details.finish()).finish())
                 .with_child(open)
+                .with_child(open_in_new_window)
                 .with_child(reveal)
                 .with_child(delete)
                 .finish(),
@@ -259,7 +273,7 @@ impl SettingsWidget for ProjectsWidget {
     type View = ProjectsPageView;
 
     fn search_terms(&self) -> &str {
-        "projects project roots role delete reveal open"
+        "projects project roots role delete reveal open new window"
     }
 
     fn render(

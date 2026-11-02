@@ -6572,6 +6572,11 @@ impl Workspace {
                     MenuItemFields::new(format!("Open project: {}", config.name))
                         .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
                         .with_icon(icons::Icon::Folder)
+                        .with_right_side_icon(icons::Icon::LinkExternal)
+                        .with_right_side_icon_action(WorkspaceAction::OpenProjectInNewWindow(
+                            id.clone(),
+                        ))
+                        .with_right_side_icon_a11y_label("Open project in new window")
                         .into_item(),
                 );
             }
@@ -6951,6 +6956,15 @@ impl Workspace {
         if let Some((window_id, workspace, tab_index)) = elsewhere {
             ctx.windows().show_window_and_focus_app(window_id);
             workspace.update(ctx, |workspace, ctx| workspace.activate_tab(tab_index, ctx));
+            return;
+        }
+        self.create_project_group(id, ctx);
+    }
+
+    /// Creates a group for the project in this window with its default tabs, even when the
+    /// project is open elsewhere.
+    pub(crate) fn create_project_group(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
             return;
         }
         let Some(config) = ProjectsModel::as_ref(ctx).get(&id).cloned() else {
@@ -21354,6 +21368,9 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
+            OpenProjectInNewWindow(id) => {
+                ctx.dispatch_global_action("root_view:open_project_in_new_window", id.clone())
+            }
             OpenTabConfigErrorFile {
                 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
                 path,

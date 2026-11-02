@@ -790,6 +790,8 @@ pub enum WorkspaceAction {
     NewProject,
     /// Open a project's tab group, creating it with the project's default tabs if needed.
     OpenProject(crate::projects::ProjectId),
+    /// Open a new window holding a new group for the project.
+    OpenProjectInNewWindow(crate::projects::ProjectId),
     /// Open the native folder picker for the repo field in the new-worktree modal.
     OpenNewWorktreeRepoPicker,
     /// Create a new worktree in the given repo using the default worktree tab config.
@@ -1027,6 +1029,7 @@ impl WorkspaceAction {
             | OpenTabConfigRepoPicker { .. }
             | OpenNewWorktreeModal
             | NewProject
+            | OpenProjectInNewWindow(_)
             | OpenNewWorktreeRepoPicker
             | OpenWorktreeInRepo { .. }
             | OpenWorktreeAddRepoPicker
