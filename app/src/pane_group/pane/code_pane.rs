@@ -113,19 +113,39 @@ impl PaneContent for CodePane {
 
         ctx.subscribe_to_view(
             &self.file_view(ctx),
-            move |pane_group, _, event, ctx| match event {
+            move |pane_group, code_view, event, ctx| match event {
                 CodeViewEvent::Pane(pane_event) => {
                     pane_group.handle_pane_event(pane_id, pane_event, ctx)
                 }
-                CodeViewEvent::TabChanged { location, .. } => {
+                CodeViewEvent::TabChanged {
+                    location,
+                    tab_index,
+                } => {
                     if let Some(loc) = location {
+                        let editor = code_view
+                            .as_ref(ctx)
+                            .tab_at(*tab_index)
+                            .map(|tab| tab.editor_view().downgrade());
                         pane_group.active_file_model().update(ctx, |model, ctx| {
+                            if let Some(editor) = editor {
+                                model.set_active_editor(editor);
+                            }
                             model.active_file_changed(loc.clone(), ctx);
                         });
                     }
                 }
-                CodeViewEvent::FileOpened { location, .. } => {
+                CodeViewEvent::FileOpened {
+                    location,
+                    tab_index,
+                } => {
+                    let editor = code_view
+                        .as_ref(ctx)
+                        .tab_at(*tab_index)
+                        .map(|tab| tab.editor_view().downgrade());
                     pane_group.active_file_model().update(ctx, |model, ctx| {
+                        if let Some(editor) = editor {
+                            model.set_active_editor(editor);
+                        }
                         model.active_file_changed(location.clone(), ctx);
                     });
 

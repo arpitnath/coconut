@@ -50,8 +50,8 @@ use warpui::elements::{
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
     Rect, SavePosition, Shrinkable, Stack, Text,
 };
-use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
+use warpui::keymap::{EditableBinding, FixedBinding};
 use warpui::platform::SaveFilePickerConfiguration;
 use warpui::text::point::Point;
 use warpui::ui_components::button::ButtonVariant;
@@ -75,6 +75,7 @@ use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
+use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code_review::comments::CommentId;
@@ -131,6 +132,20 @@ pub fn init(app: &mut AppContext) {
         LocalCodeEditorAction::InsertSelectedTextToInput,
         id!("LocalCodeEditorView") & !id!("IMEOpen"),
     )]);
+    app.register_editable_bindings([
+        EditableBinding::new(
+            "code_editor:show_callers",
+            "Show callers",
+            LocalCodeEditorAction::ShowCallHierarchy { incoming: true },
+        )
+        .with_context_predicate(id!("LocalCodeEditorView")),
+        EditableBinding::new(
+            "code_editor:show_callees",
+            "Show callees",
+            LocalCodeEditorAction::ShowCallHierarchy { incoming: false },
+        )
+        .with_context_predicate(id!("LocalCodeEditorView")),
+    ]);
 }
 
 pub enum LocalCodeEditorEvent {
@@ -162,6 +177,8 @@ pub enum LocalCodeEditorEvent {
     DiffRejected,
     /// Emitted when a user presses Escape in Vim Normal mode inside the embedded editor.
     VimMinimizeRequested,
+    /// Excerpts to show in the editor's results tab, such as a symbol's callers.
+    ShowResults(ViewHandle<MultiBufferView>),
     /// Emitted when a user edits the file.
     UserEdited,
     /// Emitted when the diff status changes (e.g., line counts update).
@@ -243,6 +260,10 @@ pub enum LocalCodeEditorAction {
     },
     CompletionAcceptRow(usize),
     CodeActionAcceptRow(usize),
+    /// Show the callers (`incoming`) or callees of the symbol at the cursor as excerpts.
+    ShowCallHierarchy {
+        incoming: bool,
+    },
 }
 
 #[derive(Default)]
@@ -3128,7 +3149,118 @@ impl LocalCodeEditorView {
             MenuItemFields::new("Find references")
                 .with_on_select_action(LocalCodeEditorAction::FindReferences)
                 .into_item(),
+            MenuItemFields::new("Show callers")
+                .with_on_select_action(LocalCodeEditorAction::ShowCallHierarchy { incoming: true })
+                .into_item(),
+            MenuItemFields::new("Show callees")
+                .with_on_select_action(LocalCodeEditorAction::ShowCallHierarchy { incoming: false })
+                .into_item(),
         ]
+    }
+
+    /// `textDocument/documentSymbol` for this file, when a language server serves it.
+    pub fn document_symbols(
+        &self,
+        app: &AppContext,
+    ) -> Option<
+        impl std::future::Future<Output = anyhow::Result<Option<lsp_types::DocumentSymbolResponse>>>
+        + use<>,
+    > {
+        let path = self.file_path()?.to_path_buf();
+        self.lsp_server
+            .as_ref()?
+            .as_ref(app)
+            .document_symbols(path)
+            .ok()
+    }
+
+    /// Shows the callers (`incoming`) or callees of the symbol at `position`, or at the cursor,
+    /// as excerpts with the call sites highlighted.
+    pub fn show_call_hierarchy(
+        &mut self,
+        position: Option<lsp::types::Location>,
+        incoming: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.context_menu_state.is_open = false;
+        let (Some(server), Some(path)) = (
+            self.lsp_server.clone(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let position =
+            position.unwrap_or_else(|| self.editor().as_ref(ctx).cursor_lsp_position(ctx));
+        let prepare = match server.as_ref(ctx).prepare_call_hierarchy(path, position) {
+            Ok(prepare) => prepare,
+            Err(error) => {
+                log::info!("Failed to prepare call hierarchy: {error}");
+                return;
+            }
+        };
+        ctx.spawn(prepare, move |me, items, ctx| {
+            let Some(item) = items.ok().and_then(|items| items.into_iter().next()) else {
+                return;
+            };
+            let Some(server) = me.lsp_server.clone() else {
+                return;
+            };
+            let name = item.name.clone();
+            if incoming {
+                let Ok(calls) = server.as_ref(ctx).incoming_calls(item) else {
+                    return;
+                };
+                ctx.spawn(calls, move |me, calls, ctx| {
+                    let sites = calls
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|call| {
+                            Some((lsp::lsp_uri_to_path(&call.from.uri).ok()?, call.from_ranges))
+                        })
+                        .collect();
+                    me.show_call_sites(format!("Callers of {name}"), sites, ctx);
+                });
+            } else {
+                let Ok(item_path) = lsp::lsp_uri_to_path(&item.uri) else {
+                    return;
+                };
+                let Ok(calls) = server.as_ref(ctx).outgoing_calls(item) else {
+                    return;
+                };
+                ctx.spawn(calls, move |me, calls, ctx| {
+                    let sites = calls
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|call| (item_path.clone(), call.from_ranges))
+                        .collect();
+                    me.show_call_sites(format!("Callees of {name}"), sites, ctx);
+                });
+            }
+        });
+    }
+
+    fn show_call_sites(
+        &mut self,
+        title: String,
+        sites: Vec<(PathBuf, Vec<lsp_types::Range>)>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let results = ctx.add_typed_action_view(|ctx| MultiBufferView::new(title, ctx));
+        results.update(ctx, |results, ctx| {
+            for (path, ranges) in sites {
+                let spans = ranges.into_iter().map(|range| MatchSpan {
+                    line: range.start.line as usize,
+                    column: range.start.character as usize,
+                    len: if range.end.line == range.start.line {
+                        range.end.character.saturating_sub(range.start.character) as usize
+                    } else {
+                        0
+                    },
+                });
+                results.add_matches(BufferFileLocation::Local(path), spans, ctx);
+            }
+        });
+        ctx.emit(LocalCodeEditorEvent::ShowResults(results));
     }
 
     /// Perform find references at the cursor position and show the references card.
@@ -3448,6 +3580,9 @@ impl TypedActionView for LocalCodeEditorView {
             LocalCodeEditorAction::FindReferences => {
                 self.context_menu_state.is_open = false;
                 self.find_references_at_cursor(ctx);
+            }
+            LocalCodeEditorAction::ShowCallHierarchy { incoming } => {
+                self.show_call_hierarchy(None, *incoming, ctx);
             }
             LocalCodeEditorAction::OpenContextMenu => {
                 // Only show context menu if LSP is available

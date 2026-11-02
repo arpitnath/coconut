@@ -240,6 +240,11 @@ impl TabData {
         self.location.as_ref()
     }
 
+    /// The editor showing this tab's file.
+    pub fn editor_view(&self) -> &ViewHandle<LocalCodeEditorView> {
+        &self.editor_view
+    }
+
     /// Returns the local filesystem path, if this tab is backed by a local file.
     /// Returns `None` for remote files and untitled tabs.
     pub fn local_path(&self) -> Option<PathBuf> {
@@ -615,6 +620,10 @@ impl CodeView {
             LocalCodeEditorEvent::VimMinimizeRequested => (),
             LocalCodeEditorEvent::ViewportUpdated => (),
             LocalCodeEditorEvent::LayoutInvalidated => (),
+            #[cfg(not(target_family = "wasm"))]
+            LocalCodeEditorEvent::ShowResults(results) => {
+                me.show_results(results.clone(), true, ctx);
+            }
             LocalCodeEditorEvent::DiscardUnsavedChanges { path } => {
                 #[cfg(feature = "local_fs")]
                 GlobalBufferModel::handle(ctx).update(ctx, |global_buffer, ctx| {

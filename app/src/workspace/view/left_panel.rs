@@ -6,8 +6,8 @@ use warp_core::ui::theme::color::internal_colors;
 use warp_errors::report_error;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{
-    Align, ChildView, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Empty,
-    Flex, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Resizable,
+    Align, Border, ChildView, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element,
+    Empty, Flex, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Resizable,
     ResizableStateHandle, Shrinkable, resizable_state_handle,
 };
 use warpui::fonts::Weight;
@@ -210,6 +210,8 @@ pub struct LeftPanelView {
     working_directories_model: ModelHandle<WorkingDirectoriesModel>,
     is_agent_management_view_open: bool,
     panel_position: super::PanelPosition,
+    #[cfg(not(target_family = "wasm"))]
+    outline_panel: ViewHandle<crate::code::outline_panel::OutlinePanel>,
 }
 
 fn toolbelt_tooltip_keybinding(binding_names: &[&'static str], app: &AppContext) -> Option<String> {
@@ -453,6 +455,8 @@ impl LeftPanelView {
             working_directories_model,
             is_agent_management_view_open: false,
             panel_position: super::PanelPosition::Left,
+            #[cfg(not(target_family = "wasm"))]
+            outline_panel: ctx.add_typed_action_view(crate::code::outline_panel::OutlinePanel::new),
         };
         view.update_button_active_states();
 
@@ -756,6 +760,10 @@ impl LeftPanelView {
 
         let local_directories = deduplicate_by_directory_name(local_paths);
         let active_file_model = pane_group.as_ref(ctx).active_file_model().clone();
+        #[cfg(not(target_family = "wasm"))]
+        self.outline_panel.update(ctx, |outline, ctx| {
+            outline.set_active_file_model(active_file_model.clone(), ctx);
+        });
 
         let file_tree_view = self.get_or_create_file_tree_view_for_pane_group(pane_group_id, ctx);
         let left_panel_open = pane_group.as_ref(ctx).left_panel_open;
@@ -1241,14 +1249,36 @@ impl View for LeftPanelView {
         } else {
             match active_view {
                 ToolPanelView::ProjectExplorer => match self.active_file_tree_view(app) {
-                    Some(file_tree_view) => Shrinkable::new(
-                        1.0,
-                        Container::new(ChildView::new(&file_tree_view).finish())
+                    Some(file_tree_view) => {
+                        let tree = Container::new(ChildView::new(&file_tree_view).finish())
                             .with_padding_left(2.)
                             .with_padding_right(2.)
-                            .finish(),
-                    )
-                    .finish(),
+                            .finish();
+                        #[cfg(not(target_family = "wasm"))]
+                        let tree = if self.outline_panel.as_ref(app).has_editor(app) {
+                            Flex::column()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                .with_child(Shrinkable::new(3., tree).finish())
+                                .with_child(
+                                    Shrinkable::new(
+                                        2.,
+                                        Container::new(
+                                            ChildView::new(&self.outline_panel).finish(),
+                                        )
+                                        .with_border(
+                                            Border::top(1.)
+                                                .with_border_fill(appearance.theme().outline()),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish(),
+                                )
+                                .finish()
+                        } else {
+                            tree
+                        };
+                        Shrinkable::new(1.0, tree).finish()
+                    }
                     _ => Shrinkable::new(1.0, Container::new(Empty::new().finish()).finish())
                         .finish(),
                 },

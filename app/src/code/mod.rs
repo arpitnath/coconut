@@ -36,6 +36,8 @@ pub mod lsp_logs;
 #[cfg(not(target_family = "wasm"))]
 pub mod multi_buffer;
 #[cfg(not(target_family = "wasm"))]
+pub mod outline_panel;
+#[cfg(not(target_family = "wasm"))]
 pub mod symbols;
 
 #[derive(Debug, thiserror::Error)]
