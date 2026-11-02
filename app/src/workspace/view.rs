@@ -6575,6 +6575,14 @@ impl Workspace {
                         .into_item(),
                 );
             }
+            menu_items.push(
+                MenuItemFields::new("Manage projects…")
+                    .with_on_select_action(WorkspaceAction::ShowSettingsPage(
+                        SettingsSection::Projects,
+                    ))
+                    .with_icon(icons::Icon::Settings)
+                    .into_item(),
+            );
         }
 
         menu_items.push(MenuItem::Separator);
@@ -6977,7 +6985,7 @@ impl Workspace {
     }
 
     /// Keeps project group headers in step with their project files. A group whose file is gone
-    /// stays open under its last name.
+    /// stays open under its last name; deleting the project closes its groups.
     fn handle_projects_event(&mut self, event: &ProjectsModelEvent, ctx: &mut ViewContext<Self>) {
         match event {
             ProjectsModelEvent::Updated(id) => {
@@ -6990,6 +6998,17 @@ impl Workspace {
                     }
                 }
                 ctx.notify();
+            }
+            ProjectsModelEvent::Deleted(id) => {
+                let groups: Vec<TabGroupId> = self
+                    .tab_groups
+                    .values()
+                    .filter(|group| group.project.as_ref() == Some(id))
+                    .map(|group| group.id)
+                    .collect();
+                for group_id in groups {
+                    self.close_tab_group(group_id, ctx);
+                }
             }
         }
     }

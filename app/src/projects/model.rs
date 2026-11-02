@@ -30,6 +30,8 @@ const CONFIG_DIR_DEBOUNCE_MILLI_SECS: u64 = 300;
 pub enum ProjectsModelEvent {
     /// A project file was added or its contents changed.
     Updated(ProjectId),
+    /// The user deleted the project; its groups close.
+    Deleted(ProjectId),
 }
 
 /// Project configs on disk, cached in memory and reloaded when the config dir changes.
@@ -141,6 +143,23 @@ impl ProjectsModel {
         Ok(())
     }
 
+    /// Removes the project file, its git identity file and the global `includeIf` entries
+    /// pointing at it. The repositories are untouched.
+    pub fn delete(&mut self, id: &ProjectId, ctx: &mut ModelContext<Self>) -> Result<()> {
+        let path = Self::config_dir(ctx).join(format!("{}.toml", id.as_str()));
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).with_context(|| format!("removing {path:?}")),
+        }
+        if let Some(config) = self.projects.remove(id) {
+            remove_git_identity(id.as_str(), &config.roots, ctx);
+        }
+        ctx.emit(ProjectsModelEvent::Deleted(id.clone()));
+        ctx.notify();
+        Ok(())
+    }
+
     /// Ensures the global git config includes the project's `[git]` identity for each root.
     /// Idempotent; does nothing when `[git]` is unset.
     pub fn sync_git_identity(&self, id: &ProjectId, ctx: &mut ModelContext<Self>) -> Result<()> {
@@ -209,6 +228,33 @@ pub(super) fn git_identity_contents(user: &GitUser) -> String {
         contents.push_str(&format!("\temail = \"{}\"\n", quote(email)));
     }
     contents
+}
+
+fn remove_git_identity(slug: &str, roots: &[PathBuf], ctx: &mut ModelContext<ProjectsModel>) {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let _ = std::fs::remove_file(home.join(format!(".coconut/git/{slug}.gitconfig")));
+    let include_path = git_include_path(slug);
+    let includes: Vec<String> = roots.iter().map(|root| git_include_key(root)).collect();
+    ctx.spawn(
+        async move {
+            for key in includes {
+                let args = [
+                    "config",
+                    "--global",
+                    "--fixed-value",
+                    "--unset-all",
+                    key.as_str(),
+                    include_path.as_str(),
+                ];
+                if let Err(err) = warp_util::git::run_git_command(&home, &args).await {
+                    log::debug!("No {key} entry to remove from global git config: {err}");
+                }
+            }
+        },
+        |_, _, _| {},
+    );
 }
 
 fn write_git_identity(

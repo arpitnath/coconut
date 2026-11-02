@@ -85,6 +85,7 @@ pub fn init(app: &mut AppContext) {
     rewind_confirmation_dialog::init(app);
     delete_conversation_confirmation_dialog::init(app);
     crate::tab_configs::remove_confirmation_dialog::init(app);
+    crate::settings_view::projects_page::init(app);
     hoa_onboarding::init(app);
     tab_configs::session_config_modal::init(app);
     view::launch_modal::oz_launch::init(app);
@@ -920,6 +921,14 @@ pub fn init(app: &mut AppContext) {
             "workspace:new_project",
             "New project",
             WorkspaceAction::NewProject,
+        )
+        .with_enabled(|| FeatureFlag::GroupedTabs.is_enabled())
+        .with_group(bindings::BindingGroup::Navigation.as_str())
+        .with_context_predicate(id!("Workspace") & !id!("Workspace_PaneDragging")),
+        EditableBinding::new(
+            "workspace:manage_projects",
+            "Manage projects",
+            WorkspaceAction::ShowSettingsPage(SettingsSection::Projects),
         )
         .with_enabled(|| FeatureFlag::GroupedTabs.is_enabled())
         .with_group(bindings::BindingGroup::Navigation.as_str())
