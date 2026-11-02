@@ -139,11 +139,10 @@ use ai::agent_conversations_model::AgentConversationsModel;
 use terminal::cli_agent_sessions::notifications::AgentNotificationsModel;
 use ai::ambient_agents::scheduled::ScheduledAgentManager;
 use ai::blocklist::{BlocklistAIHistoryModel, BlocklistAIPermissions};
-use ai::chatgpt_subscription::ChatGPTSubscriptionModel;
 use ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use ai::metadata_project_rules::read_project_rule_contents;
 use code::lsp_workspace::PersistedWorkspace;
-use auth::auth_manager::{AuthManager, AuthManagerEvent};
+use auth::auth_manager::AuthManager;
 use auth::auth_state::{AuthState, AuthStateProvider};
 use code::editor_management::CodeManager;
 use code::opened_files::OpenedFilesModel;
@@ -1711,19 +1710,6 @@ pub(crate) fn initialize_app(
             }
         },
     );
-    if FeatureFlag::ChatGPTSubscription.is_enabled() {
-        let ai_client = server_api_provider.as_ref(ctx).get_ai_client();
-        ctx.add_singleton_model(|_| ChatGPTSubscriptionModel::new(ai_client));
-        ChatGPTSubscriptionModel::handle(ctx).update(ctx, |model, ctx| model.refresh(ctx));
-        ctx.subscribe_to_model(&AuthManager::handle(ctx), |_, event, ctx| {
-            if matches!(event, AuthManagerEvent::AuthComplete) {
-                ChatGPTSubscriptionModel::handle(ctx).update(ctx, |model, ctx| {
-                    model.refresh(ctx);
-                });
-            }
-        });
-    }
-
     ctx.add_singleton_model(AntivirusInfo::new);
 
     ctx.set_fallback_font_source_provider(|url| ::asset_cache::url_source(url));
