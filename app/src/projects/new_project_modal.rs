@@ -215,6 +215,7 @@ impl NewProjectModal {
                     Flex::row()
                         .with_main_axis_size(MainAxisSize::Max)
                         .with_main_axis_alignment(MainAxisAlignment::Center)
+                        .with_constrain_horizontal_bounds_to_parent(true)
                         .with_child(
                             Flex::column()
                                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -235,6 +236,7 @@ impl NewProjectModal {
                                             11.,
                                         )
                                         .with_color(description_color)
+                                        .with_clip(warpui::text_layout::ClipConfig::end())
                                         .finish(),
                                     )
                                     .with_margin_top(2.)

@@ -28,7 +28,7 @@ impl Role {
     pub fn description(self) -> &'static str {
         match self {
             Role::Develop => "Editor first",
-            Role::Review => "Review first, no format on save, reviewer rules",
+            Role::Review => "Review first, no format on save",
             Role::Terminal => "Shells only",
         }
     }
