@@ -7095,7 +7095,7 @@ impl View for Input {
         ctx.set
             .insert(model_lock.shared_session_status().as_keymap_context());
         if AgentToolbarItemKind::FileAttach
-            .available_to_session_viewer(model_lock.shared_session_status(), false)
+            .available_to_session_viewer(model_lock.shared_session_status())
         {
             ctx.set.insert(CAN_ATTACH_FILE_KEY);
         }

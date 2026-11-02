@@ -844,9 +844,7 @@ impl AgentInputFooter {
         is_conversation_transcript_context: bool,
         app: &AppContext,
     ) -> Option<Box<dyn Element>> {
-        if !item.available_in().is_available_for_cli()
-            || !item.available_to_session_viewer(shared_status, false)
-        {
+        if !item.available_to_session_viewer(shared_status) {
             return None;
         }
 
@@ -871,7 +869,6 @@ impl AgentInputFooter {
                 .is_enabled()
                 .then(|| ChildView::new(&self.rich_input_button).finish()),
             AgentToolbarItemKind::FileAttach => Some(ChildView::new(&self.file_button).finish()),
-            AgentToolbarItemKind::VoiceInput => None,
             AgentToolbarItemKind::ShareSession => {
                 if is_conversation_transcript_context {
                     return None;
@@ -891,13 +888,6 @@ impl AgentInputFooter {
                 Some(ChildView::new(button).finish())
             }
             AgentToolbarItemKind::Settings => Some(ChildView::new(&self.settings_button).finish()),
-            // Handled by the available_in() guard above; included for exhaustiveness.
-            AgentToolbarItemKind::ModelSelector
-            | AgentToolbarItemKind::NLDToggle
-            | AgentToolbarItemKind::ContextWindowUsage
-            | AgentToolbarItemKind::UsageSummary
-            | AgentToolbarItemKind::FastForwardToggle
-            | AgentToolbarItemKind::HandoffToCloud => None,
         }
     }
 
@@ -1360,7 +1350,3 @@ async fn write_install_log(agent: CLIAgent, err: &PluginInstallError) -> Option<
     fs::write(&log_path, contents).await.ok()?;
     Some(log_path)
 }
-
-#[cfg(test)]
-#[path = "mod_tests.rs"]
-mod tests;

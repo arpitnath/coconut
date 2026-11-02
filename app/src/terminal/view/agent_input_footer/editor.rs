@@ -17,18 +17,16 @@ use crate::chip_configurator::{
     render_chip_editor_sections,
 };
 use crate::terminal::session_settings::{
-    AgentToolbarChipSelection, CLIAgentToolbarChipSelection, SessionSettings,
-    SessionSettingsChangedEvent, ToolbarChipSelection,
+    CLIAgentToolbarChipSelection, SessionSettings, SessionSettingsChangedEvent,
+    ToolbarChipSelection,
 };
 
-const AGENT_MODAL_TITLE: &str = "Edit agent toolbelt";
 const CLI_MODAL_TITLE: &str = "Edit CLI agent toolbelt";
 
 /// Controls which set of items and settings the editor modal operates on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentToolbarEditorMode {
     #[default]
-    AgentView,
     CLIAgent,
 }
 pub enum AgentToolbarEditorEvent {
@@ -74,14 +72,6 @@ fn open_toolbar_items_from_settings<V: View>(
     let appearance = Appearance::as_ref(ctx);
     let session_settings = SessionSettings::as_ref(ctx);
     let (current_left, current_right, available) = match mode {
-        AgentToolbarEditorMode::AgentView => {
-            let selection = session_settings.agent_footer_chip_selection.clone();
-            (
-                selection.left_items(),
-                selection.right_items(),
-                AgentToolbarItemKind::all_available(),
-            )
-        }
         AgentToolbarEditorMode::CLIAgent => {
             let selection = session_settings.cli_agent_footer_chip_selection.clone();
             (
@@ -124,7 +114,7 @@ fn open_default_toolbar_items<V: View>(
     ctx: &mut ViewContext<V>,
 ) {
     let appearance = Appearance::as_ref(ctx);
-    let (left, right, available) = AgentToolbarItemKind::defaults_for_mode(mode);
+    let (left, right, available) = toolbar_defaults(mode);
     let filter_runtime = |items: Vec<AgentToolbarItemKind>| -> Vec<AgentToolbarItemKind> {
         items
             .into_iter()
@@ -151,8 +141,25 @@ fn toolbar_items_match_defaults(
     left: &[AgentToolbarItemKind],
     right: &[AgentToolbarItemKind],
 ) -> bool {
-    let (default_left, default_right, _) = AgentToolbarItemKind::defaults_for_mode(mode);
+    let (default_left, default_right, _) = toolbar_defaults(mode);
     default_left.as_slice() == left && default_right.as_slice() == right
+}
+
+/// Returns the default left items, default right items and all available items for `mode`.
+fn toolbar_defaults(
+    mode: AgentToolbarEditorMode,
+) -> (
+    Vec<AgentToolbarItemKind>,
+    Vec<AgentToolbarItemKind>,
+    Vec<AgentToolbarItemKind>,
+) {
+    match mode {
+        AgentToolbarEditorMode::CLIAgent => (
+            AgentToolbarItemKind::cli_default_left(),
+            AgentToolbarItemKind::cli_default_right(),
+            AgentToolbarItemKind::all_available_for_cli_input(),
+        ),
+    }
 }
 
 impl AgentToolbarInlineEditor {
@@ -168,9 +175,6 @@ impl AgentToolbarInlineEditor {
             let should_refresh = matches!(
                 (me.mode, event),
                 (
-                    AgentToolbarEditorMode::AgentView,
-                    SessionSettingsChangedEvent::AgentToolbarChipSelectionSetting { .. },
-                ) | (
                     AgentToolbarEditorMode::CLIAgent,
                     SessionSettingsChangedEvent::CLIAgentToolbarChipSelectionSetting { .. },
                 )
@@ -281,20 +285,6 @@ fn save_toolbar_selection<V: View>(
 ) {
     let is_default = toolbar_items_match_defaults(mode, &left, &right);
     match mode {
-        AgentToolbarEditorMode::AgentView => {
-            let selection = if is_default {
-                AgentToolbarChipSelection::Default
-            } else {
-                AgentToolbarChipSelection::Custom { left, right }
-            };
-            SessionSettings::handle(ctx).update(ctx, |settings, ctx| {
-                report_if_error!(
-                    settings
-                        .agent_footer_chip_selection
-                        .set_value(selection, ctx)
-                );
-            });
-        }
         AgentToolbarEditorMode::CLIAgent => {
             let selection = if is_default {
                 CLIAgentToolbarChipSelection::Default
@@ -360,7 +350,6 @@ impl AgentToolbarEditorModal {
 
     fn modal_title(&self) -> &'static str {
         match self.mode {
-            AgentToolbarEditorMode::AgentView => AGENT_MODAL_TITLE,
             AgentToolbarEditorMode::CLIAgent => CLI_MODAL_TITLE,
         }
     }
