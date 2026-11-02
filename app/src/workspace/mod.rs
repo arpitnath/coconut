@@ -1299,6 +1299,14 @@ pub fn init(app: &mut AppContext) {
     )
     .with_context_predicate(id!("Workspace"))]);
 
+    crate::system::agents_panel_view::init(app);
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:open_agents_panel",
+        "Show agent sessions",
+        WorkspaceAction::OpenAgentsPanel,
+    )
+    .with_context_predicate(id!("Workspace"))]);
+
     app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_agent_management_view",
         "Toggle the agent management view",

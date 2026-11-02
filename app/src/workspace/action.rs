@@ -843,6 +843,8 @@ pub enum WorkspaceAction {
     OpenProcessPanel,
     /// Shows or hides the full-width process monitor in place of the active tab's content.
     ToggleProcessMonitor,
+    /// Shows every CLI agent session, across windows, in place of the active tab's content.
+    OpenAgentsPanel,
     /// Opens or focuses a window scoped to the specified team.
     OpenNewWindowForTeam {
         team_uid: ServerId,
@@ -1139,6 +1141,7 @@ impl WorkspaceAction {
             | OpenNetworkLogPane
             | OpenProcessPanel
             | ToggleProcessMonitor
+            | OpenAgentsPanel
             | OpenNewWindowForTeam { .. }
             | BrowseTeams
             | ShowTeamSwitcherMenu => false,

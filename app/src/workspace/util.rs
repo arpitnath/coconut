@@ -77,6 +77,7 @@ pub struct WorkspaceState {
     pub is_notification_mailbox_open: bool,
     pub is_agent_management_view_open: bool,
     pub is_process_monitor_open: bool,
+    pub is_agents_panel_open: bool,
     pub is_codex_modal_open: bool,
     pub is_cloud_agent_capacity_modal_open: bool,
     pub is_prompt_suggestions_unavailable_modal_open: bool,

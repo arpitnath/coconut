@@ -313,6 +313,7 @@ use crate::settings_view::pane_manager::SettingsPaneManager;
 use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, flags};
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
+use crate::system::agents_panel_view::{AgentsPanelView, AgentsPanelViewEvent};
 use crate::system::network_log_pane_manager::NetworkLogPaneManager;
 use crate::system::process_monitor_view::ProcessMonitorView;
 use crate::system::process_panel_manager::ProcessPanelManager;
@@ -1083,6 +1084,7 @@ pub struct Workspace {
     working_directories_model: ModelHandle<pane_group::WorkingDirectoriesModel>,
     agent_management_view: ViewHandle<AgentManagementView>,
     process_monitor_view: ViewHandle<ProcessMonitorView>,
+    agents_panel_view: ViewHandle<AgentsPanelView>,
     notification_mailbox_view: Option<ViewHandle<NotificationMailboxView>>,
     notification_toast_stack: Option<ViewHandle<AgentNotificationToastStack>>,
     lightbox_view: Option<ViewHandle<LightboxView>>,
@@ -2845,6 +2847,10 @@ impl Workspace {
             me.handle_agent_management_view_event(event, ctx);
         });
         let process_monitor_view = ctx.add_typed_action_view(ProcessMonitorView::new);
+        let agents_panel_view = ctx.add_typed_action_view(|ctx| AgentsPanelView::new(false, ctx));
+        ctx.subscribe_to_view(&agents_panel_view, |me, _, event, ctx| {
+            me.handle_agents_panel_event(event, ctx);
+        });
 
         let notification_mailbox_view = if FeatureFlag::HOANotifications.is_enabled() {
             let view = ctx.add_typed_action_view(NotificationMailboxView::new);
@@ -3186,6 +3192,7 @@ impl Workspace {
             enable_auto_reload_modal,
             agent_management_view,
             process_monitor_view,
+            agents_panel_view,
             notification_mailbox_view,
             notification_toast_stack,
             codex_modal,
@@ -4980,6 +4987,7 @@ impl Workspace {
                 self.set_is_agent_management_view_open(false, ctx);
             }
             self.set_is_process_monitor_open(false, ctx);
+            self.set_is_agents_panel_open(false, ctx);
 
             self.set_active_tab_index(index, ctx);
             self.focus_active_tab(ctx);
@@ -5160,6 +5168,7 @@ impl Workspace {
             self.set_is_agent_management_view_open(false, ctx);
         }
         self.set_is_process_monitor_open(false, ctx);
+        self.set_is_agents_panel_open(false, ctx);
 
         self.set_active_tab_index(index, ctx);
 
@@ -8675,6 +8684,29 @@ impl Workspace {
         self.current_workspace_state.is_process_monitor_open = is_open;
         self.process_monitor_view
             .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
+    fn set_is_agents_panel_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.current_workspace_state.is_agents_panel_open == is_open {
+            return;
+        }
+        self.current_workspace_state.is_agents_panel_open = is_open;
+        self.agents_panel_view
+            .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
+    fn handle_agents_panel_event(
+        &mut self,
+        event: &AgentsPanelViewEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.set_is_agents_panel_open(false, ctx);
+        match event {
+            AgentsPanelViewEvent::Jump { .. } | AgentsPanelViewEvent::Close => {
+                self.focus_active_tab(ctx);
+            }
+        }
+        ctx.notify();
     }
 
     fn toggle_left_panel(&mut self, ctx: &mut ViewContext<Self>) {
@@ -17455,6 +17487,7 @@ impl Workspace {
         let member_range = first_index..first_index + run_len;
         let any_member_active = !self.current_workspace_state.is_agent_management_view_open
             && !self.current_workspace_state.is_process_monitor_open
+            && !self.current_workspace_state.is_agents_panel_open
             && member_range.contains(&self.active_tab_index);
 
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
@@ -18552,6 +18585,7 @@ impl Workspace {
             let active_tab_index = if (FeatureFlag::AgentManagementView.is_enabled()
                 && self.current_workspace_state.is_agent_management_view_open)
                 || self.current_workspace_state.is_process_monitor_open
+                || self.current_workspace_state.is_agents_panel_open
             {
                 None
             } else {
@@ -19404,6 +19438,8 @@ impl Workspace {
             ChildView::new(&self.agent_management_view).finish()
         } else if self.current_workspace_state.is_process_monitor_open {
             ChildView::new(&self.process_monitor_view).finish()
+        } else if self.current_workspace_state.is_agents_panel_open {
+            ChildView::new(&self.agents_panel_view).finish()
         } else {
             ChildView::new(&active_tab_data.pane_group).finish()
         };
@@ -21572,10 +21608,18 @@ impl TypedActionView for Workspace {
             OpenProcessPanel => {
                 self.open_process_panel(ctx);
             }
+            OpenAgentsPanel => {
+                self.set_is_agent_management_view_open(false, ctx);
+                self.set_is_process_monitor_open(false, ctx);
+                self.set_is_agents_panel_open(true, ctx);
+                ctx.focus(&self.agents_panel_view);
+                ctx.notify();
+            }
             ToggleProcessMonitor => {
                 let is_open = !self.current_workspace_state.is_process_monitor_open;
                 if is_open {
                     self.set_is_agent_management_view_open(false, ctx);
+                    self.set_is_agents_panel_open(false, ctx);
                 }
                 self.set_is_process_monitor_open(is_open, ctx);
                 if is_open {
@@ -21957,6 +22001,7 @@ impl TypedActionView for Workspace {
                     let is_open = !self.current_workspace_state.is_agent_management_view_open;
                     if is_open {
                         self.set_is_process_monitor_open(false, ctx);
+                        self.set_is_agents_panel_open(false, ctx);
                     }
                     self.set_is_agent_management_view_open(is_open, ctx);
 
