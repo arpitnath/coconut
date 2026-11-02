@@ -138,6 +138,7 @@ const ALL_SECTIONS: &[SettingsSection] = &[
     SettingsSection::ThirdPartyCLIAgents,
     SettingsSection::CodeIndexing,
     SettingsSection::EditorAndCodeReview,
+    SettingsSection::Projects,
     SettingsSection::WarpCloudAgentAPIKeys,
 ];
 
@@ -168,6 +169,7 @@ fn all_sections_list_is_exhaustive() {
             | SettingsSection::ThirdPartyCLIAgents
             | SettingsSection::CodeIndexing
             | SettingsSection::EditorAndCodeReview
+            | SettingsSection::Projects
             | SettingsSection::WarpCloudAgentAPIKeys => section,
         };
         ALL_SECTIONS.contains(&known)

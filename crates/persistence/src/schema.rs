@@ -363,6 +363,7 @@ diesel::table! {
         color -> Nullable<Text>,
         collapsed -> Bool,
         pinned -> Bool,
+        project -> Nullable<Text>,
     }
 }
 
@@ -374,6 +375,10 @@ diesel::table! {
         color -> Nullable<Text>,
         tab_group_id -> Nullable<Integer>,
         pinned -> Bool,
+        view_kind -> Nullable<Text>,
+        view_root -> Nullable<Text>,
+        default_view -> Bool,
+        view_roots -> Nullable<Text>,
     }
 }
 

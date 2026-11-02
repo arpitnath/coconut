@@ -665,6 +665,12 @@ impl CodeView {
         })
     }
 
+    /// Current branch of the repo holding the active tab's file.
+    pub fn git_branch(&self, ctx: &AppContext) -> Option<String> {
+        self.tab_at(self.active_tab_index)
+            .and_then(|tab| tab.editor_view.as_ref(ctx).git_branch(ctx))
+    }
+
     pub fn local_path(&self, ctx: &AppContext) -> Option<PathBuf> {
         self.tab_at(self.active_tab_index).and_then(|t| {
             t.editor_view.as_ref(ctx).file_id().and_then(|file_id| {

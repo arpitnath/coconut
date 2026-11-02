@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use warpui::platform::keyboard::KeyCode;
 
 use super::{
-    SelectedTabColor, ShortcutModifierKind, TAB_ACTIVATE_BINDING_NAMES,
-    TAB_ACTIVATE_LAST_BINDING_NAME, TabShortcutModifierState, next_tab_color,
-    tab_activate_binding_name, tab_group_menu_entry_flags,
+    FileOpenRoute, PlusAction, SelectedTabColor, ShortcutModifierKind, TAB_ACTIVATE_BINDING_NAMES,
+    TAB_ACTIVATE_LAST_BINDING_NAME, TabShortcutModifierState, ViewKeyRoute, ViewKind, is_closable,
+    next_tab_color, route_focus_view, tab_activate_binding_name, tab_group_menu_entry_flags,
+    views_in_order,
 };
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::ui_components::color_dot::TAB_COLOR_OPTIONS;
@@ -185,4 +186,78 @@ fn next_tab_color_follows_the_canonical_palette_and_clears_after_the_last_color(
         next_tab_color(Some(AnsiColorIdentifier::White)),
         SelectedTabColor::Color(TAB_COLOR_OPTIONS[0])
     );
+}
+
+#[test]
+fn view_kind_plus_and_file_open_semantics() {
+    assert_eq!(ViewKind::default(), ViewKind::Terminal);
+    assert_eq!(ViewKind::Terminal.plus_action(), PlusAction::NewTab);
+    assert_eq!(ViewKind::Review.plus_action(), PlusAction::NewTab);
+    assert_eq!(ViewKind::Editor.plus_action(), PlusAction::NewEditorTab);
+
+    assert_eq!(
+        ViewKind::Editor.file_open_route(true),
+        FileOpenRoute::ThisTab
+    );
+    assert_eq!(
+        ViewKind::Editor.file_open_route(false),
+        FileOpenRoute::ThisTab
+    );
+    assert_eq!(
+        ViewKind::Terminal.file_open_route(true),
+        FileOpenRoute::GroupEditor
+    );
+    assert_eq!(
+        ViewKind::Terminal.file_open_route(false),
+        FileOpenRoute::Default
+    );
+    assert_eq!(
+        ViewKind::Review.file_open_route(true),
+        FileOpenRoute::GroupEditor
+    );
+    assert_eq!(
+        ViewKind::Review.file_open_route(false),
+        FileOpenRoute::Default
+    );
+}
+
+#[test]
+fn view_kind_persistence_round_trips_and_defaults_to_terminal() {
+    for kind in [ViewKind::Editor, ViewKind::Terminal, ViewKind::Review] {
+        assert_eq!(ViewKind::from_persisted(kind.as_persisted()), kind);
+    }
+    assert_eq!(ViewKind::from_persisted(None), ViewKind::Terminal);
+    assert_eq!(ViewKind::from_persisted(Some("bogus")), ViewKind::Terminal);
+    assert_eq!(ViewKind::from_name("review"), Some(ViewKind::Review));
+    assert_eq!(ViewKind::from_name("nope"), None);
+}
+
+#[test]
+fn views_are_ordered_editor_terminal_review_and_stable() {
+    let members = [
+        (4, ViewKind::Terminal),
+        (5, ViewKind::Review),
+        (6, ViewKind::Editor),
+        (7, ViewKind::Terminal),
+    ];
+    assert_eq!(views_in_order(&members), vec![6, 4, 7, 5]);
+}
+
+#[test]
+fn focus_view_falls_back_to_tab_number_outside_a_group() {
+    assert_eq!(route_focus_view(2, None), ViewKeyRoute::TabNumber(2));
+
+    let members = [(3, ViewKind::Terminal), (4, ViewKind::Editor)];
+    assert_eq!(route_focus_view(1, Some(&members)), ViewKeyRoute::Tab(4));
+    assert_eq!(route_focus_view(2, Some(&members)), ViewKeyRoute::Tab(3));
+    assert_eq!(route_focus_view(3, Some(&members)), ViewKeyRoute::None);
+    assert_eq!(route_focus_view(0, Some(&members)), ViewKeyRoute::None);
+}
+
+#[test]
+fn default_views_close_only_with_their_group() {
+    assert!(!is_closable(true, true));
+    assert!(is_closable(true, false));
+    assert!(is_closable(false, true));
+    assert!(is_closable(false, false));
 }

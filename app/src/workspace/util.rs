@@ -32,6 +32,7 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) ai_tab_bar_button: MouseStateHandle,
     pub(super) agent_management_view_button: MouseStateHandle,
     pub(super) process_monitor_button: MouseStateHandle,
+    pub(super) agents_button: MouseStateHandle,
     pub(super) left_panel_icon: MouseStateHandle,
     pub(super) settings_icon: MouseStateHandle,
     pub(super) dismiss_banner_button: MouseStateHandle,
@@ -77,13 +78,17 @@ pub struct WorkspaceState {
     pub is_notification_mailbox_open: bool,
     pub is_agent_management_view_open: bool,
     pub is_process_monitor_open: bool,
+    pub is_agents_panel_open: bool,
+    pub is_agents_monitor_open: bool,
     pub is_codex_modal_open: bool,
     pub is_cloud_agent_capacity_modal_open: bool,
     pub is_prompt_suggestions_unavailable_modal_open: bool,
     pub is_tab_config_params_modal_open: bool,
     pub is_session_config_modal_open: bool,
     pub is_new_worktree_modal_open: bool,
+    pub is_new_project_modal_open: bool,
     pub is_remove_tab_config_dialog_open: bool,
+    pub is_remove_project_root_dialog_open: bool,
     /// Whether the transcript details panel is open (WASM only, for conversation transcript viewing).
     pub is_transcript_details_panel_open: bool,
     tab_being_renamed: Option<usize>, // The index of the tab being renamed
@@ -119,7 +124,9 @@ impl WorkspaceState {
             || self.is_tab_config_params_modal_open
             || self.is_session_config_modal_open
             || self.is_new_worktree_modal_open
+            || self.is_new_project_modal_open
             || self.is_remove_tab_config_dialog_open
+            || self.is_remove_project_root_dialog_open
             || {
                 let one_time_modal = OneTimeModalModel::as_ref(app);
                 one_time_modal.is_oz_launch_modal_open()
@@ -159,7 +166,9 @@ impl WorkspaceState {
         self.is_tab_config_params_modal_open = false;
         self.is_session_config_modal_open = false;
         self.is_new_worktree_modal_open = false;
+        self.is_new_project_modal_open = false;
         self.is_remove_tab_config_dialog_open = false;
+        self.is_remove_project_root_dialog_open = false;
     }
 
     pub fn is_right_panel_open(&self) -> bool {

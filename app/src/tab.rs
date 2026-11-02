@@ -361,6 +361,132 @@ pub struct TabData {
     pub in_multi_selection: bool,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// Which fixed view this tab is inside its group.
+    pub kind: ViewKind,
+    /// True for the views a project opens by default.
+    pub default_view: bool,
+}
+
+/// The fixed role a tab plays inside a tab group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    /// A regular Warp terminal tab.
+    #[default]
+    Terminal,
+    /// A locked tab holding one code pane with the file tree open.
+    Editor,
+    /// A tab showing the code review panel.
+    Review,
+}
+
+/// What the new-tab action does when the active tab is of a given [`ViewKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlusAction {
+    NewTab,
+    NewEditorTab,
+}
+
+/// Where a file opened from a tab of a given [`ViewKind`] lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOpenRoute {
+    /// Warp's default placement.
+    Default,
+    /// An editor tab in this tab's code pane.
+    ThisTab,
+    /// An editor tab in the group's Editor view.
+    GroupEditor,
+}
+
+/// Outcome of a view-switching key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewKeyRoute {
+    /// Activate the tab at this index.
+    Tab(usize),
+    /// Fall back to Warp's "switch to nth tab".
+    TabNumber(usize),
+    /// Nothing to do.
+    None,
+}
+
+impl ViewKind {
+    pub fn plus_action(self) -> PlusAction {
+        match self {
+            ViewKind::Terminal | ViewKind::Review => PlusAction::NewTab,
+            ViewKind::Editor => PlusAction::NewEditorTab,
+        }
+    }
+
+    pub fn file_open_route(self, in_group: bool) -> FileOpenRoute {
+        match self {
+            ViewKind::Editor => FileOpenRoute::ThisTab,
+            ViewKind::Terminal | ViewKind::Review if in_group => FileOpenRoute::GroupEditor,
+            ViewKind::Terminal | ViewKind::Review => FileOpenRoute::Default,
+        }
+    }
+
+    /// Position of this kind in the group's view order.
+    pub fn rank(self) -> usize {
+        match self {
+            ViewKind::Editor => 0,
+            ViewKind::Terminal => 1,
+            ViewKind::Review => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewKind::Editor => "Editor",
+            ViewKind::Terminal => "Terminal",
+            ViewKind::Review => "Review",
+        }
+    }
+
+    pub fn as_persisted(self) -> Option<&'static str> {
+        match self {
+            ViewKind::Terminal => None,
+            ViewKind::Editor => Some("editor"),
+            ViewKind::Review => Some("review"),
+        }
+    }
+
+    pub fn from_persisted(value: Option<&str>) -> Self {
+        match value {
+            Some("editor") => ViewKind::Editor,
+            Some("review") => ViewKind::Review,
+            _ => ViewKind::Terminal,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "editor" => Some(ViewKind::Editor),
+            "terminal" => Some(ViewKind::Terminal),
+            "review" => Some(ViewKind::Review),
+            _ => None,
+        }
+    }
+}
+
+/// Default views close only with their project group.
+pub fn is_closable(default_view: bool, in_group: bool) -> bool {
+    !(default_view && in_group)
+}
+
+/// Indices of `members` (tab index, kind) in view order, stable within a kind.
+pub fn views_in_order(members: &[(usize, ViewKind)]) -> Vec<usize> {
+    let mut sorted = members.to_vec();
+    sorted.sort_by_key(|(_, kind)| kind.rank());
+    sorted.into_iter().map(|(index, _)| index).collect()
+}
+
+/// Resolves `FocusView(n)` (1-based) for the active tab's group members, or `None` outside a group.
+pub fn route_focus_view(n: usize, group_members: Option<&[(usize, ViewKind)]>) -> ViewKeyRoute {
+    let Some(members) = group_members else {
+        return ViewKeyRoute::TabNumber(n);
+    };
+    n.checked_sub(1)
+        .and_then(|i| views_in_order(members).get(i).copied())
+        .map_or(ViewKeyRoute::None, ViewKeyRoute::Tab)
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";
@@ -381,7 +507,13 @@ impl TabData {
             group_id: None,
             in_multi_selection: false,
             pinned: false,
+            kind: ViewKind::Terminal,
+            default_view: false,
         }
+    }
+
+    pub fn is_closable(&self) -> bool {
+        is_closable(self.default_view, self.group_id.is_some())
     }
 
     /// The resolved tab color: manual selection takes priority over directory default.
@@ -675,7 +807,7 @@ impl TabData {
         // In Panes view the tab in a group has no visible top-level name (only pane
         // rows are shown), so skip tab rename/reset and rely on the pane name
         // items below instead.
-        if !self.tab_name_hidden_in_grouped_pane_view(ctx) {
+        if !self.default_view && !self.tab_name_hidden_in_grouped_pane_view(ctx) {
             // TODO add option to show the keybinding once we figure out a nice API to retrieve
             // the actual keybinding (based on the user's preferences etc.)
             menu_items.append(&mut vec![
@@ -694,7 +826,7 @@ impl TabData {
                 );
             }
         }
-        if let Some(pane_name_target) = pane_name_target {
+        if let Some(pane_name_target) = pane_name_target.filter(|_| !self.default_view) {
             menu_items.extend(self.pane_name_menu_items(pane_name_target, ctx));
         }
         // `can_move_left` / `can_move_right` come from `Workspace::can_move_tab`
@@ -1523,7 +1655,7 @@ impl<'a> TabComponent<'a> {
     ) -> Box<dyn Element> {
         let should_render = {
             let is_last_tab = self.tab_bar.tab_count == 1;
-            ContextFlag::CloseWindow.is_enabled() || !is_last_tab
+            (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && self.tab.is_closable()
         };
         let button = if is_hovered && should_render {
             let tab_index = self.tab_index;
@@ -2144,6 +2276,7 @@ impl UiComponent for TabComponent<'_> {
         let tab_index = self.tab_index;
         let is_tab_being_renamed = self.is_tab_being_renamed();
         let is_last_tab = self.tab_bar.tab_count == 1;
+        let is_closable = self.tab.is_closable();
         let hover_fixed_width = self.tab_bar.hover_fixed_width;
         let is_any_tab_dragging = self.tab_bar.is_any_tab_dragging;
         let draggable_state = self.tab.draggable_state.clone();
@@ -2336,7 +2469,7 @@ impl UiComponent for TabComponent<'_> {
                 });
             }
         });
-        if ContextFlag::CloseWindow.is_enabled() || !is_last_tab {
+        if (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && is_closable {
             tab = tab.on_middle_click(move |ctx, _app, _position| {
                 ctx.dispatch_typed_action(WorkspaceAction::CloseTab(tab_index));
             });

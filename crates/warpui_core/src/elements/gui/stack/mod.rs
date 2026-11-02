@@ -28,11 +28,13 @@
 //! the layers were "merged" together, while positioned children are rendered as separate layers.
 //! More context here: https://medium.flutterdevs.com/stack-and-positioned-widget-in-flutter-3d1a7b30b09a
 
+mod anchored;
 mod offset_positioning;
 mod overlay;
 mod positioned;
 mod save_position;
 
+pub use anchored::*;
 use log::warn;
 pub use offset_positioning::*;
 use overlay::Overlay;

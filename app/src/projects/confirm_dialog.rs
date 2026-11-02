@@ -1,0 +1,141 @@
+use pathfinder_geometry::vector::vec2f;
+use warp_core::ui::theme::Fill;
+use warpui::elements::{
+    Align, ChildAnchor, ChildView, Container, Element, OffsetPositioning, ParentAnchor,
+    ParentOffsetBounds, Stack,
+};
+use warpui::keymap::{FixedBinding, Keystroke};
+use warpui::ui_components::components::{UiComponent, UiComponentStyles};
+use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
+
+use crate::appearance::Appearance;
+use crate::ui_components::dialog::{Dialog, dialog_styles};
+use crate::view_components::action_button::{
+    ActionButton, DangerPrimaryTheme, KeystrokeSource, NakedTheme,
+};
+
+const DIALOG_WIDTH: f32 = 460.;
+
+pub(crate) fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+
+    app.register_fixed_bindings([
+        FixedBinding::new(
+            "escape",
+            ConfirmDialogAction::Cancel,
+            id!(ConfirmDialog::ui_name()),
+        ),
+        FixedBinding::new(
+            "enter",
+            ConfirmDialogAction::Confirm,
+            id!(ConfirmDialog::ui_name()),
+        ),
+    ]);
+}
+
+pub enum ConfirmDialogEvent {
+    Confirm,
+    Cancel,
+}
+
+#[derive(Debug)]
+pub enum ConfirmDialogAction {
+    Confirm,
+    Cancel,
+}
+
+/// A centered destructive-action confirmation with a title, a detail line and Cancel/confirm.
+pub struct ConfirmDialog {
+    cancel_button: ViewHandle<ActionButton>,
+    confirm_button: ViewHandle<ActionButton>,
+    title: String,
+    detail: String,
+}
+
+impl ConfirmDialog {
+    pub fn new(confirm_label: &'static str, ctx: &mut ViewContext<Self>) -> Self {
+        let cancel_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("Cancel", NakedTheme).on_click(|ctx| {
+                ctx.dispatch_typed_action(ConfirmDialogAction::Cancel);
+            })
+        });
+        let enter_keystroke = Keystroke::parse("enter").expect("Valid keystroke");
+        let confirm_button = ctx.add_typed_action_view(|ctx| {
+            ActionButton::new(confirm_label, DangerPrimaryTheme)
+                .with_keybinding(KeystrokeSource::Fixed(enter_keystroke), ctx)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(ConfirmDialogAction::Confirm);
+                })
+        });
+        Self {
+            cancel_button,
+            confirm_button,
+            title: String::new(),
+            detail: String::new(),
+        }
+    }
+
+    pub fn set_text(&mut self, title: String, detail: String) {
+        self.title = title;
+        self.detail = detail;
+    }
+}
+
+impl Entity for ConfirmDialog {
+    type Event = ConfirmDialogEvent;
+}
+
+impl View for ConfirmDialog {
+    fn ui_name() -> &'static str {
+        "ProjectConfirmDialog"
+    }
+
+    fn on_focus(&mut self, _focus_ctx: &warpui::FocusContext, ctx: &mut ViewContext<Self>) {
+        ctx.focus_self();
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let cancel_button = Container::new(ChildView::new(&self.cancel_button).finish())
+            .with_margin_right(12.)
+            .finish();
+        let dialog = Dialog::new(
+            self.title.clone(),
+            Some(self.detail.clone()),
+            UiComponentStyles {
+                width: Some(DIALOG_WIDTH),
+                ..dialog_styles(appearance)
+            },
+        )
+        .with_bottom_row_child(cancel_button)
+        .with_bottom_row_child(ChildView::new(&self.confirm_button).finish())
+        .build()
+        .finish();
+
+        let mut stack = Stack::new();
+        stack.add_positioned_child(
+            dialog,
+            OffsetPositioning::offset_from_parent(
+                vec2f(0., 0.),
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::Center,
+                ChildAnchor::Center,
+            ),
+        );
+        Container::new(Align::new(stack.finish()).finish())
+            .with_background_color(Fill::blur().into())
+            .with_corner_radius(app.windows().window_corner_radius())
+            .finish()
+    }
+}
+
+impl TypedActionView for ConfirmDialog {
+    type Action = ConfirmDialogAction;
+
+    fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
+        match action {
+            ConfirmDialogAction::Confirm => ctx.emit(ConfirmDialogEvent::Confirm),
+            ConfirmDialogAction::Cancel => ctx.emit(ConfirmDialogEvent::Cancel),
+        }
+    }
+}

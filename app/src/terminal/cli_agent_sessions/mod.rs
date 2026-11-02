@@ -2,11 +2,13 @@ pub mod event;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plugin_manager;
+pub mod registry;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use event::{CLIAgentEvent, CLIAgentEventSource, CLIAgentEventType};
+use instant::Instant;
 use warp_core::execution_mode::AppExecutionMode;
 use warpui::r#async::SpawnedFutureHandle;
 use warpui::{Entity, EntityId, ModelContext, ModelHandle, SingletonEntity};
@@ -76,6 +78,7 @@ pub struct CLIAgentSessionContext {
     pub summary: Option<String>,
     pub query: Option<String>,
     pub response: Option<String>,
+    pub transcript_path: Option<String>,
 }
 
 /// State of the rich input editor for composing a prompt to send to a CLI agent.
@@ -230,6 +233,11 @@ impl CLIAgentSession {
             .session_id
             .clone()
             .or(self.session_context.session_id.take());
+        self.session_context.transcript_path = event
+            .payload
+            .transcript_path
+            .clone()
+            .or(self.session_context.transcript_path.take());
 
         let new_status = match &event.event {
             CLIAgentEventType::PromptSubmit => {
@@ -402,6 +410,8 @@ pub struct CLIAgentSessionsModel {
     /// Source of `CtrlCCancelState::armed_token` values. Monotonically increasing;
     /// never reused, so a stale callback can never alias a newer window.
     next_ctrl_c_token: u64,
+    /// When each session last changed status.
+    status_since: HashMap<EntityId, Instant>,
 }
 
 impl Entity for CLIAgentSessionsModel {
@@ -417,11 +427,25 @@ impl CLIAgentSessionsModel {
             plugin_auto_failures: HashSet::new(),
             ctrl_c_cancel_state: HashMap::new(),
             next_ctrl_c_token: 0,
+            status_since: HashMap::new(),
         }
     }
 
     pub fn session(&self, terminal_view_id: EntityId) -> Option<&CLIAgentSession> {
         self.sessions.get(&terminal_view_id)
+    }
+
+    /// When the session last changed status.
+    pub fn status_since(&self, terminal_view_id: EntityId) -> Option<Instant> {
+        self.status_since.get(&terminal_view_id).copied()
+    }
+
+    /// How many sessions, in any window, are waiting on the user.
+    pub fn blocked_count(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| matches!(session.status, CLIAgentSessionStatus::Blocked { .. }))
+            .count()
     }
 
     /// Returns `true` if the rich input editor is currently open for this terminal.
@@ -461,6 +485,9 @@ impl CLIAgentSessionsModel {
             .filter(|s| s.agent == agent)
         {
             // Upgrade existing session with plugin context.
+            if session.status != CLIAgentSessionStatus::InProgress {
+                self.status_since.insert(terminal_view_id, Instant::now());
+            }
             session.status = CLIAgentSessionStatus::InProgress;
             session.listener = Some(listener);
             session.plugin_version = plugin_version;
@@ -500,6 +527,7 @@ impl CLIAgentSessionsModel {
     pub fn remove_session(&mut self, terminal_view_id: EntityId, ctx: &mut ModelContext<Self>) {
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
+        self.status_since.remove(&terminal_view_id);
         if let Some(session) = self.sessions.remove(&terminal_view_id) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,
@@ -562,6 +590,7 @@ impl CLIAgentSessionsModel {
             session.apply_event(event)
         };
         if let Some(new_status) = new_status {
+            self.status_since.insert(terminal_view_id, Instant::now());
             let agent = session.agent;
             ctx.emit(CLIAgentSessionsModelEvent::StatusChanged {
                 terminal_view_id,
@@ -707,6 +736,7 @@ impl CLIAgentSessionsModel {
         session.status = CLIAgentSessionStatus::Cancelled;
         let agent = session.agent;
         let session_context = Box::new(session.session_context.clone());
+        self.status_since.insert(terminal_view_id, Instant::now());
         ctx.emit(CLIAgentSessionsModelEvent::StatusChanged {
             terminal_view_id,
             agent,
@@ -799,6 +829,7 @@ impl CLIAgentSessionsModel {
         // arm, and any pending window belonged to the session being replaced.
         self.abort_pending_cancel(terminal_view_id);
         self.ctrl_c_cancel_state.remove(&terminal_view_id);
+        self.status_since.insert(terminal_view_id, Instant::now());
         if let Some(old) = self.sessions.insert(terminal_view_id, session) {
             ctx.emit(CLIAgentSessionsModelEvent::Ended {
                 terminal_view_id,

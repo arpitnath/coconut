@@ -22,7 +22,8 @@ use super::{
     HiddenBlockConfig, ImageBlockConfig, LaidOutTable, ParagraphBlock, RenderState,
     TableBlockConfig, TableStyle, table_offset_map,
 };
-use crate::content::edit::ParsedUrl;
+use crate::content::buffer::{StyledBufferBlock, StyledTextBlock};
+use crate::content::edit::{EditDelta, ParsedUrl};
 use crate::content::text::{
     BufferBlockStyle, CodeBlockType, FormattedTable, FormattedTextFragment, table_cell_offset_maps,
 };
@@ -2151,4 +2152,29 @@ fn text_decoration_layers_are_independent() {
     assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
     let painted: Vec<usize> = decorations.text_layers().map(<[Decoration]>::len).collect();
     assert_eq!(painted, vec![0, 1, 0]);
+}
+
+#[test]
+fn test_is_small_edit() {
+    let delta = |lines: usize| EditDelta {
+        new_lines: Arc::new(
+            (0..lines)
+                .map(|_| {
+                    StyledBufferBlock::Text(StyledTextBlock {
+                        block: Vec::new(),
+                        style: BufferBlockStyle::PlainText,
+                        content_length: CharOffset::from(1),
+                    })
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+
+    assert!(super::is_small_edit(&delta(0)));
+    assert!(super::is_small_edit(&delta(1)));
+    assert!(super::is_small_edit(&delta(super::SYNC_LAYOUT_MAX_LINES)));
+    assert!(!super::is_small_edit(&delta(
+        super::SYNC_LAYOUT_MAX_LINES + 1
+    )));
 }

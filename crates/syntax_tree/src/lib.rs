@@ -2,9 +2,10 @@ mod queries;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use arborium::tree_sitter::{InputEdit, Parser, Tree};
-use futures::stream::AbortHandle;
+use arborium::tree_sitter::{InputEdit, ParseOptions, ParseState, Parser, Tree};
+use instant::Instant;
 use languages::Language;
 use parking_lot::Mutex;
 use queries::highlight_query::HighlightQuery;
@@ -29,11 +30,20 @@ const MAX_SYNTAX_TREES: usize = 3;
 /// https://github.com/tree-sitter/tree-sitter/issues/222#issuecomment-435987441
 const MAX_PARSE_BYTES: usize = 2 * 1024 * 1024; // 2 MB
 
+/// Time a parse may block the main thread before it moves to the background.
+const SYNC_PARSE_BUDGET: Duration = Duration::from_millis(1);
+
 thread_local! {
     static PARSER: RefCell<Parser> = RefCell::new(Parser::new());
 }
 pub enum DecorationStateEvent {
     DecorationUpdated { version: BufferVersion },
+}
+
+enum ParseOutcome {
+    Parsed(Tree),
+    TooLarge,
+    OverBudget,
 }
 
 struct LanguageQueries {
@@ -82,7 +92,11 @@ pub struct SyntaxTreeState {
     buffer_version: BufferVersion,
     color_map: ColorMap,
     buffer_handle: WeakModelHandle<Buffer>,
-    parsing_handle: Option<AbortHandle>,
+    /// Version being parsed in the background; at most one parse runs and it is never aborted.
+    parse_in_flight: Option<BufferVersion>,
+    /// Newest content edited while a parse was in flight, parsed as soon as it lands.
+    pending_parse: Option<BufferSnapshot>,
+    sync_parse_budget: Duration,
     /// Cache for highlight results to avoid recomputing for the same viewport ranges.
     highlight_cache: RefCell<Option<HighlightCache>>,
 }
@@ -98,7 +112,9 @@ impl SyntaxTreeState {
             syntax_tree: Mutex::new(HashMap::new()),
             buffer_version,
             buffer_handle,
-            parsing_handle: None,
+            parse_in_flight: None,
+            pending_parse: None,
+            sync_parse_budget: SYNC_PARSE_BUDGET,
             language_queries: None,
             highlight_cache: RefCell::new(None),
         }
@@ -183,9 +199,15 @@ impl SyntaxTreeState {
 
         // Once we have rendered content version X, we could discard syntax trees belonging to versions before X.
         if let Some(render_content_version) = render_content_version {
-            // First, drop any versions older than the rendered one in a single pass.
-            syntax_tree_lock.retain(|version, _| *version >= render_content_version);
-            Self::truncate_tree_state(&mut syntax_tree_lock, self.buffer_version);
+            let mut dropped: Vec<Tree> = syntax_tree_lock
+                .extract_if(|version, _| *version < render_content_version)
+                .map(|(_, tree)| tree)
+                .collect();
+            dropped.extend(Self::truncate_tree_state(
+                &mut syntax_tree_lock,
+                self.buffer_version,
+            ));
+            drop_trees_in_background(dropped, ctx);
         }
 
         // Store in cache before returning
@@ -220,18 +242,18 @@ impl SyntaxTreeState {
         )
     }
 
-    /// Re-parse the tree based on the updated tree and source content.
-    ///
-    /// Returns `None` if the buffer exceeds [`MAX_PARSE_BYTES`].
-    async fn parse_text(
-        content: BufferSnapshot,
-        old_tree: Option<Tree>,
+    /// Re-parse the tree based on the updated tree and source content, giving up once `budget`
+    /// has elapsed.
+    fn parse_text(
+        content: &BufferSnapshot,
+        old_tree: Option<&Tree>,
         language: &Language,
-    ) -> Option<Tree> {
+        budget: Option<Duration>,
+    ) -> ParseOutcome {
         if content.byte_len() > MAX_PARSE_BYTES {
-            return None;
+            return ParseOutcome::TooLarge;
         }
-        Some(PARSER.with(|parser| {
+        PARSER.with(|parser| {
             let mut parser = parser.borrow_mut();
             parser
                 .set_language(&language.grammar)
@@ -242,10 +264,98 @@ impl SyntaxTreeState {
                 bytes.seek(ByteOffset::from(byte_offset + 1));
                 bytes.next().unwrap_or_default()
             };
-            parser
-                .parse_with_options(&mut callback, old_tree.as_ref(), None)
-                .expect("Should succeed")
-        }))
+            let started = Instant::now();
+            let mut over_budget =
+                |_: &ParseState| budget.is_some_and(|budget| started.elapsed() > budget);
+            let options = ParseOptions::new().progress_callback(&mut over_budget);
+            match parser.parse_with_options(&mut callback, old_tree, Some(options)) {
+                Some(tree) => ParseOutcome::Parsed(tree),
+                None => {
+                    parser.reset();
+                    ParseOutcome::OverBudget
+                }
+            }
+        })
+    }
+
+    /// Parses `content` for the current buffer version: synchronously when it fits the budget,
+    /// otherwise as the single background parse.
+    fn start_parse(
+        &mut self,
+        content: BufferSnapshot,
+        old_tree: Option<Tree>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(language) = self
+            .language_queries
+            .as_ref()
+            .map(|queries| queries.language.clone())
+        else {
+            return;
+        };
+        let version = self.buffer_version;
+
+        if !self.sync_parse_budget.is_zero() {
+            match Self::parse_text(
+                &content,
+                old_tree.as_ref(),
+                &language,
+                Some(self.sync_parse_budget),
+            ) {
+                ParseOutcome::Parsed(tree) => return self.install_tree(version, Some(tree), ctx),
+                ParseOutcome::TooLarge => return self.install_tree(version, None, ctx),
+                ParseOutcome::OverBudget => {}
+            }
+        }
+
+        self.parse_in_flight = Some(version);
+        ctx.spawn(
+            async move {
+                match Self::parse_text(&content, old_tree.as_ref(), &language, None) {
+                    ParseOutcome::Parsed(tree) => Some(tree),
+                    ParseOutcome::TooLarge | ParseOutcome::OverBudget => None,
+                }
+            },
+            move |model, new_tree, ctx| {
+                model.parse_in_flight = None;
+                model.install_tree(version, new_tree, ctx);
+                if let Some(content) = model.pending_parse.take() {
+                    let tree = model.syntax_tree.lock().get(&model.buffer_version).cloned();
+                    model.start_parse(content, tree, ctx);
+                }
+            },
+        );
+    }
+
+    /// Stores a finished parse for `version`; `None` means the buffer was too large to parse.
+    fn install_tree(
+        &mut self,
+        version: BufferVersion,
+        new_tree: Option<Tree>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let mut syntax_tree_lock = self.syntax_tree.lock();
+        let mut dropped = Vec::new();
+        match new_tree {
+            None => dropped.extend(syntax_tree_lock.remove(&version)),
+            Some(new_tree) => {
+                if let Some(old_tree) = syntax_tree_lock.get_mut(&version) {
+                    dropped.push(std::mem::replace(old_tree, new_tree));
+                } else if version == self.buffer_version {
+                    syntax_tree_lock.insert(version, new_tree);
+                    dropped.extend(Self::truncate_tree_state(
+                        &mut syntax_tree_lock,
+                        self.buffer_version,
+                    ));
+                } else {
+                    dropped.push(new_tree);
+                }
+            }
+        }
+        drop(syntax_tree_lock);
+        drop_trees_in_background(dropped, ctx);
+        self.invalidate_highlight_cache_for_version(version);
+        ctx.emit(DecorationStateEvent::DecorationUpdated { version });
     }
 
     /// Translate an incoming edit delta into an InputEdit for incrementally updating the syntax
@@ -286,13 +396,14 @@ impl SyntaxTreeState {
     }
 
     /// Truncates the syntax tree cache to maintain the MAX_SYNTAX_TREES policy.
-    /// Keeps the oldest MAX_SYNTAX_TREES - 1 versions and the provided content_version.
+    /// Keeps the oldest MAX_SYNTAX_TREES - 1 versions and the provided content_version, and
+    /// returns the evicted trees.
     fn truncate_tree_state(
         syntax_tree_lock: &mut HashMap<BufferVersion, Tree>,
         buffer_version: BufferVersion,
-    ) {
+    ) -> Vec<Tree> {
         if syntax_tree_lock.len() <= MAX_SYNTAX_TREES {
-            return;
+            return Vec::new();
         }
 
         let mut versions: Vec<BufferVersion> = syntax_tree_lock.keys().copied().collect();
@@ -305,7 +416,10 @@ impl SyntaxTreeState {
             .collect();
         keep.insert(buffer_version);
 
-        syntax_tree_lock.retain(|v, _| keep.contains(v));
+        syntax_tree_lock
+            .extract_if(|v, _| !keep.contains(v))
+            .map(|(_, tree)| tree)
+            .collect()
     }
 }
 
@@ -317,21 +431,13 @@ impl DecorationLayer for SyntaxTreeState {
         content: BufferSnapshot,
         ctx: &mut ModelContext<Self>,
     ) {
-        // If there is an active parsing in progress. Abort that first before starting another one.
-        if let Some(handle) = self.parsing_handle.take() {
-            handle.abort();
-        }
-
-        let Some(language) = self
-            .language_queries
-            .as_ref()
-            .map(|language_queries| language_queries.language.clone())
-        else {
+        if self.language_queries.is_none() {
             return;
-        };
+        }
 
         let mut syntax_tree_lock = self.syntax_tree.lock();
         let mut tree = syntax_tree_lock.get(&self.buffer_version).cloned();
+        let mut dropped = Vec::new();
         if let Some(tree) = &mut tree {
             for delta in deltas {
                 let edit = Self::delta_to_input_edit(delta);
@@ -344,50 +450,31 @@ impl DecorationLayer for SyntaxTreeState {
                 existing.clone_from(tree);
             } else {
                 syntax_tree_lock.insert(version, tree.clone());
-                Self::truncate_tree_state(&mut syntax_tree_lock, version);
+                dropped = Self::truncate_tree_state(&mut syntax_tree_lock, version);
             }
         }
-
-        let handle = ctx
-            .spawn(
-                async move {
-                    let new_tree = Self::parse_text(content, tree, &language).await;
-                    futures_lite::future::yield_now().await;
-                    new_tree
-                },
-                move |model, new_tree, ctx| {
-                    let Some(new_tree) = new_tree else {
-                        // Buffer exceeded MAX_PARSE_BYTES; skip updating the syntax tree, but
-                        // still emit DecorationUpdated so any delayed rendering is flushed
-                        let mut syntax_tree_lock = model.syntax_tree.lock();
-                        syntax_tree_lock.remove(&version);
-                        drop(syntax_tree_lock);
-                        model.invalidate_highlight_cache_for_version(version);
-                        // (the editor delays showing content until this event fires).
-                        ctx.emit(DecorationStateEvent::DecorationUpdated { version });
-                        return;
-                    };
-                    let mut syntax_tree_lock = model.syntax_tree.lock();
-                    model.invalidate_highlight_cache_for_version(version);
-                    if let Some(old_tree) = syntax_tree_lock.get_mut(&version) {
-                        *old_tree = new_tree;
-                    } else {
-                        // This is for the case where we are updating the syntax tree for the first time.
-                        syntax_tree_lock.insert(version, new_tree);
-                        Self::truncate_tree_state(&mut syntax_tree_lock, model.buffer_version);
-                    }
-                    ctx.emit(DecorationStateEvent::DecorationUpdated { version });
-                },
-            )
-            .abort_handle();
+        drop(syntax_tree_lock);
+        drop_trees_in_background(dropped, ctx);
 
         self.buffer_version = version;
-        self.parsing_handle = Some(handle);
+        if self.parse_in_flight.is_some() {
+            self.pending_parse = Some(content);
+        } else {
+            self.start_parse(content, tree, ctx);
+        }
     }
 }
 
 impl Entity for SyntaxTreeState {
     type Event = DecorationStateEvent;
+}
+
+fn drop_trees_in_background(trees: Vec<Tree>, ctx: &AppContext) {
+    if !trees.is_empty() {
+        ctx.background_executor()
+            .spawn(async move { drop(trees) })
+            .detach();
+    }
 }
 
 /// Convert a 1-indexed buffer Point into a 0-indexed tree-sitter Point.
@@ -398,3 +485,7 @@ fn point_to_syntax_point(point: Point) -> arborium::tree_sitter::Point {
         column: point.column as usize,
     }
 }
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;

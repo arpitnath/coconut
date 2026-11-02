@@ -1440,16 +1440,13 @@ impl GlobalBufferModel {
                 text: content,
             }];
 
-            let Ok(sync_future) = lsp_server.as_ref(ctx).did_change_document(
+            if let Err(error) = lsp_server.as_ref(ctx).did_change_document(
                 path_buf,
                 current_version.into(),
                 content_changed_events,
-            ) else {
-                log::warn!("Failed to resync document with LSP server");
-                return;
-            };
-
-            ctx.spawn(sync_future, |_, _, _| {});
+            ) {
+                log::warn!("Failed to resync document with LSP server: {error}");
+            }
         } else {
             // First time opening this document with the LSP.
             self.log_lsp_sync_debug(
@@ -1658,16 +1655,13 @@ impl GlobalBufferModel {
             }]
         });
 
-        let Ok(sync_future) = lsp_server.as_ref(ctx).did_change_document(
+        if let Err(error) = lsp_server.as_ref(ctx).did_change_document(
             path_buf,
             current_version.into(),
             content_changed_events,
-        ) else {
-            log::warn!("Failed to sync document with LSP server");
-            return;
-        };
-
-        ctx.spawn(sync_future, |_, _, _| {});
+        ) {
+            log::warn!("Failed to sync document with LSP server: {error}");
+        }
     }
 
     /// Look up a remote buffer's `FileId` by host and path string.

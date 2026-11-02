@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use ai::diff_validation::DiffDelta;
 use lazy_static::lazy_static;
@@ -22,6 +23,7 @@ use warp_editor::content::buffer::{
     Buffer, BufferEditAction, EditOrigin, InitialBufferState, ToBufferCharOffset as _,
     ToBufferPoint,
 };
+use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
@@ -128,6 +130,7 @@ pub enum CodeEditorEvent {
     },
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     /// Emitted when a unified diff computation completes.
     UnifiedDiffComputed,
@@ -501,8 +504,11 @@ impl CodeEditorView {
         enabled: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        self.display_options.diff_hunk_as_context = Some(AddAsContextButton::new(enabled));
-        ctx.notify();
+        let button = Some(AddAsContextButton::new(enabled));
+        if self.display_options.diff_hunk_as_context != button {
+            self.display_options.diff_hunk_as_context = button;
+            ctx.notify();
+        }
     }
 
     /// Enables the add context button (plus icon) in diff hunks. Only enable this for code review views.
@@ -801,16 +807,19 @@ impl CodeEditorView {
     }
 
     fn escape(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.completion.is_active() {
-            self.close_completions(ctx);
+        let completion_open = self.completion.is_open();
+        self.close_completions(ctx);
+        if completion_open {
             return;
         }
-        if self.signature_help.is_active() {
-            self.close_signature_help(ctx);
+        let signature_help_open = self.signature_help.shown().is_some();
+        self.close_signature_help(ctx);
+        if signature_help_open {
             return;
         }
-        if self.code_actions.is_active() {
-            self.close_code_actions(ctx);
+        let code_actions_open = self.code_actions.is_open();
+        self.close_code_actions(ctx);
+        if code_actions_open {
             return;
         }
 
@@ -1422,14 +1431,17 @@ impl CodeEditorView {
                     ctx.notify();
                 }
             }
-            CodeEditorModelEvent::ContentChanged { origin } => {
+            CodeEditorModelEvent::ContentChanged { origin, deltas } => {
                 let typed = self.last_typed_char.take();
                 if origin.from_user() {
                     self.reset_for_editing_change();
                     self.vim_maybe_enforce_cursor_line_cap(ctx);
                     self.update_completions_after_edit(typed, ctx);
                 }
-                ctx.emit(CodeEditorEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: deltas.clone(),
+                });
             }
             CodeEditorModelEvent::UnifiedDiffComputed(_) => {
                 ctx.emit(CodeEditorEvent::UnifiedDiffComputed);
@@ -2278,12 +2290,17 @@ impl CodeEditorView {
         }
     }
 
-    fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
         if self.code_actions.is_active() {
             self.code_actions.close();
             ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
             ctx.notify();
         }
+    }
+
+    pub fn accept_code_action_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.code_actions.select(row);
+        self.accept_code_action(ctx);
     }
 
     fn accept_code_action(&mut self, ctx: &mut ViewContext<Self>) {
@@ -2364,7 +2381,7 @@ impl CodeEditorView {
         }
     }
 
-    fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
         if self.signature_help.is_active() {
             self.signature_help.close();
             ctx.emit(CodeEditorEvent::SignatureHelpChanged);
@@ -2498,7 +2515,7 @@ impl CodeEditorView {
         }
     }
 
-    fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
+    pub fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
         if self.completion.is_active() {
             self.completion.close();
             ctx.emit(CodeEditorEvent::CompletionMenuChanged);
@@ -2527,6 +2544,11 @@ impl CodeEditorView {
         };
         self.lsp_location_to_offset(&location(range.start), ctx)
             ..self.lsp_location_to_offset(&location(range.end), ctx)
+    }
+
+    pub fn accept_completion_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.completion.select(row);
+        self.accept_completion(ctx);
     }
 
     /// Inserts the selected item, applying any additional edits (such as imports) in the same

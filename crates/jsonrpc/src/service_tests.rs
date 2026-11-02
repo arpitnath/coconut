@@ -59,6 +59,33 @@ mod service_tests {
     }
 
     #[test]
+    fn notifications_are_written_in_send_order() {
+        let mock = MockTransport::new();
+        let sent = mock.sent_messages.clone();
+        let service = JsonRpcService::new(Box::new(mock), Arc::new(Background::default()), 0);
+        for i in 0..200 {
+            service
+                .send_notification(format!("m{i}"), serde_json::Value::Null)
+                .unwrap();
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sent.lock().unwrap().len() < 200 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let methods: Vec<String> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                let value: serde_json::Value = serde_json::from_str(message).unwrap();
+                value["method"].as_str().unwrap().to_string()
+            })
+            .collect();
+        let expected: Vec<String> = (0..200).map(|i| format!("m{i}")).collect();
+        assert_eq!(methods, expected);
+    }
+
+    #[test]
     fn test_mock_transport_message_storage() {
         let mock_transport = MockTransport::new();
         mock_transport.send_incoming_message("test message");

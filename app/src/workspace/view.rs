@@ -18,6 +18,7 @@ pub(crate) mod orchestration_launch_modal;
 pub(crate) mod right_panel;
 mod startup_directory;
 mod tab_grouping;
+mod tab_views;
 #[cfg(test)]
 #[path = "view_tests.rs"]
 pub(crate) mod tests;
@@ -268,7 +269,10 @@ use crate::pane_group::{
     PaneId, PanesLayout, ProcessPanelPane, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
-use crate::projects::ProjectManagementModel;
+use crate::projects::{
+    NewProjectModal, NewProjectModalEvent, ProjectId, ProjectManagementModel, ProjectsModel,
+    ProjectsModelEvent,
+};
 use crate::prompt::editor_modal::{
     EditorModal as PromptEditorModal, EditorModalEvent as PromptEditorModalEvent,
     OpenSource as PromptEditorOpenSource,
@@ -309,15 +313,16 @@ use crate::settings_view::pane_manager::SettingsPaneManager;
 use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, flags};
 #[cfg(all(target_os = "windows", feature = "local_tty"))]
 use crate::shell_indicator::ShellIndicatorType;
+use crate::system::agents_panel_view::{AgentsPanelView, AgentsPanelViewEvent};
 use crate::system::network_log_pane_manager::NetworkLogPaneManager;
 use crate::system::process_monitor_view::ProcessMonitorView;
 use crate::system::process_panel_manager::ProcessPanelManager;
 use crate::tab::{
-    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, MOVE_TO_GROUP_LABEL, NewSessionMenuItem,
-    PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT, TAB_INDICATOR_HEIGHT,
-    TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState, TabComponent, TabData,
-    TabShortcutModifierState, color_picker_menu_items, next_tab_color, tab_position_id,
-    uses_vertical_tabs,
+    COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, FileOpenRoute, MOVE_TO_GROUP_LABEL,
+    NewSessionMenuItem, PaneNameMenuTarget, SelectedTabColor, TAB_BAR_BORDER_HEIGHT,
+    TAB_INDICATOR_HEIGHT, TAB_PIN_INDICATOR_ICON_SIZE, TAB_PIN_VANISH_THRESHOLD, TabBarState,
+    TabComponent, TabData, TabShortcutModifierState, ViewKind, color_picker_menu_items,
+    next_tab_color, tab_position_id, uses_vertical_tabs,
 };
 use crate::tab_configs::action_sidecar::SidecarItemKind;
 use crate::tab_configs::remove_confirmation_dialog::{
@@ -334,6 +339,7 @@ use crate::terminal::available_shells::AvailableShells;
 use crate::terminal::block_list_viewport::InputMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugin_manager_for};
+use crate::terminal::cli_agent_sessions::registry::agent_sessions;
 use crate::terminal::cli_agent_sessions::{CLIAgentSessionsModel, CLIAgentSessionsModelEvent};
 use crate::terminal::enable_auto_reload_modal::{
     EnableAutoReloadModal, EnableAutoReloadModalEvent,
@@ -586,6 +592,7 @@ pub const TOGGLE_COMMAND_PALETTE_KEYBINDING_NAME: &str = "workspace:toggle_comma
 
 const USER_AVATAR_BUTTON_POSITION_ID: &str = "workspace:user_avatar_button";
 const NOTIFICATIONS_MAILBOX_POSITION_ID: &str = "workspace:notifications_mailbox";
+const AGENTS_BUTTON_POSITION_ID: &str = "workspace:agents_button";
 pub(crate) const JUMP_TO_LATEST_TOAST_BINDING_NAME: &str = "workspace:jump_to_latest_toast";
 pub(crate) const TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME: &str =
     "workspace:toggle_notification_mailbox";
@@ -992,6 +999,12 @@ pub struct Workspace {
         Option<PendingSessionConfigTabConfigChipTutorial>,
     onboarding_tutorial_deferred_by_modal: Option<DeferredOnboardingTutorial>,
     new_worktree_modal: ModalViewState<Modal<NewWorktreeModal>>,
+    new_project_modal: ModalViewState<Modal<NewProjectModal>>,
+    /// Group whose project configures the next tab's terminal, for tabs that join a group only
+    /// after they are created.
+    next_tab_group: Option<TabGroupId>,
+    /// Start directory of the next new-session tab, ahead of the new-tab directory setting.
+    next_tab_directory: Option<PathBuf>,
     close_session_confirmation_dialog: ViewHandle<CloseSessionConfirmationDialog>,
     rewind_confirmation_dialog: ViewHandle<RewindConfirmationDialog>,
     delete_conversation_confirmation_dialog: ViewHandle<DeleteConversationConfirmationDialog>,
@@ -1073,6 +1086,8 @@ pub struct Workspace {
     working_directories_model: ModelHandle<pane_group::WorkingDirectoriesModel>,
     agent_management_view: ViewHandle<AgentManagementView>,
     process_monitor_view: ViewHandle<ProcessMonitorView>,
+    agents_panel_view: ViewHandle<AgentsPanelView>,
+    agents_monitor_view: ViewHandle<AgentsPanelView>,
     notification_mailbox_view: Option<ViewHandle<NotificationMailboxView>>,
     notification_toast_stack: Option<ViewHandle<AgentNotificationToastStack>>,
     lightbox_view: Option<ViewHandle<LightboxView>>,
@@ -1112,6 +1127,9 @@ pub struct Workspace {
     tab_config_action_sidecar_item: Option<SidecarItemKind>,
     tab_config_action_sidecar_mouse_states: crate::tab_configs::action_sidecar::SidecarMouseStates,
     remove_tab_config_confirmation_dialog: ViewHandle<RemoveTabConfigConfirmationDialog>,
+    remove_project_root_dialog: ViewHandle<crate::projects::ConfirmDialog>,
+    /// Project and root (as written) the remove-root dialog asks about.
+    pending_root_removal: Option<(ProjectId, PathBuf)>,
     handoff_environment_creation_modal: Option<ViewHandle<HandoffEnvironmentCreationModal>>,
     /// Workspace-level modal hosting `AuthSecretFtuxView` for the
     /// orchestration cards' "New API key…" flow. Cloud mode renders the
@@ -1902,6 +1920,42 @@ impl Workspace {
         ModalViewState::new(modal)
     }
 
+    fn build_new_project_modal(
+        ctx: &mut ViewContext<Self>,
+    ) -> ModalViewState<Modal<NewProjectModal>> {
+        let body = ctx.add_typed_action_view(NewProjectModal::new);
+        ctx.subscribe_to_view(&body, |me, _, event, ctx| match event {
+            NewProjectModalEvent::Close => me.close_new_project_modal(ctx),
+            NewProjectModalEvent::Create(config) => {
+                me.close_new_project_modal(ctx);
+                let config = config.clone();
+                match ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.create(config, ctx))
+                {
+                    Ok(id) => me.open_project(id, ctx),
+                    Err(err) => log::warn!("Failed to save project: {err:#}"),
+                }
+            }
+        });
+        let modal = ctx.add_typed_action_view(|ctx| {
+            Modal::new(Some("New project".to_string()), body, ctx).with_modal_style(
+                UiComponentStyles {
+                    width: Some(460.),
+                    ..Default::default()
+                },
+            )
+        });
+        ctx.subscribe_to_view(&modal, |me, _, event, ctx| match event {
+            ModalEvent::Close => me.close_new_project_modal(ctx),
+        });
+        ModalViewState::new(modal)
+    }
+
+    fn close_new_project_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        self.current_workspace_state.is_new_project_modal_open = false;
+        self.new_project_modal.close();
+        ctx.notify();
+    }
+
     fn build_remove_tab_config_confirmation_dialog(
         ctx: &mut ViewContext<Self>,
     ) -> ViewHandle<RemoveTabConfigConfirmationDialog> {
@@ -2635,6 +2689,9 @@ impl Workspace {
         ctx.observe(&TabShortcutModifierState::handle(ctx), |_, _, ctx| {
             ctx.notify();
         });
+        ctx.subscribe_to_model(&ProjectsModel::handle(ctx), |me, _, event, ctx| {
+            me.handle_projects_event(event, ctx);
+        });
 
         let changelog_model = ChangelogModel::handle(ctx);
 
@@ -2730,6 +2787,7 @@ impl Workspace {
 
         let tab_config_params_modal = Self::build_tab_config_params_modal(ctx);
         let new_worktree_modal = Self::build_new_worktree_modal(ctx);
+        let new_project_modal = Self::build_new_project_modal(ctx);
 
         let session_config_modal = Self::build_session_config_modal(ctx);
 
@@ -2792,6 +2850,13 @@ impl Workspace {
             me.handle_agent_management_view_event(event, ctx);
         });
         let process_monitor_view = ctx.add_typed_action_view(ProcessMonitorView::new);
+        let agents_panel_view = ctx.add_typed_action_view(|ctx| AgentsPanelView::new(false, ctx));
+        let agents_monitor_view = ctx.add_typed_action_view(|ctx| AgentsPanelView::new(true, ctx));
+        for view in [&agents_panel_view, &agents_monitor_view] {
+            ctx.subscribe_to_view(view, |me, _, event, ctx| {
+                me.handle_agents_panel_event(event, ctx);
+            });
+        }
 
         let notification_mailbox_view = if FeatureFlag::HOANotifications.is_enabled() {
             let view = ctx.add_typed_action_view(NotificationMailboxView::new);
@@ -3060,6 +3125,9 @@ impl Workspace {
             pending_session_config_tab_config_chip_tutorial: None,
             onboarding_tutorial_deferred_by_modal: None,
             new_worktree_modal,
+            new_project_modal,
+            next_tab_group: None,
+            next_tab_directory: None,
             close_session_confirmation_dialog,
             rewind_confirmation_dialog,
             delete_conversation_confirmation_dialog,
@@ -3130,6 +3198,8 @@ impl Workspace {
             enable_auto_reload_modal,
             agent_management_view,
             process_monitor_view,
+            agents_panel_view,
+            agents_monitor_view,
             notification_mailbox_view,
             notification_toast_stack,
             codex_modal,
@@ -3155,6 +3225,8 @@ impl Workspace {
             tab_config_action_sidecar_mouse_states: Default::default(),
             remove_tab_config_confirmation_dialog:
                 Self::build_remove_tab_config_confirmation_dialog(ctx),
+            remove_project_root_dialog: Self::build_remove_project_root_dialog(ctx),
+            pending_root_removal: None,
             handoff_environment_creation_modal: None,
             create_auth_secret_modal: None,
         };
@@ -3348,14 +3420,16 @@ impl Workspace {
         event: &CLIAgentSessionsModelEvent,
         ctx: &mut ViewContext<Self>,
     ) {
-        if matches!(
-            event,
+        let notify = match event {
             CLIAgentSessionsModelEvent::Started { .. }
-                | CLIAgentSessionsModelEvent::StatusChanged { .. }
-                | CLIAgentSessionsModelEvent::Ended { .. }
-                | CLIAgentSessionsModelEvent::SessionUpdated { .. }
-        ) && self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
-        {
+            | CLIAgentSessionsModelEvent::StatusChanged { .. }
+            | CLIAgentSessionsModelEvent::Ended { .. } => true,
+            CLIAgentSessionsModelEvent::SessionUpdated { .. } => {
+                self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
+            }
+            CLIAgentSessionsModelEvent::InputSessionChanged { .. } => false,
+        };
+        if notify {
             ctx.notify();
         }
     }
@@ -3538,6 +3612,7 @@ impl Workspace {
                     // Mirrors the session-restore path: only honor pinned
                     // state while the Pinned Tabs feature is enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled() && group_template.pinned,
+                    project: None,
                 };
                 let id = group.id;
                 self.tab_groups.insert(id, group);
@@ -3672,6 +3747,7 @@ impl Workspace {
                                     // Pinned Tabs feature is enabled.
                                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                                         && group_snapshot.pinned,
+                                    project: group_snapshot.project.clone(),
                                 },
                             )
                         })
@@ -3702,6 +3778,12 @@ impl Workspace {
                         self.tabs[tab_index].group_id = saved_tab
                             .group_id
                             .filter(|group_id| self.tab_groups.contains_key(group_id));
+                        let view_roots = self.tabs[tab_index]
+                            .group_id
+                            .and_then(|group_id| self.project_roots_for_group(group_id, ctx))
+                            .unwrap_or_else(|| saved_tab.view_roots.clone());
+                        self.apply_view_kind(tab_index, saved_tab.kind, view_roots, ctx);
+                        self.tabs[tab_index].default_view = saved_tab.default_view;
 
                         let pane_group = self.tabs[tab_index].pane_group.clone();
 
@@ -3717,6 +3799,7 @@ impl Workspace {
                             );
                         }
                     });
+                self.sync_tab_projects(ctx);
 
                 if self.tab_count() == 0 {
                     if self.should_trigger_get_started_onboarding(ctx) {
@@ -3856,7 +3939,9 @@ impl Workspace {
             "Workspace should have at least one tab upon configuration"
         );
 
-        if self.left_panel_visibility_across_tabs_enabled(ctx) {
+        if self.left_panel_visibility_across_tabs_enabled(ctx)
+            || self.active_project_view_kind().is_some()
+        {
             self.reconcile_left_panel_open_for_active_tab(ctx);
         }
 
@@ -4911,6 +4996,7 @@ impl Workspace {
                 self.set_is_agent_management_view_open(false, ctx);
             }
             self.set_is_process_monitor_open(false, ctx);
+            self.set_is_agents_panel_open(false, ctx);
 
             self.set_active_tab_index(index, ctx);
             self.focus_active_tab(ctx);
@@ -4936,10 +5022,23 @@ impl Workspace {
             return;
         }
 
-        let desired_open = self.left_panel_open;
+        let desired_open = match self.active_project_view_kind() {
+            Some(ViewKind::Editor) => true,
+            Some(ViewKind::Terminal | ViewKind::Review) => false,
+            None => self.left_panel_open,
+        };
         pane_group.update(ctx, |pane_group, ctx| {
             pane_group.set_left_panel_open(desired_open, ctx);
         });
+    }
+
+    /// The kind of the active tab when it is a view inside a project group; such views decide
+    /// the file tree themselves instead of following the window preference.
+    fn active_project_view_kind(&self) -> Option<ViewKind> {
+        self.tabs
+            .get(self.active_tab_index)
+            .filter(|tab| tab.group_id.is_some())
+            .map(|tab| tab.kind)
     }
 
     /// Notifies the agent views model and notifications model that a terminal view gained focus.
@@ -5078,6 +5177,7 @@ impl Workspace {
             self.set_is_agent_management_view_open(false, ctx);
         }
         self.set_is_process_monitor_open(false, ctx);
+        self.set_is_agents_panel_open(false, ctx);
 
         self.set_active_tab_index(index, ctx);
 
@@ -5098,6 +5198,9 @@ impl Workspace {
 
     pub fn rename_tab(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         let tab = &self.tabs[index];
+        if tab.default_view {
+            return;
+        }
         let title = tab.pane_group.as_ref(ctx).display_title(ctx);
 
         self.rename_tab_internal(index, &title, ctx);
@@ -5321,6 +5424,9 @@ impl Workspace {
             log::warn!("Tried to rename pane in a missing tab");
             return;
         };
+        if tab.default_view {
+            return;
+        }
 
         let Some(title) = tab
             .pane_group
@@ -6016,6 +6122,15 @@ impl Workspace {
             return;
         }
 
+        let target = match target {
+            FileTarget::MarkdownViewer(layout)
+                if self.active_file_open_route() != FileOpenRoute::Default =>
+            {
+                FileTarget::CodeEditor(layout)
+            }
+            target => target,
+        };
+
         match target {
             FileTarget::MarkdownViewer(layout) => {
                 let session = self.get_active_session(ctx);
@@ -6467,6 +6582,34 @@ impl Workspace {
                     .with_icon(icons::Icon::LayersThree01)
                     .into_item(),
             );
+            menu_items.push(
+                MenuItemFields::new("New project")
+                    .with_on_select_action(WorkspaceAction::NewProject)
+                    .with_icon(icons::Icon::Plus)
+                    .into_item(),
+            );
+            ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.reload(ctx));
+            for (id, config) in ProjectsModel::as_ref(ctx).projects_by_last_opened() {
+                menu_items.push(
+                    MenuItemFields::new(format!("Open project: {}", config.name))
+                        .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
+                        .with_icon(icons::Icon::Folder)
+                        .with_right_side_icon(icons::Icon::LinkExternal)
+                        .with_right_side_icon_action(WorkspaceAction::OpenProjectInNewWindow(
+                            id.clone(),
+                        ))
+                        .with_right_side_icon_a11y_label("Open project in new window")
+                        .into_item(),
+                );
+            }
+            menu_items.push(
+                MenuItemFields::new("Manage projects…")
+                    .with_on_select_action(WorkspaceAction::ShowSettingsPage(
+                        SettingsSection::Projects,
+                    ))
+                    .with_icon(icons::Icon::Settings)
+                    .into_item(),
+            );
         }
 
         menu_items.push(MenuItem::Separator);
@@ -6805,6 +6948,148 @@ impl Workspace {
         ctx.dispatch_typed_action_deferred(WorkspaceAction::RenameTabGroup(group_id));
     }
 
+    /// First tab of the project's group in this window.
+    fn project_tab_index(&self, id: &ProjectId) -> Option<usize> {
+        self.tab_groups
+            .values()
+            .find(|group| group.project.as_ref() == Some(id))
+            .and_then(|group| group_member_indices(&self.tabs, group.id).next())
+    }
+
+    /// Focuses the project's group in this or another window, or creates it here with the
+    /// project's default tabs.
+    fn open_project(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
+            return;
+        }
+        ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.record_opened(&id, ctx));
+        if let Some(tab_index) = self.project_tab_index(&id) {
+            self.activate_tab(tab_index, ctx);
+            return;
+        }
+        let current_window = ctx.window_id();
+        let elsewhere = WorkspaceRegistry::as_ref(ctx)
+            .all_workspaces(ctx)
+            .into_iter()
+            .filter(|(window_id, _)| *window_id != current_window)
+            .find_map(|(window_id, workspace)| {
+                let tab_index = workspace.as_ref(ctx).project_tab_index(&id)?;
+                Some((window_id, workspace, tab_index))
+            });
+        if let Some((window_id, workspace, tab_index)) = elsewhere {
+            ctx.windows().show_window_and_focus_app(window_id);
+            workspace.update(ctx, |workspace, ctx| workspace.activate_tab(tab_index, ctx));
+            return;
+        }
+        self.create_project_group(id, ctx);
+    }
+
+    /// Creates a group for the project in this window with its default tabs, even when the
+    /// project is open elsewhere.
+    pub(crate) fn create_project_group(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        if !FeatureFlag::GroupedTabs.is_enabled() {
+            return;
+        }
+        let Some(config) = ProjectsModel::as_ref(ctx).get(&id).cloned() else {
+            log::warn!("Unknown project {}", id.as_str());
+            return;
+        };
+        if let Err(err) =
+            ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.sync_git_identity(&id, ctx))
+        {
+            log::warn!("Failed to write git identity for {}: {err:#}", id.as_str());
+        }
+        let group = TabGroup {
+            name: Some(config.name.clone()),
+            project: Some(id),
+            ..TabGroup::new()
+        };
+        let group_id = group.id;
+        self.tab_groups.insert(group_id, group);
+        let mut tabs = config.default_tabs();
+        if tabs.is_empty() {
+            tabs.push("terminal".to_string());
+        }
+        for tab in &tabs {
+            self.open_project_default_tab(group_id, tab, ctx);
+        }
+        if let Some(index) = self.view_index_in_group(group_id, ViewKind::Editor) {
+            self.activate_tab(index, ctx);
+        }
+        self.sync_tab_projects(ctx);
+        ctx.dispatch_global_action("workspace:save_app", ());
+        ctx.notify();
+    }
+
+    /// Keeps project group headers in step with their project files. A group whose file is gone
+    /// stays open under its last name; deleting the project closes its groups.
+    fn handle_projects_event(&mut self, event: &ProjectsModelEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            ProjectsModelEvent::Updated(id) => {
+                let Some(name) = ProjectsModel::as_ref(ctx).get(id).map(|c| c.name.clone()) else {
+                    return;
+                };
+                for group in self.tab_groups.values_mut() {
+                    if group.project.as_ref() == Some(id) {
+                        group.name = Some(name.clone());
+                    }
+                }
+                self.refresh_project_editor_roots(id, ctx);
+                ctx.notify();
+            }
+            ProjectsModelEvent::Deleted(id) => {
+                let groups: Vec<TabGroupId> = self
+                    .tab_groups
+                    .values()
+                    .filter(|group| group.project.as_ref() == Some(id))
+                    .map(|group| group.id)
+                    .collect();
+                for group_id in groups {
+                    self.close_tab_group(group_id, ctx);
+                }
+            }
+        }
+    }
+
+    /// Points each tab's pane group at its group's project so splits pick up the project
+    /// environment, including tabs that moved into or out of a project group. Default Terminal
+    /// views respawn their shell on exit.
+    fn sync_tab_projects(&self, ctx: &mut ViewContext<Self>) {
+        for tab in &self.tabs {
+            let project = tab
+                .group_id
+                .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
+            let respawn = !tab.is_closable()
+                && match tab.kind {
+                    ViewKind::Terminal => true,
+                    ViewKind::Editor | ViewKind::Review => false,
+                };
+            let pane_group = tab.pane_group.as_ref(ctx);
+            if pane_group.project() != project.as_ref()
+                || pane_group.respawns_last_shell() != respawn
+            {
+                tab.pane_group.update(ctx, |pane_group, _| {
+                    pane_group.set_project(project);
+                    pane_group.set_respawn_last_shell(respawn);
+                });
+            }
+        }
+    }
+
+    /// Opens one `[tabs] default` entry ("editor", "terminal", "review", ...) in a project group.
+    fn open_project_default_tab(
+        &mut self,
+        group_id: TabGroupId,
+        kind: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let kind = ViewKind::from_name(kind).unwrap_or(ViewKind::Terminal);
+        self.open_view_in_group(group_id, kind, ctx);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab_index) {
+            tab.default_view = true;
+        }
+    }
+
     /// Closes every tab in the given group and removes the group.
     pub fn close_tab_group(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
         let indices: Vec<usize> = group_member_indices(&self.tabs, group_id).collect();
@@ -7074,6 +7359,7 @@ impl Workspace {
         }
 
         // Creating the tab honors the default session mode and becomes active.
+        self.next_tab_group = Some(group_id);
         self.add_new_session_tab_with_default_mode(
             NewSessionSource::Tab,
             Some(ctx.window_id()),
@@ -7470,8 +7756,13 @@ impl Workspace {
         }
 
         let terminal_colors = Appearance::as_ref(ctx).theme().terminal_colors().normal;
-        let menu_items =
+        let mut menu_items =
             self.tab_group_menu_items(group_id, uses_vertical_tabs(ctx), terminal_colors);
+        let root_items = self.project_root_menu_items(group_id, ctx);
+        if !root_items.is_empty() {
+            menu_items.push(MenuItem::Separator);
+            menu_items.extend(root_items);
+        }
         ctx.update_view(&self.tab_right_click_menu, |context_menu, view_ctx| {
             context_menu.set_items(menu_items, view_ctx);
         });
@@ -7889,10 +8180,29 @@ impl Workspace {
         additional_paths: &[PathBuf],
         ctx: &mut ViewContext<Self>,
     ) {
-        let grouping_on = FeatureFlag::TabbedEditorView.is_enabled()
-            && *EditorSettings::as_ref(ctx)
-                .prefer_tabbed_editor_view
-                .value();
+        let in_editor_view = self.prepare_editor_view_for_file_open(ctx);
+        let source = match source {
+            CodeSource::Link {
+                path,
+                range_start,
+                range_end,
+            } if in_editor_view => CodeSource::Link {
+                path: self.path_under_editor_root(path, ctx),
+                range_start,
+                range_end,
+            },
+            source => source,
+        };
+        let layout = if in_editor_view {
+            EditorLayout::SplitPane
+        } else {
+            layout
+        };
+        let grouping_on = in_editor_view
+            || (FeatureFlag::TabbedEditorView.is_enabled()
+                && *EditorSettings::as_ref(ctx)
+                    .prefer_tabbed_editor_view
+                    .value());
 
         if grouping_on {
             let code_view = self
@@ -8383,6 +8693,68 @@ impl Workspace {
         self.current_workspace_state.is_process_monitor_open = is_open;
         self.process_monitor_view
             .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
+    fn set_is_agents_panel_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.current_workspace_state.is_agents_panel_open == is_open {
+            return;
+        }
+        self.current_workspace_state.is_agents_panel_open = is_open;
+        self.agents_panel_view
+            .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
+    fn set_is_agents_monitor_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.current_workspace_state.is_agents_monitor_open == is_open {
+            return;
+        }
+        self.current_workspace_state.is_agents_monitor_open = is_open;
+        self.agents_monitor_view
+            .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
+    fn handle_agents_panel_event(
+        &mut self,
+        event: &AgentsPanelViewEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.set_is_agents_panel_open(false, ctx);
+        self.set_is_agents_monitor_open(false, ctx);
+        self.focus_active_tab(ctx);
+        match event {
+            AgentsPanelViewEvent::Jump { terminal_view_id } => {
+                self.jump_to_agent_session(*terminal_view_id, ctx);
+            }
+            AgentsPanelViewEvent::Close => {}
+        }
+        ctx.notify();
+    }
+
+    /// Brings the window holding the session's terminal to front, expands the tab's group and
+    /// focuses the terminal. A session whose tab is gone has no location and is skipped; the
+    /// panel drops its row on the next refresh.
+    fn jump_to_agent_session(&mut self, terminal_view_id: EntityId, ctx: &mut ViewContext<Self>) {
+        let Some(location) = agent_sessions(ctx)
+            .into_iter()
+            .find(|entry| entry.terminal_view_id == terminal_view_id)
+            .map(|entry| entry.location)
+        else {
+            return;
+        };
+        let tab_index = location.tab_index;
+        let expand_group = move |workspace: &mut Self, ctx: &mut ViewContext<Self>| {
+            if let Some(group_id) = workspace.tabs.get(tab_index).and_then(|tab| tab.group_id) {
+                workspace.expand_tab_group(group_id, ctx);
+            }
+        };
+        if location.window_id == ctx.window_id() {
+            expand_group(self, ctx);
+            self.focus_terminal_view_locally(terminal_view_id, ctx);
+        } else if let Some(workspace) = WorkspaceRegistry::as_ref(ctx).get(location.window_id, ctx)
+        {
+            workspace.update(ctx, expand_group);
+            self.focus_terminal_view_in_other_window(terminal_view_id, ctx);
+        }
     }
 
     fn toggle_left_panel(&mut self, ctx: &mut ViewContext<Self>) {
@@ -10435,6 +10807,13 @@ impl Workspace {
                     // enabled.
                     pinned: FeatureFlag::PinnedTabs.is_enabled()
                         && self.tabs.get(tab_index).is_some_and(|tab| tab.pinned),
+                    kind: self
+                        .tabs
+                        .get(tab_index)
+                        .map(|tab| tab.kind)
+                        .unwrap_or_default(),
+                    view_roots: pane_group.editor_roots.clone(),
+                    default_view: self.tabs.get(tab_index).is_some_and(|tab| tab.default_view),
                 }
             })
             .filter(|tab| {
@@ -10466,6 +10845,7 @@ impl Workspace {
                     color: group.color,
                     collapsed: group.collapsed,
                     pinned: FeatureFlag::PinnedTabs.is_enabled() && group.pinned,
+                    project: group.project.clone(),
                 })
                 .collect()
         } else {
@@ -10976,6 +11356,18 @@ impl Workspace {
         if !ContextFlag::CloseWindow.is_enabled() && is_last_tab {
             return;
         }
+        // Pane moves close their emptied tab without the undo stack and must still remove it.
+        if add_to_undo_stack && self.tabs.get(index).is_some_and(|tab| !tab.is_closable()) {
+            let window_id = ctx.window_id();
+            WorkspaceToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                toast_stack.add_ephemeral_toast(
+                    DismissibleToast::default("Default views close with the project".to_owned()),
+                    window_id,
+                    ctx,
+                );
+            });
+            return;
+        }
 
         let closed_tab_id = self.tabs.get(index).map(|tab| tab.pane_group.id());
 
@@ -11009,9 +11401,11 @@ impl Workspace {
         skip_confirmation: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        let indices_to_remove = (0..self.tabs.len()).filter(|i| *i != index);
+        let indices_to_remove: Vec<usize> = (0..self.tabs.len())
+            .filter(|i| *i != index && self.tabs[*i].is_closable())
+            .collect();
         self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseOtherTabs { tab_index: index },
             skip_confirmation,
             true,
@@ -11028,12 +11422,14 @@ impl Workspace {
         skip_confirmation: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        let indices_to_remove = match direction {
+        let indices_to_remove: Vec<usize> = match direction {
             TabMovement::Left => 0..index,
             TabMovement::Right => (index + 1)..self.tabs.len(),
-        };
+        }
+        .filter(|i| self.tabs[*i].is_closable())
+        .collect();
         self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseTabsDirection {
                 tab_index: index,
                 direction,
@@ -11387,14 +11783,17 @@ impl Workspace {
             .map(PathBuf::from)
             .filter(|path| path.is_dir());
 
-        let startup_directory = startup_directory_from_conversation.or_else(|| {
-            self.get_new_tab_startup_directory(
-                new_session_source,
-                previous_session_window_id,
-                chosen_shell.as_ref(),
-                ctx,
-            )
-        });
+        let next_tab_directory = self.next_tab_directory.take();
+        let startup_directory = startup_directory_from_conversation
+            .or(next_tab_directory)
+            .or_else(|| {
+                self.get_new_tab_startup_directory(
+                    new_session_source,
+                    previous_session_window_id,
+                    chosen_shell.as_ref(),
+                    ctx,
+                )
+            });
 
         self.add_tab_with_pane_layout(
             PanesLayout::SingleTerminal(Box::new(NewTerminalOptions {
@@ -11488,6 +11887,32 @@ impl Workspace {
 
         let is_new_terminal = matches!(panes_layout, PanesLayout::SingleTerminal(_));
         let is_restoration = matches!(panes_layout, PanesLayout::Snapshot(_));
+
+        // Compute where the new tab goes and whether it inherits a group. An empty workspace has
+        // no active tab to key off of, so it takes index 0 with no group; otherwise position and
+        // group membership follow the `NewTabPlacement` setting.
+        let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
+            (0, None)
+        } else {
+            self.new_tab_index_and_group(ctx)
+        };
+        let project = self
+            .next_tab_group
+            .take()
+            .or(inherited_group_id)
+            .and_then(|group_id| self.tab_groups.get(&group_id)?.project.clone());
+        let mut panes_layout = panes_layout;
+        if let (Some(project), PanesLayout::SingleTerminal(options)) = (&project, &mut panes_layout)
+            && let Some(config) = ProjectsModel::as_ref(ctx).get(project)
+        {
+            let options = options.as_mut();
+            config.apply_to_terminal(
+                project.as_str(),
+                &mut options.initial_directory,
+                &mut options.env_vars,
+            );
+        }
+
         let new_pane_group = ctx.add_typed_action_view(|ctx| {
             let mut pane_group = PaneGroup::new_with_panes_layout(
                 self.user_default_shell_unsupported_banner_model_handle
@@ -11501,6 +11926,7 @@ impl Workspace {
             if let Some(title) = custom_tab_title {
                 pane_group.set_title(&title, ctx);
             }
+            pane_group.set_project(project);
             pane_group
         });
 
@@ -11508,15 +11934,6 @@ impl Workspace {
             me.handle_file_tree_event(pane_group, event, ctx)
         });
 
-        // Compute where the new tab goes and whether it inherits a group, then
-        // insert it. An empty workspace has no active tab to key off of, so it
-        // takes index 0 with no group; otherwise position and group membership
-        // follow the `NewTabPlacement` setting.
-        let (insert_idx, inherited_group_id) = if self.tab_count() == 0 {
-            (0, None)
-        } else {
-            self.new_tab_index_and_group(ctx)
-        };
         self.tabs.insert(insert_idx, TabData::new(new_pane_group));
         self.tab_mru_order
             .push(self.tabs[insert_idx].pane_group.id());
@@ -15080,7 +15497,9 @@ impl Workspace {
             pane_group::Event::LeftPanelToggled { is_open } => {
                 // Only handle visibility changes from the active pane group.
                 if pane_group.id() == self.active_tab_pane_group().id() {
-                    self.left_panel_open = *is_open;
+                    if self.active_project_view_kind().is_none() {
+                        self.left_panel_open = *is_open;
+                    }
                     self.left_panel_view.update(ctx, |left_panel, ctx| {
                         left_panel.on_left_panel_visibility_changed(*is_open, ctx);
                     });
@@ -17116,6 +17535,7 @@ impl Workspace {
         let member_range = first_index..first_index + run_len;
         let any_member_active = !self.current_workspace_state.is_agent_management_view_open
             && !self.current_workspace_state.is_process_monitor_open
+            && !self.current_workspace_state.is_agents_panel_open
             && member_range.contains(&self.active_tab_index);
 
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
@@ -17550,7 +17970,7 @@ impl Workspace {
                 .visible_pane_ids()
                 .iter()
                 .filter_map(|pane_id| {
-                    pane_summary_kind(pane_group, *pane_id, ctx)
+                    pane_summary_kind(pane_group, *pane_id, tab.kind, ctx)
                         .map(|kind| (pane_id.creation_order_id(), kind))
                 })
                 .collect();
@@ -18213,6 +18633,7 @@ impl Workspace {
             let active_tab_index = if (FeatureFlag::AgentManagementView.is_enabled()
                 && self.current_workspace_state.is_agent_management_view_open)
                 || self.current_workspace_state.is_process_monitor_open
+                || self.current_workspace_state.is_agents_panel_open
             {
                 None
             } else {
@@ -18394,6 +18815,7 @@ impl Workspace {
             HeaderToolbarItemKind::ProcessMonitor => {
                 self.render_process_monitor_button(appearance, ctx)
             }
+            HeaderToolbarItemKind::Agents => self.render_agents_button(appearance, ctx),
         };
         Some(
             Container::new(
@@ -18426,6 +18848,54 @@ impl Workspace {
             keybinding_name_to_display_string("workspace:toggle_process_monitor", ctx),
             is_active,
             false,
+        )
+        .finish()
+    }
+
+    /// The agents toolbar button, badged with the number of blocked sessions in any window.
+    fn render_agents_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let button = self
+            .render_tab_bar_icon_button(
+                appearance,
+                icons::Icon::AgentMode,
+                &self.mouse_states.agents_button,
+                WorkspaceAction::ToggleAgentsMonitor,
+                "Agents".to_string(),
+                keybinding_name_to_display_string("workspace:toggle_agents_monitor", ctx),
+                self.current_workspace_state.is_agents_monitor_open,
+                false,
+            )
+            .finish();
+        let blocked = CLIAgentSessionsModel::as_ref(ctx).blocked_count();
+        let element = if blocked > 0 {
+            let theme = appearance.theme();
+            let badge = Container::new(
+                Text::new_inline(blocked.to_string(), appearance.ui_font_family(), 9.)
+                    .with_color(theme.background().into())
+                    .finish(),
+            )
+            .with_horizontal_padding(3.)
+            .with_background_color(theme.terminal_colors().normal.yellow.into())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+            .finish();
+            let mut stack = Stack::new();
+            stack.add_child(button);
+            stack.add_positioned_child(
+                badge,
+                OffsetPositioning::offset_from_parent(
+                    Vector2F::zero(),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+            stack.finish()
+        } else {
+            button
+        };
+        SavePosition::new(
+            Container::new(Align::new(element).finish()).finish(),
+            AGENTS_BUTTON_POSITION_ID,
         )
         .finish()
     }
@@ -19065,6 +19535,8 @@ impl Workspace {
             ChildView::new(&self.agent_management_view).finish()
         } else if self.current_workspace_state.is_process_monitor_open {
             ChildView::new(&self.process_monitor_view).finish()
+        } else if self.current_workspace_state.is_agents_panel_open {
+            ChildView::new(&self.agents_panel_view).finish()
         } else {
             ChildView::new(&active_tab_data.pane_group).finish()
         };
@@ -19756,7 +20228,8 @@ impl Workspace {
             }
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
-            | HeaderToolbarItemKind::ProcessMonitor => None,
+            | HeaderToolbarItemKind::ProcessMonitor
+            | HeaderToolbarItemKind::Agents => None,
         }
     }
 
@@ -20774,6 +21247,9 @@ impl TypedActionView for Workspace {
         match action {
             ActivateTab(index) => self.activate_tab(*index, ctx),
             ActivateTabByNumber(num) => self.activate_tab(num.saturating_sub(1), ctx),
+            FocusView(n) => self.focus_view(*n, ctx),
+            ToggleEditorTerminal => self.toggle_editor_terminal(ctx),
+            ToggleScratchDrawer => self.toggle_scratch_drawer(ctx),
             SetTabShortcutModifierKey { key_code, pressed } => {
                 TabShortcutModifierState::handle(ctx).update(ctx, |state, ctx| {
                     state.set_key_held(*key_code, *pressed, ctx);
@@ -20936,6 +21412,7 @@ impl TypedActionView for Workspace {
                     self.unpin_tab_group(group_id, ctx);
                 }
             }
+            AddDefaultTab if self.handle_plus_for_active_view(ctx) => {}
             AddDefaultTab => {
                 let effective_mode = AISettings::as_ref(ctx).default_session_mode(ctx);
                 match effective_mode {
@@ -21034,6 +21511,30 @@ impl TypedActionView for Workspace {
             }
             OpenNewWorktreeRepoPicker => {
                 self.open_repo_picker_for_new_worktree_modal(ctx);
+            }
+            NewProject => {
+                let cwd = self
+                    .active_session_view(ctx)
+                    .and_then(|view| view.as_ref(ctx).pwd())
+                    .map(PathBuf::from);
+                self.new_project_modal.view.update(ctx, |modal, ctx| {
+                    modal.body().update(ctx, |body, ctx| body.on_open(cwd, ctx));
+                });
+                self.new_project_modal.open();
+                self.current_workspace_state.is_new_project_modal_open = true;
+                ctx.notify();
+            }
+            OpenProject(id) => self.open_project(id.clone(), ctx),
+            AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
+            RemoveProjectRoot(id, root) => {
+                self.confirm_remove_project_root(id.clone(), root.clone(), ctx)
+            }
+            MakeProjectRootPrimary(id, root) => {
+                Self::update_project_config(id, |config| config.make_primary(root), ctx)
+            }
+            OpenProjectInNewWindow(id) => {
+                ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.record_opened(id, ctx));
+                ctx.dispatch_global_action("root_view:open_project_in_new_window", id.clone())
             }
             OpenTabConfigErrorFile {
                 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
@@ -21205,10 +21706,32 @@ impl TypedActionView for Workspace {
             OpenProcessPanel => {
                 self.open_process_panel(ctx);
             }
+            OpenAgentsPanel => {
+                self.set_is_agents_monitor_open(false, ctx);
+                self.set_is_agent_management_view_open(false, ctx);
+                self.set_is_process_monitor_open(false, ctx);
+                self.set_is_agents_panel_open(true, ctx);
+                ctx.focus(&self.agents_panel_view);
+                ctx.notify();
+            }
+            ToggleAgentsMonitor => {
+                let is_open = !self.current_workspace_state.is_agents_monitor_open;
+                if is_open {
+                    self.set_is_agents_panel_open(false, ctx);
+                }
+                self.set_is_agents_monitor_open(is_open, ctx);
+                if is_open {
+                    ctx.focus(&self.agents_monitor_view);
+                } else {
+                    self.focus_active_tab(ctx);
+                }
+                ctx.notify();
+            }
             ToggleProcessMonitor => {
                 let is_open = !self.current_workspace_state.is_process_monitor_open;
                 if is_open {
                     self.set_is_agent_management_view_open(false, ctx);
+                    self.set_is_agents_panel_open(false, ctx);
                 }
                 self.set_is_process_monitor_open(is_open, ctx);
                 if is_open {
@@ -21590,6 +22113,7 @@ impl TypedActionView for Workspace {
                     let is_open = !self.current_workspace_state.is_agent_management_view_open;
                     if is_open {
                         self.set_is_process_monitor_open(false, ctx);
+                        self.set_is_agents_panel_open(false, ctx);
                     }
                     self.set_is_agent_management_view_open(is_open, ctx);
 
@@ -22896,6 +23420,7 @@ impl TypedActionView for Workspace {
                 self.show_team_switcher_dropdown(ctx);
             }
         };
+        self.sync_tab_projects(ctx);
         if action.should_save_app_state_on_action() {
             ctx.dispatch_global_action("workspace:save_app", ());
         }
@@ -22984,6 +23509,9 @@ impl View for Workspace {
         // active tab is pinned, "Pin tab group" only when the active tab is
         // grouped, etc.).
         if let Some(active_tab) = self.tabs.get(self.active_tab_index) {
+            if active_tab.kind == ViewKind::Editor {
+                context.set.insert("Workspace_EditorView");
+            }
             if let Some(group_id) = active_tab.group_id {
                 context.set.insert("Workspace_ActiveTabInGroup");
                 if self
@@ -23809,6 +24337,9 @@ impl View for Workspace {
             }
         }
 
+        if self.new_project_modal.is_open() {
+            stack.add_child(self.new_project_modal.render());
+        }
         if self.new_worktree_modal.is_open() {
             stack.add_child(self.new_worktree_modal.render());
         }
@@ -24088,6 +24619,21 @@ impl View for Workspace {
 
         if self
             .current_workspace_state
+            .is_remove_project_root_dialog_open
+        {
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.remove_project_root_dialog).finish(),
+                OffsetPositioning::offset_from_parent(
+                    Vector2F::zero(),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::Center,
+                    ChildAnchor::Center,
+                ),
+            );
+        }
+
+        if self
+            .current_workspace_state
             .is_remove_tab_config_dialog_open
         {
             stack.add_positioned_overlay_child(
@@ -24128,6 +24674,28 @@ impl View for Workspace {
                 ChildView::new(view).finish(),
                 OffsetPositioning::offset_from_save_position_element(
                     NOTIFICATIONS_MAILBOX_POSITION_ID,
+                    Vector2F::zero(),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    anchor,
+                    child_anchor,
+                ),
+            );
+        }
+
+        if self.current_workspace_state.is_agents_monitor_open {
+            let on_left = TabSettings::as_ref(app)
+                .header_toolbar_chip_selection
+                .left_items()
+                .contains(&HeaderToolbarItemKind::Agents);
+            let (anchor, child_anchor) = if on_left {
+                (PositionedElementAnchor::BottomLeft, ChildAnchor::TopLeft)
+            } else {
+                (PositionedElementAnchor::BottomRight, ChildAnchor::TopRight)
+            };
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.agents_monitor_view).finish(),
+                OffsetPositioning::offset_from_save_position_element(
+                    AGENTS_BUTTON_POSITION_ID,
                     Vector2F::zero(),
                     PositionedElementOffsetBounds::WindowByPosition,
                     anchor,

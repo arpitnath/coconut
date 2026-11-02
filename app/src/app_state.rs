@@ -12,10 +12,11 @@ use crate::ai::agent_conversations_model::AgentManagementFilters;
 use crate::ai::ambient_agents::AmbientAgentTaskId;
 use crate::ai::blocklist::{InputConfig, SerializedBlockListItem};
 use crate::code::editor_management::CodeSource;
+use crate::projects::ProjectId;
 use crate::root_view::quake_mode_window_id;
 use crate::server::ids::{ServerId, SyncId};
 use crate::settings_view::SettingsSection;
-use crate::tab::SelectedTabColor;
+use crate::tab::{SelectedTabColor, ViewKind};
 use crate::terminal::ShellLaunchData;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::workspace::WorkspaceRegistry;
@@ -68,6 +69,7 @@ pub struct TabGroupSnapshot {
     pub color: SelectedTabColor,
     pub collapsed: bool,
     pub pinned: bool,
+    pub project: Option<ProjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +84,10 @@ pub struct TabSnapshot {
     pub group_id: Option<TabGroupId>,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    pub kind: ViewKind,
+    /// Root directories of an Editor view, primary first.
+    pub view_roots: Vec<PathBuf>,
+    pub default_view: bool,
 }
 
 impl TabSnapshot {

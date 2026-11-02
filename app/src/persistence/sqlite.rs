@@ -95,12 +95,13 @@ use crate::persistence::model::{
     CODE_REVIEW_PANE_KIND, GET_STARTED_PANE_KIND, NewPersistedObjectAction, NewTeamSettings,
     ProjectRules, UserProfile,
 };
+use crate::projects::ProjectId;
 use crate::safe_info;
 use crate::server::experiments::ServerExperiment;
 use crate::server::ids::{ServerId, SyncId};
 use crate::settings_view::SettingsSection;
 use crate::suggestions::ignored_suggestions_model::SuggestionType;
-use crate::tab::SelectedTabColor;
+use crate::tab::{SelectedTabColor, ViewKind};
 use crate::terminal::ShellLaunchData;
 use crate::terminal::history::PersistedCommand;
 use crate::themes::theme::AnsiColorIdentifier;
@@ -962,6 +963,7 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         },
                         collapsed: group.collapsed,
                         pinned: group.pinned,
+                        project: group.project.as_ref().map(|id| id.as_str().to_string()),
                     })
                     .collect();
                 diesel::insert_into(schema::tab_groups::dsl::tab_groups)
@@ -997,6 +999,19 @@ fn save_app_state(conn: &mut SqliteConnection, app_state: &AppState) -> Result<(
                         .group_id
                         .and_then(|group_id| tab_group_row_ids.get(&group_id).copied()),
                     pinned: tab.pinned,
+                    view_kind: tab.kind.as_persisted().map(str::to_owned),
+                    view_root: tab
+                        .view_roots
+                        .first()
+                        .map(|root| root.to_string_lossy().into_owned()),
+                    default_view: tab.default_view,
+                    view_roots: (tab.view_roots.len() > 1).then(|| {
+                        tab.view_roots[1..]
+                            .iter()
+                            .map(|root| root.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }),
                 })
                 .collect();
 
@@ -2411,6 +2426,7 @@ fn read_sqlite_data(
                             color,
                             collapsed: group.collapsed,
                             pinned: group.pinned,
+                            project: group.project.map(ProjectId),
                         });
                     }
                     let saved_tabs: Vec<_> = tabs_for_window
@@ -2452,6 +2468,20 @@ fn read_sqlite_data(
                                 right_panel,
                                 group_id,
                                 pinned: tab.pinned,
+                                kind: ViewKind::from_persisted(tab.view_kind.as_deref()),
+                                view_roots: tab
+                                    .view_root
+                                    .into_iter()
+                                    .chain(
+                                        tab.view_roots
+                                            .iter()
+                                            .flat_map(|rest| rest.lines())
+                                            .filter(|line| !line.is_empty())
+                                            .map(str::to_owned),
+                                    )
+                                    .map(PathBuf::from)
+                                    .collect(),
+                                default_view: tab.default_view,
                             })
                         })
                         .collect();

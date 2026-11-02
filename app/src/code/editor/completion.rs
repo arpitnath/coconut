@@ -127,12 +127,20 @@ impl CompletionMenu {
         if self.current.as_ref().map(|request| request.id) != Some(id) {
             return false;
         }
+        let previous = self.selected_item().map(|item| item.label.clone());
         self.items = items;
         self.items_request = Some(id);
         self.resolved.clear();
         self.is_incomplete = is_incomplete;
         self.loaded = true;
         self.refilter();
+        if let Some(row) = previous.and_then(|label| {
+            self.visible
+                .iter()
+                .position(|&index| self.items[index].label == label)
+        }) {
+            self.selected = row;
+        }
         true
     }
 

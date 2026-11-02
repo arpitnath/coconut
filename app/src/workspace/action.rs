@@ -279,6 +279,12 @@ pub enum WorkspaceAction {
     DecreaseZoom,
     ResetZoom,
     ActivateTabByNumber(usize),
+    /// Flips between the group's Editor view and its last-used Terminal view.
+    ToggleEditorTerminal,
+    /// Jumps to the nth (1-based) view of the active group, or the nth tab outside a group.
+    FocusView(usize),
+    /// Toggles the scratch terminal drawer of the active Editor view.
+    ToggleScratchDrawer,
     SetTabShortcutModifierKey {
         key_code: KeyCode,
         pressed: bool,
@@ -780,6 +786,18 @@ pub enum WorkspaceAction {
     ShowHoaOnboardingFlow,
     /// Open the "New worktree" modal for creating a reusable worktree tab config.
     OpenNewWorktreeModal,
+    /// Open the "New project" modal.
+    NewProject,
+    /// Open a project's tab group, creating it with the project's default tabs if needed.
+    OpenProject(crate::projects::ProjectId),
+    /// Open a new window holding a new group for the project.
+    OpenProjectInNewWindow(crate::projects::ProjectId),
+    /// Pick a folder and append it to the project's roots.
+    AddProjectRoot(crate::projects::ProjectId),
+    /// Ask to remove a root (as written in the project file) from the project.
+    RemoveProjectRoot(crate::projects::ProjectId, std::path::PathBuf),
+    /// Make a root (as written in the project file) the project's primary root.
+    MakeProjectRootPrimary(crate::projects::ProjectId, std::path::PathBuf),
     /// Open the native folder picker for the repo field in the new-worktree modal.
     OpenNewWorktreeRepoPicker,
     /// Create a new worktree in the given repo using the default worktree tab config.
@@ -825,6 +843,10 @@ pub enum WorkspaceAction {
     OpenProcessPanel,
     /// Shows or hides the full-width process monitor in place of the active tab's content.
     ToggleProcessMonitor,
+    /// Shows every CLI agent session, across windows, in place of the active tab's content.
+    OpenAgentsPanel,
+    /// Shows or hides the agent sessions popover under the toolbar button.
+    ToggleAgentsMonitor,
     /// Opens or focuses a window scoped to the specified team.
     OpenNewWindowForTeam {
         team_uid: ServerId,
@@ -858,8 +880,10 @@ impl WorkspaceAction {
         match self {
             #[cfg(not(target_family = "wasm"))]
             ContinueConversationLocally { .. } => true,
+            ToggleEditorTerminal | ToggleScratchDrawer => true,
             ActivateTab(_)
             | ActivateTabByNumber(_)
+            | FocusView(_)
             | SetTabShortcutModifierKey { .. }
             | ActivatePrevTab
             | ActivateNextTab
@@ -938,6 +962,7 @@ impl WorkspaceAction {
             | SummarizeAIConversation { .. }
             | OpenRepository { .. }
             | SelectTabConfig(_)
+            | OpenProject(_)
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's
             // workspace would most likely require a save, so that if the app gets
@@ -1013,6 +1038,11 @@ impl WorkspaceAction {
             | CopyAccessTokenToClipboard
             | OpenTabConfigRepoPicker { .. }
             | OpenNewWorktreeModal
+            | NewProject
+            | OpenProjectInNewWindow(_)
+            | AddProjectRoot(_)
+            | RemoveProjectRoot(..)
+            | MakeProjectRootPrimary(..)
             | OpenNewWorktreeRepoPicker
             | OpenWorktreeInRepo { .. }
             | OpenWorktreeAddRepoPicker
@@ -1113,6 +1143,8 @@ impl WorkspaceAction {
             | OpenNetworkLogPane
             | OpenProcessPanel
             | ToggleProcessMonitor
+            | OpenAgentsPanel
+            | ToggleAgentsMonitor
             | OpenNewWindowForTeam { .. }
             | BrowseTeams
             | ShowTeamSwitcherMenu => false,

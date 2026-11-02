@@ -6,7 +6,10 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use std::{cmp, mem};
+
+use futures::stream::AbortHandle;
 
 use ai::diff_validation::DiffDelta;
 use itertools::Itertools;
@@ -37,7 +40,7 @@ use warp_editor::content::buffer::{
     InitialBufferState, SelectionOffsets, ShouldAutoscroll, ToBufferCharOffset, ToBufferPoint,
     VimInsertPoint,
 };
-use warp_editor::content::edit::EditDelta;
+use warp_editor::content::edit::{EditDelta, PreciseDelta};
 use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
@@ -55,6 +58,7 @@ use warp_editor::render::model::{
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
 use warp_util::standardized_path::StandardizedPath;
+use warpui::r#async::Timer;
 use warpui::elements::{
     AnchorPair, OffsetPositioning, OffsetType, PositionedElementOffsetBounds, PositioningAxis,
     XAxisAnchor, YAxisAnchor,
@@ -119,6 +123,8 @@ pub enum DiffNavigationState {
     /// All diff hunks are expanded and one specific hunk is focused
     Focused(usize),
 }
+
+const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
 
 enum IndentMode {
     NewlineAbove,
@@ -201,6 +207,7 @@ pub enum CodeEditorModelEvent {
     SyntaxHighlightingUpdated,
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     SelectionChanged,
     UnifiedDiffComputed(Rc<DiffResult>),
@@ -314,6 +321,10 @@ pub struct CodeEditorModel {
     lazy_layout_initialized: bool,
     /// Whether syntax parsing should be bootstrapped from the latest full buffer content.
     pending_syntax_tree_bootstrap: bool,
+    /// Version produced by the last whole-buffer replacement, whose layout stays async.
+    replaced_version: Option<BufferVersion>,
+    /// Pending debounced diff recompute.
+    diff_debounce: Option<AbortHandle>,
 }
 
 impl CodeEditorModel {
@@ -471,6 +482,8 @@ impl CodeEditorModel {
             lazy_layout_enabled,
             lazy_layout_initialized,
             pending_syntax_tree_bootstrap: false,
+            replaced_version: None,
+            diff_debounce: None,
         }
     }
 
@@ -617,6 +630,31 @@ impl CodeEditorModel {
             buffer_version,
         )));
     }
+    /// Recomputes the diff after typing pauses for `DIFF_DEBOUNCE`, or immediately when rendering
+    /// waits on the diff.
+    fn schedule_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        if let Some(handle) = self.diff_debounce.take() {
+            handle.abort();
+        }
+        if cfg!(test) || self.delay_rendering.is_some() {
+            self.compute_diff(buffer_version, ctx);
+            return;
+        }
+        let handle = ctx.spawn(async { Timer::after(DIFF_DEBOUNCE).await }, |me, _, ctx| {
+            me.diff_debounce = None;
+            let buffer_version = me.buffer_version(ctx);
+            me.compute_diff(buffer_version, ctx);
+        });
+        self.diff_debounce = Some(handle.abort_handle());
+    }
+
+    fn compute_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        let content = self.content().as_ref(ctx).text();
+        self.diff.update(ctx, move |diff, ctx| {
+            diff.compute_diff(content, buffer_version, ctx)
+        });
+    }
+
     /// Requests hidden-line recalculation after a diff reaches `buffer_version`.
     fn request_hidden_lines_recalculation_after_diff(&mut self, buffer_version: BufferVersion) {
         self.recalculate_hidden_lines_after_diff = Some(
@@ -1573,7 +1611,6 @@ impl CodeEditorModel {
                 selection_model_id,
             } => {
                 let buffer = self.content().as_ref(ctx);
-                let content = buffer.text();
                 if self.should_defer_syntax_tree_parsing() {
                     self.pending_syntax_tree_bootstrap = true;
                 } else {
@@ -1622,16 +1659,17 @@ impl CodeEditorModel {
                     }
                 }
 
-                self.diff.update(ctx, move |diff, ctx| {
-                    diff.compute_diff(content, *buffer_version, ctx)
-                });
+                if self.diff.as_ref(ctx).base().is_some() {
+                    self.schedule_diff(*buffer_version, ctx);
+                }
 
                 // If we are delaying rendering, push these updates to the delay rendering state. Otherwise, flush them to diff and rendering model.
                 if let Some(delay_rendering) = &mut self.delay_rendering {
                     delay_rendering.edits.push((delta.clone(), *buffer_version));
                     delay_rendering.should_autoscroll = *should_autoscroll;
                 } else {
-                    self.render_state.update(ctx, move |render_state, _| {
+                    let lay_out_now = self.replaced_version != Some(*buffer_version);
+                    self.render_state.update(ctx, move |render_state, ctx| {
                         render_state.add_pending_edit(delta.clone(), *buffer_version);
                         match should_autoscroll {
                             ShouldAutoscroll::Yes => render_state.request_autoscroll(),
@@ -1640,12 +1678,19 @@ impl CodeEditorModel {
                             }
                             ShouldAutoscroll::No => (),
                         }
+                        if lay_out_now {
+                            render_state.flush_small_layouts(ctx);
+                        }
                     });
                 }
 
-                ctx.emit(CodeEditorModelEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorModelEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: delta.precise_deltas.clone().into(),
+                });
             }
             BufferEvent::ContentReplaced { buffer_version } => {
+                self.replaced_version = Some(*buffer_version);
                 // Skip delay rendering for test environments. They expect rendering to happen synchronously
                 if cfg!(test) {
                     return;
@@ -1712,7 +1757,7 @@ impl CodeEditorModel {
                     self.set_interaction_state(InteractionState::Editable, ctx);
                 }
 
-                self.render_state.update(ctx, move |render_state, _| {
+                self.render_state.update(ctx, move |render_state, ctx| {
                     render_state.update_selection(selections, *buffer_version);
                     match should_autoscroll {
                         AutoScrollBehavior::Selection => render_state.request_autoscroll(),
@@ -1721,6 +1766,7 @@ impl CodeEditorModel {
                         }
                         AutoScrollBehavior::None => (),
                     }
+                    render_state.flush_small_layouts(ctx);
                 });
 
                 self.update_cursor_line_highlights(ctx);
@@ -2746,6 +2792,25 @@ impl CodeEditorModel {
         keep_selection: bool,
         ctx: &mut ModelContext<Self>,
     ) {
+        self.vim_move_vertical_by_offset_with_autoscroll(
+            count,
+            direction,
+            keep_selection,
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
+    }
+
+    /// Like [`Self::vim_move_vertical_by_offset`], with the caller choosing whether the viewport
+    /// follows the cursor; a half-page scroll moves the viewport itself and must not.
+    pub fn vim_move_vertical_by_offset_with_autoscroll(
+        &mut self,
+        count: u32,
+        direction: TextDirection,
+        keep_selection: bool,
+        autoscroll: AutoScrollBehavior,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let buffer = self.content().as_ref(ctx);
         let selection_model = self.selection_model.as_ref(ctx);
         let current_selections = selection_model.selection_offsets();
@@ -2795,7 +2860,7 @@ impl CodeEditorModel {
             .collect();
 
         if let Ok(new_selections) = Vec1::try_from_vec(new_selections_vec) {
-            self.vim_set_selections(new_selections, AutoScrollBehavior::Selection, ctx);
+            self.vim_set_selections(new_selections, autoscroll, ctx);
 
             // Update goal_xs to the desired columns (stored as ColumnUnit::Pixels for
             // consistency with the GUI SelectionModel pixel path)

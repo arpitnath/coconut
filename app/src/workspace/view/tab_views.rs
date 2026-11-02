@@ -1,0 +1,510 @@
+use std::path::PathBuf;
+
+use warpui::platform::FilePickerConfiguration;
+use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
+
+use super::left_panel::LeftPanelAction;
+use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
+use crate::code::buffer_location::LocalOrRemotePath;
+use crate::code::editor_management::CodeSource;
+use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
+use crate::menu::{MenuItem, MenuItemFields, SubMenu};
+use crate::pane_group::{CodePane, PaneGroup};
+use crate::projects::{
+    ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
+};
+use crate::search::files::search_item::root_label;
+use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
+use crate::workspace::WorkspaceAction;
+use crate::workspace::tab_group::TabGroupId;
+
+impl Workspace {
+    /// Activates the group's view of `kind`, creating it when the group has none. Terminal views
+    /// prefer the most recently used one.
+    pub fn open_view_in_group(
+        &mut self,
+        group_id: TabGroupId,
+        kind: ViewKind,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.tab_groups.contains_key(&group_id) {
+            return;
+        }
+        if let Some(index) = self.view_index_in_group(group_id, kind) {
+            self.activate_tab(index, ctx);
+            return;
+        }
+        match kind {
+            ViewKind::Editor => self.add_editor_view(group_id, ctx),
+            ViewKind::Terminal => {
+                self.new_tab_in_group(group_id, ctx);
+                self.close_left_panel_of_active_tab(ctx);
+            }
+            ViewKind::Review => {
+                let root = self.project_root_for_group(group_id, ctx);
+                self.next_tab_directory = root.clone();
+                self.new_tab_in_group(group_id, ctx);
+                self.next_tab_directory = None;
+                self.close_left_panel_of_active_tab(ctx);
+                let index = self.active_tab_index;
+                self.tabs[index].kind = ViewKind::Review;
+                let pane_group = self.tabs[index].pane_group.clone();
+                if !pane_group.as_ref(ctx).right_panel_open {
+                    match root {
+                        Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
+                        None => self.toggle_right_panel(&pane_group, ctx),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.
+    fn open_review_panel_at(
+        &mut self,
+        pane_group: &ViewHandle<PaneGroup>,
+        root: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let repo_path = LocalOrRemotePath::Local(root);
+        let diff_state_model = self.working_directories_model.update(ctx, |model, ctx| {
+            model.get_or_create_diff_state_model(repo_path.clone(), None, ctx)
+        });
+        let Some(diff_state_model) = diff_state_model else {
+            self.toggle_right_panel(pane_group, ctx);
+            return;
+        };
+        let context = CodeReviewPaneContext {
+            repo_path: Some(repo_path),
+            diff_state_model,
+        };
+        self.update_right_panel_open_state(
+            RightPanelUpdateParams {
+                pane_group,
+                target_open_state: true,
+                entrypoint: Some(CodeReviewPaneEntrypoint::RightPanel),
+                cli_agent: None,
+                review_pane_context: Some(&context),
+            },
+            ctx,
+        );
+    }
+
+    /// A new Terminal or Review view starts without the file tree, whatever the previous tab showed.
+    fn close_left_panel_of_active_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        let pane_group = tab.pane_group.clone();
+        pane_group.update(ctx, |pane_group, ctx| {
+            pane_group.set_left_panel_open(false, ctx)
+        });
+        ctx.notify();
+    }
+
+    fn group_views(&self, group_id: TabGroupId) -> Vec<(usize, ViewKind)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.group_id == Some(group_id))
+            .map(|(index, tab)| (index, tab.kind))
+            .collect()
+    }
+
+    pub(super) fn view_index_in_group(
+        &self,
+        group_id: TabGroupId,
+        kind: ViewKind,
+    ) -> Option<usize> {
+        let candidates: Vec<usize> = self
+            .group_views(group_id)
+            .into_iter()
+            .filter(|(_, view_kind)| *view_kind == kind)
+            .map(|(index, _)| index)
+            .collect();
+        self.tab_mru_order
+            .iter()
+            .find_map(|pane_group_id| {
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|index| self.tabs[*index].pane_group.id() == *pane_group_id)
+            })
+            .or_else(|| candidates.first().copied())
+    }
+
+    /// The primary root of the project the group is bound to.
+    fn project_root_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<PathBuf> {
+        self.group_project(group_id, ctx)
+            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()))
+    }
+
+    /// Every root of the project the group is bound to, primary first.
+    pub(super) fn project_roots_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<Vec<PathBuf>> {
+        self.group_project(group_id, ctx)
+            .map(|(_, config)| config.canonical_roots().to_vec())
+            .filter(|roots| !roots.is_empty())
+    }
+
+    fn editor_roots_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<PathBuf> {
+        if let Some(roots) = self.project_roots_for_group(group_id, ctx) {
+            return roots;
+        }
+        let active = self
+            .tabs
+            .get(self.active_tab_index)
+            .filter(|tab| tab.group_id == Some(group_id));
+        active
+            .into_iter()
+            .chain(
+                self.tabs
+                    .iter()
+                    .filter(|tab| tab.group_id == Some(group_id)),
+            )
+            .find_map(|tab| tab.pane_group.as_ref(ctx).active_session_path(ctx))
+            .or_else(dirs::home_dir)
+            .into_iter()
+            .collect()
+    }
+
+    fn add_editor_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
+        let roots = self.editor_roots_for_group(group_id, ctx);
+        let pane = CodePane::new(
+            CodeSource::New {
+                default_directory: roots.first().cloned(),
+            },
+            None,
+            ctx,
+        );
+        let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
+        self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
+        self.apply_view_kind(self.active_tab_index, ViewKind::Editor, roots, ctx);
+        self.open_left_panel_view(&LeftPanelAction::ProjectExplorer, ctx);
+    }
+
+    /// Sets a tab's kind and the matching pane group lock, refreshing the file tree roots. An
+    /// Editor view without roots falls back to the home directory.
+    pub(super) fn apply_view_kind(
+        &mut self,
+        index: usize,
+        kind: ViewKind,
+        roots: Vec<PathBuf>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.kind = kind;
+        let editor_roots = match kind {
+            ViewKind::Editor if roots.is_empty() => dirs::home_dir().into_iter().collect(),
+            ViewKind::Editor => roots,
+            ViewKind::Terminal | ViewKind::Review => Vec::new(),
+        };
+        let pane_group = tab.pane_group.clone();
+        pane_group.update(ctx, |pane_group, _| pane_group.editor_roots = editor_roots);
+        if index == self.active_tab_index {
+            let working_directories_model = self.working_directories_model.clone();
+            self.left_panel_view.update(ctx, |left_panel, ctx| {
+                left_panel.set_active_pane_group(pane_group, &working_directories_model, ctx);
+            });
+        }
+    }
+
+    pub(super) fn active_file_open_route(&self) -> FileOpenRoute {
+        self.tabs
+            .get(self.active_tab_index)
+            .map_or(FileOpenRoute::Default, |tab| {
+                tab.kind.file_open_route(tab.group_id.is_some())
+            })
+    }
+
+    /// Activates the Editor view a file open should land in. Returns true when the active tab is
+    /// then an Editor view.
+    pub(super) fn prepare_editor_view_for_file_open(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        match self.active_file_open_route() {
+            FileOpenRoute::Default => false,
+            FileOpenRoute::ThisTab => true,
+            FileOpenRoute::GroupEditor => {
+                let Some(group_id) = self.tabs[self.active_tab_index].group_id else {
+                    return false;
+                };
+                self.open_view_in_group(group_id, ViewKind::Editor, ctx);
+                self.tabs[self.active_tab_index].kind == ViewKind::Editor
+            }
+        }
+    }
+
+    /// Runs the new-tab action for the active tab's kind. Returns false when Warp's default
+    /// new-tab behaviour applies.
+    pub(super) fn handle_plus_for_active_view(&mut self, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return false;
+        };
+        match tab.kind.plus_action() {
+            PlusAction::NewTab => false,
+            PlusAction::NewEditorTab => {
+                let code_view = tab
+                    .pane_group
+                    .as_ref(ctx)
+                    .code_panes(ctx)
+                    .next()
+                    .map(|(_, view)| view);
+                if let Some(code_view) = code_view {
+                    code_view.update(ctx, |code_view, ctx| {
+                        code_view.open_or_focus_existing(None, None, ctx);
+                    });
+                }
+                true
+            }
+        }
+    }
+
+    pub(super) fn toggle_editor_terminal(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        let Some(group_id) = tab.group_id else {
+            return;
+        };
+        let target = match tab.kind {
+            ViewKind::Editor => ViewKind::Terminal,
+            ViewKind::Terminal | ViewKind::Review => ViewKind::Editor,
+        };
+        self.open_view_in_group(group_id, target, ctx);
+    }
+
+    pub(super) fn focus_view(&mut self, n: usize, ctx: &mut ViewContext<Self>) {
+        let members = self
+            .tabs
+            .get(self.active_tab_index)
+            .and_then(|tab| tab.group_id)
+            .map(|group_id| self.group_views(group_id));
+        match route_focus_view(n, members.as_deref()) {
+            ViewKeyRoute::Tab(index) => self.activate_tab(index, ctx),
+            ViewKeyRoute::TabNumber(n) => self.activate_tab(n.saturating_sub(1), ctx),
+            ViewKeyRoute::None => {}
+        }
+    }
+
+    pub(super) fn toggle_scratch_drawer(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        if tab.kind != ViewKind::Editor {
+            return;
+        }
+        let project = tab
+            .group_id
+            .and_then(|group_id| self.group_project(group_id, ctx));
+        let directory = project
+            .as_ref()
+            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()));
+        let env_vars = project
+            .map(|(slug, config)| config.terminal_env(&slug))
+            .unwrap_or_default();
+        tab.pane_group.clone().update(ctx, |pane_group, ctx| {
+            pane_group.toggle_scratch_drawer(directory, env_vars, ctx);
+        });
+    }
+
+    /// Re-roots every Editor view of the project's groups at the project's current roots.
+    pub(super) fn refresh_project_editor_roots(
+        &mut self,
+        id: &ProjectId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(roots) = ProjectsModel::as_ref(ctx)
+            .get(id)
+            .map(|config| config.canonical_roots().to_vec())
+            .filter(|roots| !roots.is_empty())
+        else {
+            return;
+        };
+        let indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.kind == ViewKind::Editor
+                    && tab
+                        .group_id
+                        .and_then(|group_id| self.tab_groups.get(&group_id))
+                        .is_some_and(|group| group.project.as_ref() == Some(id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in indices {
+            if self.tabs[index].pane_group.as_ref(ctx).editor_roots != roots {
+                self.apply_view_kind(index, ViewKind::Editor, roots.clone(), ctx);
+            }
+        }
+    }
+
+    /// Roots of the project the active tab's group is bound to, primary first; empty outside a
+    /// project.
+    pub fn active_project_roots(&self, app: &AppContext) -> Vec<PathBuf> {
+        self.tabs
+            .get(self.active_tab_index)
+            .and_then(|tab| self.tab_groups.get(&tab.group_id?)?.project.as_ref())
+            .and_then(|project| ProjectsModel::as_ref(app).get(project))
+            .map(|config| config.canonical_roots().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// `path` in the canonical form of the active Editor view root containing it, so the file
+    /// tree reveals it under that root; unchanged outside every root.
+    pub(super) fn path_under_editor_root(&self, path: PathBuf, ctx: &ViewContext<Self>) -> PathBuf {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return path;
+        };
+        let roots = &tab.pane_group.as_ref(ctx).editor_roots;
+        if root_for_path(roots, &path).is_none() {
+            return path;
+        }
+        dunce::canonicalize(&path).unwrap_or(path)
+    }
+
+    /// "Add root…", "Remove root ▸" and "Make primary ▸" for a project group's header menu.
+    pub(super) fn project_root_menu_items(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<MenuItem<WorkspaceAction>> {
+        let Some(id) = self
+            .tab_groups
+            .get(&group_id)
+            .and_then(|group| group.project.clone())
+        else {
+            return Vec::new();
+        };
+        let Some(config) = ProjectsModel::as_ref(ctx).get(&id) else {
+            return Vec::new();
+        };
+        let mut items = vec![
+            MenuItemFields::new("Add root…")
+                .with_on_select_action(WorkspaceAction::AddProjectRoot(id.clone()))
+                .into_item(),
+        ];
+        let others = config.roots.iter().skip(1);
+        if config.roots.len() > 1 {
+            let submenu = |label: &str, action: fn(ProjectId, PathBuf) -> WorkspaceAction| {
+                MenuItem::Submenu {
+                    fields: MenuItemFields::new(label),
+                    menu: SubMenu::new(
+                        others
+                            .clone()
+                            .map(|root| {
+                                MenuItemFields::new(root_label(root))
+                                    .with_on_select_action(action(id.clone(), root.clone()))
+                                    .into_item()
+                            })
+                            .collect(),
+                    ),
+                }
+            };
+            items.push(submenu("Remove root", WorkspaceAction::RemoveProjectRoot));
+            items.push(submenu(
+                "Make primary",
+                WorkspaceAction::MakeProjectRootPrimary,
+            ));
+        }
+        items
+    }
+
+    pub(super) fn build_remove_project_root_dialog(
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<ConfirmDialog> {
+        let dialog = ctx.add_typed_action_view(|ctx| ConfirmDialog::new("Remove", ctx));
+        ctx.subscribe_to_view(&dialog, |me, _, event, ctx| {
+            me.current_workspace_state
+                .is_remove_project_root_dialog_open = false;
+            let pending = me.pending_root_removal.take();
+            match (event, pending) {
+                (ConfirmDialogEvent::Confirm, Some((id, root))) => {
+                    Self::update_project_config(&id, |config| config.remove_root(&root), ctx)
+                }
+                (ConfirmDialogEvent::Confirm, None) | (ConfirmDialogEvent::Cancel, _) => {}
+            }
+            ctx.notify();
+        });
+        dialog
+    }
+
+    /// Opens the folder picker and appends the picked folder to the project's roots.
+    pub(super) fn add_project_root(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
+        ctx.open_file_picker(
+            move |result, ctx| {
+                let Some(path) = result.ok().and_then(|paths| paths.into_iter().next()) else {
+                    return;
+                };
+                let path = PathBuf::from(path);
+                Self::update_project_config(&id, |config| config.add_root(path), ctx);
+            },
+            FilePickerConfiguration::new().folders_only(),
+        );
+    }
+
+    /// Asks before removing `root` from the project; the repository itself is untouched.
+    pub(super) fn confirm_remove_project_root(
+        &mut self,
+        id: ProjectId,
+        root: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(project) = ProjectsModel::as_ref(ctx).get(&id).map(|c| c.name.clone()) else {
+            return;
+        };
+        let name = root_label(&root);
+        self.remove_project_root_dialog.update(ctx, |dialog, _| {
+            dialog.set_text(
+                format!("Remove {name} from {project}?"),
+                "The folder leaves the project; the repository is untouched.".into(),
+            )
+        });
+        self.pending_root_removal = Some((id, root));
+        self.current_workspace_state
+            .is_remove_project_root_dialog_open = true;
+        ctx.focus(&self.remove_project_root_dialog);
+        ctx.notify();
+    }
+
+    /// Saves a change to the project's config through the model, so open groups and the watcher
+    /// pick it up.
+    pub(super) fn update_project_config(
+        id: &ProjectId,
+        change: impl FnOnce(&mut ProjectConfig) -> bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Err(err) = ProjectsModel::handle(ctx)
+            .update(ctx, |model, ctx| model.update_config(id, change, ctx))
+        {
+            log::warn!("Failed to save project {}: {err:#}", id.as_str());
+        }
+    }
+
+    /// The slug and config of the project the group is bound to.
+    fn group_project(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<(String, ProjectConfig)> {
+        let project = self.tab_groups.get(&group_id)?.project.as_ref()?;
+        let config = ProjectsModel::as_ref(ctx).get(project)?.clone();
+        Some((project.as_str().to_string(), config))
+    }
+}

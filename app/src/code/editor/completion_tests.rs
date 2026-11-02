@@ -138,6 +138,31 @@ fn incomplete_answers_always_requery() {
 }
 
 #[test]
+fn requery_answer_keeps_the_selected_label() {
+    let mut menu = CompletionMenu::default();
+    let first = menu.begin_request(CharOffset::from(0), CharOffset::from(1), "m".into(), None);
+    menu.receive(first.id, vec![item("map"), item("max"), item("min")], true);
+    menu.select_next();
+    assert_eq!(menu.selected_item().unwrap().label, "max");
+
+    let second = menu.begin_request(CharOffset::from(0), CharOffset::from(1), "m".into(), None);
+    menu.receive(
+        second.id,
+        vec![item("mab"), item("map"), item("max"), item("min")],
+        true,
+    );
+    assert_eq!(menu.selected_item().unwrap().label, "max");
+
+    let third = menu.begin_request(CharOffset::from(0), CharOffset::from(1), "m".into(), None);
+    menu.receive(third.id, vec![item("mab"), item("min")], true);
+    assert_eq!(
+        menu.selected_item().unwrap().label,
+        "mab",
+        "falls back to the first row when the label is gone"
+    );
+}
+
+#[test]
 fn selection_wraps_and_the_visible_window_follows_it() {
     let mut menu = CompletionMenu::default();
     let request = menu.begin_request(

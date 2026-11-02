@@ -62,6 +62,7 @@ use crate::launch_configs::launch_config;
 use crate::pane_group::{NewTerminalOptions, PanesLayout};
 use crate::persistence::ModelEvent;
 use crate::pricing::{PricingInfoModel, PricingInfoModelEvent};
+use crate::projects::ProjectId;
 use crate::server::cloud_objects::update_manager::UpdateManager;
 use crate::server::ids::ServerId;
 use crate::server::server_api::auth::UserAuthenticationError;
@@ -415,6 +416,11 @@ pub fn init(app: &mut AppContext) {
     app.add_action(
         "root_view:open_settings_page_in_existing_window",
         RootView::open_settings_page_in_existing_window,
+    );
+
+    app.add_global_action(
+        "root_view:open_project_in_new_window",
+        open_project_in_new_window,
     );
 
     app.add_global_action(
@@ -1016,6 +1022,19 @@ fn open_settings_page_in_new_window(section: &SettingsSection, ctx: &mut AppCont
                 &WorkspaceAction::ShowSettingsPage(*section),
             );
         }
+    });
+}
+
+fn open_project_in_new_window(id: &ProjectId, ctx: &mut AppContext) {
+    let root_handle = open_new_window_get_handles(None, ctx).1;
+    let AuthOnboardingState::Terminal(workspace) = &root_handle.as_ref(ctx).auth_onboarding_state
+    else {
+        return;
+    };
+    let workspace = workspace.clone();
+    let id = id.clone();
+    workspace.update(ctx, |workspace, ctx| {
+        workspace.create_project_group(id, ctx)
     });
 }
 

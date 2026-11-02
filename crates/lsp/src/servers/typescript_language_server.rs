@@ -1,5 +1,9 @@
 use std::path::Path;
+#[cfg(feature = "local_fs")]
+use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "local_fs")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "local_fs")]
 use anyhow::Context;
@@ -107,10 +111,7 @@ impl TypeScriptLanguageServerCandidate {
     /// their own. Returned as the `lib` directory `tsserver.path` accepts.
     #[cfg(feature = "local_fs")]
     pub fn bundled_typescript_lib() -> Option<std::path::PathBuf> {
-        let lib = warp_core::paths::data_dir()
-            .join("typescript-language-server")
-            .join("node_modules/typescript/lib");
-        lib.join("tsserver.js").is_file().then_some(lib)
+        bundled_typescript_lib_in(&warp_core::paths::data_dir())
     }
 
     /// Initialization options for a workspace: point the server at the bundled TypeScript when
@@ -118,15 +119,113 @@ impl TypeScriptLanguageServerCandidate {
     /// TypeScript 7 still works.
     #[cfg(feature = "local_fs")]
     pub fn initialization_options(workspace: &Path) -> Option<serde_json::Value> {
-        if workspace
-            .join("node_modules/typescript/lib/tsserver.js")
-            .is_file()
-        {
-            return None;
-        }
-        let lib = Self::bundled_typescript_lib()?;
-        Some(serde_json::json!({ "tsserver": { "path": lib } }))
+        initialization_options_in(workspace, &warp_core::paths::data_dir())
     }
+
+    /// Installs the bundled TypeScript in the background when a PATH server is used and it is
+    /// missing. Runs at most once per app run; servers started after it finishes pick it up.
+    #[cfg(feature = "local_fs")]
+    pub fn ensure_bundled_typescript(path_env_var: Option<String>) {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if Self::bundled_typescript_lib().is_some() || STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(move || {
+            futures::executor::block_on(async move {
+                let executor = CommandBuilder::new(path_env_var);
+                let Some(npm) = Npm::find(&executor).await else {
+                    log::info!("Skipping bundled TypeScript install: npm is not available");
+                    return;
+                };
+                log::info!(
+                    "Installing bundled typescript@5 for the PATH typescript-language-server"
+                );
+                match npm_install(&executor, &npm, &["typescript@5".to_string()]).await {
+                    Ok(()) => log::info!("Bundled TypeScript installed"),
+                    Err(e) => log::warn!("Bundled TypeScript install failed: {e:#}"),
+                }
+            });
+        });
+    }
+}
+
+/// How npm is run: from the shell PATH, or through our custom node.
+#[cfg(feature = "local_fs")]
+enum Npm {
+    System,
+    Custom { node: PathBuf, npm: PathBuf },
+}
+
+#[cfg(feature = "local_fs")]
+impl Npm {
+    /// npm from the shell PATH, else an already-installed custom node; never installs node.
+    async fn find(executor: &CommandBuilder) -> Option<Self> {
+        if let Some(path) = executor.path_env_var()
+            && node_runtime::detect_system_node(path).await.is_ok()
+        {
+            return Some(Self::System);
+        }
+        let node = node_runtime::node_binary_path().ok()?;
+        let npm = node_runtime::npm_binary_path().ok()?;
+        (node.is_file() && npm.is_file()).then_some(Self::Custom { node, npm })
+    }
+}
+
+/// Runs `npm install --ignore-scripts <packages>` in the server install directory.
+#[cfg(feature = "local_fs")]
+async fn npm_install(
+    executor: &CommandBuilder,
+    npm: &Npm,
+    packages: &[String],
+) -> anyhow::Result<()> {
+    let install_dir = warp_core::paths::data_dir().join("typescript-language-server");
+    async_fs::create_dir_all(&install_dir)
+        .await
+        .context("Failed to create typescript-language-server installation directory")?;
+
+    // Custom node runs `node <npm_path>` to avoid relying on shebang resolution.
+    let mut cmd = match npm {
+        Npm::System => executor.command("npm"),
+        Npm::Custom { node, npm } => {
+            let mut c = executor.command(node);
+            c.arg(npm);
+            c
+        }
+    };
+    cmd.arg("install")
+        .arg("--ignore-scripts")
+        .args(packages)
+        .current_dir(&install_dir);
+
+    let output = cmd.output().await.context("Failed to run npm install")?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "npm install {} failed: {}",
+            packages.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "local_fs")]
+fn bundled_typescript_lib_in(data_dir: &Path) -> Option<PathBuf> {
+    let lib = data_dir
+        .join("typescript-language-server")
+        .join("node_modules/typescript/lib");
+    lib.join("tsserver.js").is_file().then_some(lib)
+}
+
+#[cfg(feature = "local_fs")]
+fn initialization_options_in(workspace: &Path, data_dir: &Path) -> Option<serde_json::Value> {
+    if workspace
+        .join("node_modules/typescript/lib/tsserver.js")
+        .is_file()
+    {
+        return None;
+    }
+    let lib = bundled_typescript_lib_in(data_dir)?;
+    Some(serde_json::json!({ "tsserver": { "path": lib } }))
 }
 
 #[async_trait]
@@ -165,64 +264,33 @@ impl LanguageServerCandidate for TypeScriptLanguageServerCandidate {
             metadata.version
         );
 
-        let install_dir = warp_core::paths::data_dir().join("typescript-language-server");
-
-        // Create the installation directory
-        async_fs::create_dir_all(&install_dir)
-            .await
-            .context("Failed to create typescript-language-server installation directory")?;
-
-        // First, check if system node is available and meets requirements
         let use_system_node = match executor.path_env_var() {
             Some(path) => node_runtime::detect_system_node(path).await.is_ok(),
             None => false,
         };
-
-        let custom_node_paths = if use_system_node {
+        let npm = if use_system_node {
             log::info!("Using system Node.js for typescript-language-server installation");
-            None
+            Npm::System
         } else {
             log::info!("System Node.js not found or too old, installing custom Node.js");
             node_runtime::install_npm(&self.client).await?;
-            Some((
-                node_runtime::node_binary_path()?,
-                node_runtime::npm_binary_path()?,
-            ))
+            Npm::Custom {
+                node: node_runtime::node_binary_path()?,
+                npm: node_runtime::npm_binary_path()?,
+            }
         };
 
         // typescript is a peer dependency of the server; pinned to 5 because the server
         // cannot drive TypeScript 6+/7 as a tsserver library.
-        log::info!(
-            "Installing typescript-language-server@{} using npm",
-            metadata.version
-        );
-
-        // Build the npm install command:
-        // - System node: run `npm` directly (it's on PATH)
-        // - Custom node: run `node <npm_path>` to avoid relying on shebang resolution
-        let mut cmd = if let Some((node_path, npm_path)) = &custom_node_paths {
-            let mut c = executor.command(node_path);
-            c.arg(npm_path);
-            c
-        } else {
-            executor.command("npm")
-        };
-
-        cmd.arg("install")
-            .arg("--ignore-scripts")
-            .arg(format!("typescript-language-server@{}", metadata.version))
-            .arg("typescript@5")
-            .current_dir(&install_dir);
-
-        let output = cmd.output().await.context("Failed to run npm install")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!(
-                "Failed to install typescript-language-server via npm: {}",
-                stderr
-            );
-        }
+        npm_install(
+            executor,
+            &npm,
+            &[
+                format!("typescript-language-server@{}", metadata.version),
+                "typescript@5".to_string(),
+            ],
+        )
+        .await?;
 
         log::info!("typescript-language-server installed successfully");
         Ok(())
@@ -269,3 +337,7 @@ impl LanguageServerCandidate for TypeScriptLanguageServerCandidate {
         todo!()
     }
 }
+
+#[cfg(all(test, feature = "local_fs"))]
+#[path = "typescript_language_server_tests.rs"]
+mod tests;

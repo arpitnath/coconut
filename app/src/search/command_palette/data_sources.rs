@@ -101,7 +101,7 @@ impl DataSourceStore {
 
             if FeatureFlag::CommandPaletteFileSearch.is_enabled() && !is_shared_session_viewer {
                 let file_search_model = FileSearchModel::as_ref(ctx);
-                let is_in_git_repo = file_search_model.repo_root_location(ctx).is_some();
+                let is_in_git_repo = !file_search_model.search_roots(ctx).is_empty();
 
                 let files_data_source = if is_in_git_repo {
                     ctx.add_model(|_| files::data_source::FileDataSource::new())
@@ -217,6 +217,7 @@ impl DataSourceStore {
                     match_result: FuzzyMatchResult::no_match(),
                     line_and_column_arg: *line_and_column_arg,
                     is_directory: false,
+                    root_label: None,
                 };
                 Some(QueryResult::from(search_item))
             }
@@ -235,6 +236,7 @@ impl DataSourceStore {
                     match_result: FuzzyMatchResult::no_match(),
                     line_and_column_arg: None,
                     is_directory: true,
+                    root_label: None,
                 };
                 Some(QueryResult::from(search_item))
             }

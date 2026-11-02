@@ -82,15 +82,21 @@ type ServerRequestResponder = Arc<dyn Fn(&str, Value) -> Option<Result<Value>> +
 /// Called once when the transport closes (the server exited or hung up).
 type TransportClosedHandler = Arc<dyn Fn() + Send + Sync>;
 
+/// A message for the writer task, with a channel for the write result when the sender waits.
+type Outgoing = (String, Option<oneshot::Sender<Result<()>>>);
+
 pub struct JsonRpcService {
     transport: Arc<dyn Transport>,
+    /// Requests and notifications are written by one task in the order they are queued.
+    outgoing: async_channel::Sender<Outgoing>,
     request_id_counter: AtomicI32,
     pending_requests: Arc<AsyncMutex<HashMap<RequestId, oneshot::Sender<Result<Value>>>>>,
     notification_subscriptions: Arc<AsyncMutex<HashMap<String, Subscription>>>,
     server_request_handler: Arc<Mutex<Option<ServerRequestHandler>>>,
     server_request_responder: Arc<Mutex<Option<ServerRequestResponder>>>,
     transport_closed_handler: Arc<Mutex<Option<TransportClosedHandler>>>,
-    executor: Arc<Background>,
+    /// Keeps the read loop and writer tasks running.
+    _executor: Arc<Background>,
 }
 
 impl JsonRpcService {
@@ -138,15 +144,36 @@ impl JsonRpcService {
             })
             .detach();
 
+        let (outgoing, outgoing_rx) = async_channel::unbounded::<Outgoing>();
+        let writer_transport = transport.clone();
+        executor
+            .spawn(async move {
+                while let Ok((content, done)) = outgoing_rx.recv().await {
+                    let result = writer_transport.write(&content).await;
+                    match done {
+                        Some(done) => {
+                            let _ = done.send(result);
+                        }
+                        None => {
+                            if let Err(e) = result {
+                                report_error!(e.context("Failed to send notification"));
+                            }
+                        }
+                    }
+                }
+            })
+            .detach();
+
         Self {
             transport,
+            outgoing,
             request_id_counter: AtomicI32::new(1),
             pending_requests,
             notification_subscriptions,
             server_request_handler,
             server_request_responder,
             transport_closed_handler,
-            executor,
+            _executor: executor,
         }
     }
 
@@ -421,7 +448,13 @@ impl JsonRpcService {
 
         let content = serde_json::to_string(&request)?;
 
-        self.transport.write(&content).await?;
+        let (written_tx, written_rx) = oneshot::channel();
+        self.outgoing
+            .try_send((content, Some(written_tx)))
+            .map_err(|_| anyhow!("JSON-RPC writer closed"))?;
+        written_rx
+            .await
+            .map_err(|_| anyhow!("JSON-RPC writer closed"))??;
 
         let response_result = rx.await.map_err(|_| anyhow!("Response channel closed"))?;
 
@@ -439,15 +472,9 @@ impl JsonRpcService {
         };
 
         let content = serde_json::to_string(&notification)?;
-        let transport = self.transport.clone();
-        let future = async move {
-            if let Err(e) = transport.write(&content).await {
-                report_error!(e.context("Failed to send notification"));
-            };
-        };
-
-        self.executor.spawn(future).detach();
-        Ok(())
+        self.outgoing
+            .try_send((content, None))
+            .map_err(|_| anyhow!("JSON-RPC writer closed"))
     }
 
     pub async fn shutdown(&self, timeout: std::time::Duration) -> Result<()> {

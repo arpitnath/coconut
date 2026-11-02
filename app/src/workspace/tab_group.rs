@@ -3,6 +3,7 @@
 use uuid::Uuid;
 use warpui::elements::DraggableState;
 
+use crate::projects::ProjectId;
 use crate::tab::SelectedTabColor;
 
 /// Stable identity for a tab group.
@@ -32,6 +33,8 @@ pub struct TabGroup {
     pub draggable_state: DraggableState,
     /// True when this whole group is pinned to the front of the tab list.
     pub pinned: bool,
+    /// The project this group is bound to.
+    pub project: Option<ProjectId>,
 }
 
 impl TabGroup {
@@ -44,6 +47,7 @@ impl TabGroup {
             collapsed: false,
             draggable_state: Default::default(),
             pinned: false,
+            project: None,
         }
     }
 }

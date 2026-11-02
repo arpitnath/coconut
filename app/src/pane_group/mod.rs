@@ -100,6 +100,7 @@ use crate::pane_group::pane::terminal_pane::{
     host_terminal_shared_session_source_type, inherit_share_for_local_child,
 };
 use crate::persistence::ModelEvent;
+use crate::projects::{ProjectId, ProjectsModel};
 use crate::quit_warning::UnsavedStateSummary;
 use crate::search::command_palette::PaletteSource;
 #[cfg(target_family = "wasm")]
@@ -839,6 +840,11 @@ pub struct PaneGroup {
     /// The terminal session with an open share block modal. Only terminal panes use the share block modal.
     terminal_with_open_share_block_modal: Option<TerminalPaneId>,
 
+    /// Project whose directory and environment new terminals in this tab start with.
+    project: Option<ProjectId>,
+    /// Respawns the shell instead of closing the tab when the last terminal pane exits.
+    respawn_last_shell: bool,
+
     // We are only holding one instance of share modal view in the pane group and
     // update it with the correct terminal model and size info when triggered by
     // the context menu event.
@@ -873,6 +879,11 @@ pub struct PaneGroup {
     pub right_panel_open: bool,
     /// If the right panel is maximized
     pub is_right_panel_maximized: bool,
+    /// Roots of the Editor view this group backs, primary first; non-empty locks the layout
+    /// against splits and new terminal panes.
+    pub editor_roots: Vec<PathBuf>,
+    /// The Editor view's scratch terminal, kept out of snapshots and the tab strip.
+    scratch_drawer: Option<PaneId>,
 
     /// Ambient agent panes whose task data was not yet cached at restoration time.
     /// Entries are removed as each task's data arrives and the pane is replaced.
@@ -2034,7 +2045,8 @@ impl PaneGroup {
                     .iter()
                     .filter_map(|(flex, node)| {
                         if let PaneNode::Leaf(pane_id) = node
-                            && self.panes.is_hidden_closed_pane(pane_id)
+                            && (self.panes.is_hidden_closed_pane(pane_id)
+                                || self.scratch_drawer == Some(*pane_id))
                         {
                             // Don't snapshot hidden panes (undo, move, job,
                             // child agent, etc.). Child agent panes are
@@ -3080,6 +3092,8 @@ impl PaneGroup {
             right_panel_open: false,
             left_panel_open: false,
             is_right_panel_maximized: false,
+            editor_roots: Vec::new(),
+            scratch_drawer: None,
             pending_ambient_agent_conversation_restorations: HashMap::new(),
             pending_child_hydrations: HashMap::new(),
             pending_parent_child_seeds: HashMap::new(),
@@ -3091,6 +3105,8 @@ impl PaneGroup {
             transitively_shared_child_panes: HashMap::new(),
             child_agent_origin: None,
             custom_title: None,
+            project: None,
+            respawn_last_shell: false,
         };
 
         // Notify any restored panes that they belong to this pane group.
@@ -3793,6 +3809,92 @@ impl PaneGroup {
                 flavor: *flavor,
                 pane_id: None,
             }),
+        }
+    }
+
+    /// Shows a toast and returns true when this group backs a locked Editor view.
+    fn reject_if_layout_locked(&self, ctx: &mut ViewContext<Self>) -> bool {
+        if self.editor_roots.is_empty() {
+            return false;
+        }
+        ctx.emit(Event::ShowToast {
+            message: "Splits are off in the Editor view".to_owned(),
+            flavor: ToastFlavor::Default,
+            pane_id: None,
+        });
+        true
+    }
+
+    /// Pane ids listed as sessions in the tab strip.
+    pub fn tab_strip_pane_ids(&self) -> Vec<PaneId> {
+        let mut ids = self.panes.visible_pane_ids();
+        ids.retain(|id| Some(*id) != self.scratch_drawer);
+        ids
+    }
+
+    fn live_scratch_drawer(&self) -> Option<PaneId> {
+        self.scratch_drawer.filter(|id| {
+            self.pane_contents.contains_key(id)
+                && (!self.panes.is_pane_hidden(id) || self.panes.is_pane_hidden_for_job(*id))
+        })
+    }
+
+    fn focus_editor_pane(&mut self, ctx: &mut ViewContext<Self>) {
+        let code_pane = self
+            .code_panes(ctx)
+            .map(|(id, _)| id)
+            .find(|id| !self.panes.is_pane_hidden(id));
+        if let Some(id) = code_pane {
+            self.focus_pane_by_id(id, ctx);
+        }
+    }
+
+    /// Cycles the Editor view's bottom scratch terminal: open and focus it, focus the editor while
+    /// it is focused, otherwise hide it (kept alive). A new drawer starts in `directory`, falling
+    /// back to the Editor view's root.
+    pub fn toggle_scratch_drawer(
+        &mut self,
+        directory: Option<PathBuf>,
+        env_vars: HashMap<OsString, OsString>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        const DRAWER_FRACTION: f32 = 0.3;
+
+        let Some(drawer) = self.live_scratch_drawer() else {
+            let (pane, _) = self.create_terminal_pane_data(
+                directory.or_else(|| self.editor_roots.first().cloned()),
+                env_vars,
+                IsSharedSessionCreator::No,
+                None,
+                None,
+                ctx,
+            );
+            let drawer: PaneId = pane.terminal_pane_id().into();
+            self.scratch_drawer = Some(drawer);
+            let _ = self.add_pane(Direction::Down, None, Box::new(pane), true, ctx);
+            if let PaneNode::Branch(branch) = &mut self.panes.root {
+                let total: f32 = branch.nodes.iter().map(|(flex, _)| flex.0).sum();
+                let others = branch.nodes.len().saturating_sub(1).max(1) as f32;
+                for (flex, node) in &mut branch.nodes {
+                    flex.0 = if matches!(node, PaneNode::Leaf(id) if *id == drawer) {
+                        total * DRAWER_FRACTION
+                    } else {
+                        total * (1. - DRAWER_FRACTION) / others
+                    };
+                }
+            }
+            ctx.notify();
+            return;
+        };
+
+        if self.panes.is_pane_hidden_for_job(drawer) {
+            self.show_pane_for_job(drawer, ctx);
+            self.focus_pane_by_id(drawer, ctx);
+        } else if self.focused_pane_id(ctx) == drawer {
+            self.focus_editor_pane(ctx);
+        } else {
+            self.hide_pane_for_job(drawer, ctx);
+            self.focus_editor_pane(ctx);
         }
     }
 
@@ -4988,6 +5090,11 @@ impl PaneGroup {
             // pane like a notebook. Once it's possible to open the same notebook more than once,
             // we may revisit this so that splitting from a terminal pane starts a new session, but
             // splitting from a notebook pane reopens the notebook side-by-side.
+            PaneEvent::SplitLeft(_)
+            | PaneEvent::SplitRight(_)
+            | PaneEvent::SplitUp(_)
+            | PaneEvent::SplitDown(_)
+                if self.reject_if_layout_locked(ctx) => {}
             PaneEvent::SplitLeft(chosen_shell) => {
                 self.insert_terminal_pane(Direction::Left, pane_id, chosen_shell.clone(), ctx);
             }
@@ -6488,13 +6595,18 @@ impl PaneGroup {
     #[allow(clippy::too_many_arguments)]
     fn create_terminal_pane_data(
         &self,
-        startup_directory: Option<PathBuf>,
-        env_vars: HashMap<OsString, OsString>,
+        mut startup_directory: Option<PathBuf>,
+        mut env_vars: HashMap<OsString, OsString>,
         is_shared_session_creator: IsSharedSessionCreator,
         chosen_shell: Option<AvailableShell>,
         conversation_restoration: Option<ConversationRestorationInNewPaneType>,
         ctx: &mut ViewContext<Self>,
     ) -> (TerminalPane, ViewHandle<TerminalView>) {
+        if let Some(project) = &self.project
+            && let Some(config) = ProjectsModel::as_ref(ctx).get(project)
+        {
+            config.apply_to_terminal(project.as_str(), &mut startup_directory, &mut env_vars);
+        }
         let uuid = Uuid::new_v4();
         let resources = TerminalViewResources {
             server_api: self.server_api.clone(),
@@ -6903,6 +7015,39 @@ impl PaneGroup {
 
     /// The terminal view backing the active terminal session. This may not be the same as the
     /// focused pane, if a non-terminal pane is focused.
+    pub fn project(&self) -> Option<&ProjectId> {
+        self.project.as_ref()
+    }
+
+    pub fn set_project(&mut self, project: Option<ProjectId>) {
+        self.project = project;
+    }
+
+    pub fn respawns_last_shell(&self) -> bool {
+        self.respawn_last_shell
+    }
+
+    pub fn set_respawn_last_shell(&mut self, respawn: bool) {
+        self.respawn_last_shell = respawn;
+    }
+
+    /// Replaces the exited shell of the group's only pane with a fresh one. Returns false when the
+    /// pane should close as usual.
+    fn respawn_last_shell(&mut self, pane_id: PaneId, ctx: &mut ViewContext<Self>) -> bool {
+        if !self.respawn_last_shell || self.panes.visible_pane_count() != 1 {
+            return false;
+        }
+        let (pane, _) = self.create_terminal_pane_data(
+            None,
+            HashMap::new(),
+            IsSharedSessionCreator::No,
+            None,
+            None,
+            ctx,
+        );
+        self.replace_pane(pane_id, pane, false, ctx)
+    }
+
     pub fn active_session_view(&self, ctx: &AppContext) -> Option<ViewHandle<TerminalView>> {
         self.terminal_view_from_pane_id(self.active_session_id(ctx)?, ctx)
     }
@@ -8027,6 +8172,7 @@ impl TypedActionView for PaneGroup {
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         use PaneGroupAction::*;
         match action {
+            Add(_) if self.reject_if_layout_locked(ctx) => {}
             Add(direction) => {
                 let chosen_shell = {
                     match self.active_session_terminal_model(ctx) {

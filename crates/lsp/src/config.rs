@@ -140,6 +140,12 @@ impl LspServerConfig {
             .await;
         let custom_binary_config = if is_working_on_path {
             // Binary works on PATH, don't use custom installation
+            #[cfg(feature = "local_fs")]
+            if self.server_type == LSPServerType::TypeScriptLanguageServer {
+                crate::servers::typescript_language_server::TypeScriptLanguageServerCandidate::ensure_bundled_typescript(
+                    self.path_env_var.clone(),
+                );
+            }
             None
         } else {
             // Not working on PATH, check for custom installation
