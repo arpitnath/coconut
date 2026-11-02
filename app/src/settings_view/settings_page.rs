@@ -50,7 +50,7 @@ use crate::themes::theme::Fill;
 use crate::ui_components::blended_colors;
 use crate::ui_components::icons::Icon;
 use crate::view_components::{
-    Dropdown, DropdownItemAction, FilterableDropdown, SubmittableTextInput,
+    Dropdown, DropdownItemAction, SubmittableTextInput,
 };
 
 pub const TOGGLE_BUTTON_RIGHT_PADDING: f32 = 5.;
@@ -411,86 +411,6 @@ pub fn render_banner(
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
         .with_uniform_padding(12.)
         .finish()
-}
-
-pub fn render_full_pane_width_ai_button(
-    text: &str,
-    is_any_ai_enabled: bool,
-    mouse_state: MouseStateHandle,
-    action: impl Action + Clone,
-    appearance: &Appearance,
-) -> Box<dyn Element> {
-    let (text_color, bg, icon_bg) = if is_any_ai_enabled {
-        (
-            appearance
-                .theme()
-                .main_text_color(appearance.theme().background())
-                .into(),
-            internal_colors::neutral_3(appearance.theme()),
-            appearance.theme().background(),
-        )
-    } else {
-        (
-            appearance.theme().disabled_ui_text_color().into(),
-            internal_colors::neutral_2(appearance.theme()),
-            appearance.theme().disabled_ui_text_color(),
-        )
-    };
-
-    let mut button = Hoverable::new(mouse_state, |_| {
-        Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_child(
-                    Expanded::new(
-                        1.,
-                        appearance
-                            .ui_builder()
-                            .wrappable_text(text.to_string(), true)
-                            .with_style(UiComponentStyles {
-                                font_size: Some(CONTENT_FONT_SIZE),
-                                font_color: Some(text_color),
-                                ..Default::default()
-                            })
-                            .build()
-                            .finish(),
-                    )
-                    .finish(),
-                )
-                .with_child(
-                    ConstrainedBox::new(
-                        Icon::ChevronRight
-                            .to_warpui_icon(appearance.theme().main_text_color(icon_bg))
-                            .finish(),
-                    )
-                    .with_width(16.)
-                    .with_height(16.)
-                    .finish(),
-                )
-                .finish(),
-        )
-        .with_background(bg)
-        .with_border(
-            Border::new(1.).with_border_fill(internal_colors::neutral_4(appearance.theme())),
-        )
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-        .with_horizontal_padding(16.)
-        .with_vertical_padding(11.)
-        .with_margin_bottom(12.)
-        .finish()
-    });
-
-    if is_any_ai_enabled {
-        button = button
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(action.clone());
-            })
-            .with_cursor(Cursor::PointingHand);
-    }
-
-    button.finish()
 }
 
 #[derive(Default)]
@@ -932,49 +852,6 @@ pub(crate) fn render_dropdown_item<T: DropdownItemAction>(
     local_only_icon_state: LocalOnlyIconState,
     color_override: Option<Fill>,
     handle: &ViewHandle<Dropdown<T>>,
-) -> Box<dyn Element> {
-    let row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-    let dropdown_item_label = Align::new(render_dropdown_item_label(
-        label.to_string(),
-        secondary_text.map(|secondary_text| secondary_text.to_string()),
-        local_only_icon_state,
-        color_override,
-        appearance,
-    ))
-    .left()
-    .finish();
-
-    let mut dropdown = Flex::column().with_child(ChildView::new(handle).finish());
-    if let Some(dropdown_subtext) = dropdown_subtext {
-        dropdown.add_child(dropdown_subtext);
-    }
-
-    row.with_child(
-        Shrinkable::new(
-            1.0,
-            Container::new(dropdown_item_label)
-                .with_margin_bottom(4.)
-                .with_padding_right(16.)
-                .finish(),
-        )
-        .finish(),
-    )
-    .with_child(dropdown.finish())
-    .finish()
-}
-
-/// Like [`render_dropdown_item`], but for a [`FilterableDropdown`] (a dropdown
-/// with a built-in search box). Used for long option lists such as the
-/// voice-input Speech Language picker.
-pub(crate) fn render_filterable_dropdown_item<T: DropdownItemAction>(
-    appearance: &Appearance,
-    label: &str,
-    secondary_text: Option<&str>,
-    dropdown_subtext: Option<Box<dyn Element>>,
-    local_only_icon_state: LocalOnlyIconState,
-    color_override: Option<Fill>,
-    handle: &ViewHandle<FilterableDropdown<T>>,
 ) -> Box<dyn Element> {
     let row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
 
