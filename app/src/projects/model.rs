@@ -2,8 +2,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+#[cfg(not(target_family = "wasm"))]
+use notify_debouncer_full::notify::{RecursiveMode, WatchFilter};
 use settings::Setting as _;
+#[cfg(not(target_family = "wasm"))]
+use warpui::ModelHandle;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
+#[cfg(not(target_family = "wasm"))]
+use watcher::{BulkFilesystemWatcher, BulkFilesystemWatcherEvent};
 
 use super::config::{GitUser, ProjectConfig};
 use crate::settings::ProjectsSettings;
@@ -18,13 +24,23 @@ impl ProjectId {
     }
 }
 
-/// Project configs on disk, cached in memory and reloaded on demand.
+#[cfg(not(target_family = "wasm"))]
+const CONFIG_DIR_DEBOUNCE_MILLI_SECS: u64 = 300;
+
+pub enum ProjectsModelEvent {
+    /// A project file was added or its contents changed.
+    Updated(ProjectId),
+}
+
+/// Project configs on disk, cached in memory and reloaded when the config dir changes.
 pub struct ProjectsModel {
     projects: BTreeMap<ProjectId, ProjectConfig>,
+    #[cfg(not(target_family = "wasm"))]
+    _watcher: ModelHandle<BulkFilesystemWatcher>,
 }
 
 impl Entity for ProjectsModel {
-    type Event = ();
+    type Event = ProjectsModelEvent;
 }
 
 impl SingletonEntity for ProjectsModel {}
@@ -33,9 +49,37 @@ impl ProjectsModel {
     pub fn new(ctx: &mut ModelContext<Self>) -> Self {
         let mut model = Self {
             projects: BTreeMap::new(),
+            #[cfg(not(target_family = "wasm"))]
+            _watcher: Self::watch_config_dir(ctx),
         };
         model.reload(ctx);
         model
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn watch_config_dir(ctx: &mut ModelContext<Self>) -> ModelHandle<BulkFilesystemWatcher> {
+        let watcher = ctx.add_model(|ctx| {
+            BulkFilesystemWatcher::new(
+                std::time::Duration::from_millis(CONFIG_DIR_DEBOUNCE_MILLI_SECS),
+                ctx,
+            )
+        });
+        ctx.subscribe_to_model(&watcher, |me, _, _: &BulkFilesystemWatcherEvent, ctx| {
+            me.reload(ctx)
+        });
+        let dir = Self::config_dir(ctx);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            log::warn!("Failed to create project config dir {dir:?}: {err}");
+        }
+        let registration = watcher.update(ctx, |watcher, _| {
+            watcher.register_path(&dir, WatchFilter::accept_all(), RecursiveMode::NonRecursive)
+        });
+        ctx.spawn(registration, move |_, result, _| {
+            if let Err(err) = result {
+                log::warn!("Failed to watch project config dir {dir:?}: {err}");
+            }
+        });
+        watcher
     }
 
     /// Directory holding `<slug>.toml` project files.
@@ -45,7 +89,14 @@ impl ProjectsModel {
     }
 
     pub fn reload(&mut self, ctx: &mut ModelContext<Self>) {
-        self.projects = load_dir(&Self::config_dir(ctx));
+        let projects = load_dir(&Self::config_dir(ctx));
+        if projects == self.projects {
+            return;
+        }
+        let old = std::mem::replace(&mut self.projects, projects);
+        for id in changed_projects(&old, &self.projects) {
+            ctx.emit(ProjectsModelEvent::Updated(id));
+        }
         ctx.notify();
     }
 
@@ -111,6 +162,17 @@ impl ProjectsModel {
         };
         write_git_identity(id.as_str(), &git.user, &config.roots, ctx)
     }
+}
+
+/// Projects in `new` that are missing from `old` or differ from it.
+pub(super) fn changed_projects(
+    old: &BTreeMap<ProjectId, ProjectConfig>,
+    new: &BTreeMap<ProjectId, ProjectConfig>,
+) -> Vec<ProjectId> {
+    new.iter()
+        .filter(|(id, config)| old.get(*id) != Some(*config))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 fn load_dir(dir: &Path) -> BTreeMap<ProjectId, ProjectConfig> {

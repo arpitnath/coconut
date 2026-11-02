@@ -29,3 +29,25 @@ fn writes_quoted_identity() {
         "[user]\n\tname = \"Ada \\\"A\\\" Lovelace\"\n\temail = \"ada@example.com\"\n"
     );
 }
+
+#[test]
+fn reports_added_and_changed_projects_only() {
+    use super::super::config::Role;
+
+    let config = |name: &str| ProjectConfig::new(name.into(), vec!["/src/a".into()], Role::Develop);
+    let id = |slug: &str| ProjectId(slug.into());
+    let old = BTreeMap::from([
+        (id("same"), config("Same")),
+        (id("renamed"), config("Old")),
+        (id("deleted"), config("Gone")),
+    ]);
+    let new = BTreeMap::from([
+        (id("same"), config("Same")),
+        (id("renamed"), config("New")),
+        (id("added"), config("Added")),
+    ]);
+    assert_eq!(
+        changed_projects(&old, &new),
+        vec![id("added"), id("renamed")]
+    );
+}

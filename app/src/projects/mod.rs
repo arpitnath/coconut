@@ -4,6 +4,6 @@ mod new_project_modal;
 mod recent;
 
 pub use config::ProjectConfig;
-pub use model::{ProjectId, ProjectsModel};
+pub use model::{ProjectId, ProjectsModel, ProjectsModelEvent};
 pub use new_project_modal::{NewProjectModal, NewProjectModalEvent};
 pub use recent::ProjectManagementModel;

@@ -271,6 +271,7 @@ use crate::pane_group::{
 use crate::persistence::ModelEvent;
 use crate::projects::{
     NewProjectModal, NewProjectModalEvent, ProjectId, ProjectManagementModel, ProjectsModel,
+    ProjectsModelEvent,
 };
 use crate::prompt::editor_modal::{
     EditorModal as PromptEditorModal, EditorModalEvent as PromptEditorModalEvent,
@@ -2679,6 +2680,9 @@ impl Workspace {
         });
         ctx.observe(&TabShortcutModifierState::handle(ctx), |_, _, ctx| {
             ctx.notify();
+        });
+        ctx.subscribe_to_model(&ProjectsModel::handle(ctx), |me, _, event, ctx| {
+            me.handle_projects_event(event, ctx);
         });
 
         let changelog_model = ChangelogModel::handle(ctx);
@@ -6949,6 +6953,24 @@ impl Workspace {
         self.sync_tab_projects(ctx);
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
+    }
+
+    /// Keeps project group headers in step with their project files. A group whose file is gone
+    /// stays open under its last name.
+    fn handle_projects_event(&mut self, event: &ProjectsModelEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            ProjectsModelEvent::Updated(id) => {
+                let Some(name) = ProjectsModel::as_ref(ctx).get(id).map(|c| c.name.clone()) else {
+                    return;
+                };
+                for group in self.tab_groups.values_mut() {
+                    if group.project.as_ref() == Some(id) {
+                        group.name = Some(name.clone());
+                    }
+                }
+                ctx.notify();
+            }
+        }
     }
 
     /// Points each tab's pane group at its group's project so splits pick up the project
