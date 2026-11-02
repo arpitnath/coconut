@@ -4,7 +4,9 @@
 //! testable with plain data.
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
 
+use fuzzy_match::scored::{Candidate, match_candidates};
 use lsp_types::{CompletionItem, CompletionItemKind, CompletionTextEdit, InsertTextFormat};
 use string_offset::CharOffset;
 use warp_core::ui::icons::Icon;
@@ -50,8 +52,12 @@ pub struct CompletionMenu {
     is_incomplete: bool,
     /// Results for `current` have arrived.
     loaded: bool,
+    /// Each item's filter text prepared for matching, built once per answer.
+    candidates: Vec<Candidate>,
     /// Indices into `items`, filtered and ranked for `query`.
     visible: Vec<usize>,
+    /// Matched char indices in each visible item's filter text, parallel to `visible`.
+    positions: Vec<Vec<usize>>,
     selected: usize,
     triggers: Vec<String>,
 }
@@ -128,6 +134,7 @@ impl CompletionMenu {
             return false;
         }
         let previous = self.selected_item().map(|item| item.label.clone());
+        self.candidates = candidates_for(&items);
         self.items = items;
         self.items_request = Some(id);
         self.resolved.clear();
@@ -157,8 +164,28 @@ impl CompletionMenu {
     }
 
     fn refilter(&mut self) {
-        self.visible = rank(&self.items, &self.query);
+        (self.visible, self.positions) =
+            rank_candidates(&self.items, &self.candidates, &self.query)
+                .into_iter()
+                .unzip();
         self.selected = 0;
+    }
+
+    /// The label chars matched by the query in visible `row`; empty when the item filters on a
+    /// text other than its label.
+    pub fn label_match_positions(&self, row: usize) -> &[usize] {
+        let Some(&index) = self.visible.get(row) else {
+            return &[];
+        };
+        let item = &self.items[index];
+        if item
+            .filter_text
+            .as_deref()
+            .is_some_and(|text| text != item.label)
+        {
+            return &[];
+        }
+        self.positions.get(row).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn close(&mut self) {
@@ -298,48 +325,50 @@ pub fn icon_for_kind(kind: Option<CompletionItemKind>) -> (Icon, ColourRole) {
     }
 }
 
-/// Indices of the items matching `query`, best first. Tiers: exact, prefix, then subsequence;
-/// within a tier the server's `sortText` and then the label decide. An empty query keeps every
-/// item in server order.
+/// Indices of the items matching `query`, best first by fuzzy score; equal scores fall back to
+/// the server's `sortText` and then the label. An empty query keeps every item, sorted by
+/// `sortText`.
+#[cfg(test)]
 pub fn rank(items: &[CompletionItem], query: &str) -> Vec<usize> {
-    let query_lower = query.to_lowercase();
-    let mut ranked: Vec<(u8, &str, &str, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            let candidate = item.filter_text.as_deref().unwrap_or(&item.label);
-            let tier = match_tier(candidate, &query_lower)?;
-            let sort_key = item.sort_text.as_deref().unwrap_or(&item.label);
-            Some((tier, sort_key, item.label.as_str(), index))
-        })
-        .collect();
-    ranked.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(b.1))
-            .then_with(|| a.2.cmp(b.2))
-            .then_with(|| a.3.cmp(&b.3))
-    });
-    ranked.into_iter().map(|(_, _, _, index)| index).collect()
+    rank_candidates(items, &candidates_for(items), query)
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect()
 }
 
-fn match_tier(candidate: &str, query_lower: &str) -> Option<u8> {
-    if query_lower.is_empty() {
-        return Some(1);
-    }
-    let candidate_lower = candidate.to_lowercase();
-    if candidate_lower == query_lower {
-        return Some(0);
-    }
-    if candidate_lower.starts_with(query_lower) {
-        return Some(1);
-    }
-    let mut query_chars = query_lower.chars().peekable();
-    for ch in candidate_lower.chars() {
-        if query_chars.peek() == Some(&ch) {
-            query_chars.next();
-        }
-    }
-    (query_chars.peek().is_none()).then_some(2)
+fn candidates_for(items: &[CompletionItem]) -> Vec<Candidate> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            Candidate::new(index, item.filter_text.as_deref().unwrap_or(&item.label))
+        })
+        .collect()
+}
+
+fn rank_candidates(
+    items: &[CompletionItem],
+    candidates: &[Candidate],
+    query: &str,
+) -> Vec<(usize, Vec<usize>)> {
+    let mut matches = match_candidates(query, candidates, &AtomicBool::new(false));
+    let sort_key = |index: usize| {
+        let item = &items[index];
+        (
+            item.sort_text.as_deref().unwrap_or(&item.label),
+            &item.label,
+        )
+    };
+    matches.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| sort_key(a.id).cmp(&sort_key(b.id)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    matches
+        .into_iter()
+        .map(|found| (found.id, found.positions))
+        .collect()
 }
 
 /// The text accepting `item` inserts: its edit text, else `insertText`, else the label, with

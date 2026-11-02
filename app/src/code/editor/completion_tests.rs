@@ -22,7 +22,7 @@ fn labels(items: &[CompletionItem], order: &[usize]) -> Vec<String> {
 }
 
 #[test]
-fn rank_prefers_exact_then_prefix_then_subsequence() {
+fn rank_prefers_exact_then_word_starts_then_subsequence() {
     let items = [
         item("map"),
         item("flatMap"),
@@ -32,13 +32,13 @@ fn rank_prefers_exact_then_prefix_then_subsequence() {
     ];
     assert_eq!(
         labels(&items, &rank(&items, "map")),
-        ["Map", "map", "flatMap", "myApp"],
-        "exact (case-insensitive) first, then subsequence by label; zip excluded"
+        ["map", "Map", "myApp", "flatMap"],
+        "exact (matching case first), then camelCase starts; zip excluded"
     );
 }
 
 #[test]
-fn rank_uses_sort_text_then_label_within_a_tier() {
+fn rank_uses_sort_text_then_label_for_equal_scores() {
     let mut late = item("aaa");
     late.sort_text = Some("zzz".to_string());
     let items = [late, item("abc"), item("aab")];
@@ -160,6 +160,22 @@ fn requery_answer_keeps_the_selected_label() {
         "mab",
         "falls back to the first row when the label is gone"
     );
+}
+
+#[test]
+fn label_match_positions_follow_the_ranked_rows() {
+    let mut menu = CompletionMenu::default();
+    let request = menu.begin_request(
+        CharOffset::from(0),
+        CharOffset::from(0),
+        "fb".to_string(),
+        None,
+    );
+    let mut aliased = item("fooBaz");
+    aliased.filter_text = Some("zzfb".to_string());
+    menu.receive(request.id, vec![item("fooBar"), aliased], false);
+    assert_eq!(menu.label_match_positions(0), [0, 3]);
+    assert!(menu.label_match_positions(1).is_empty());
 }
 
 #[test]

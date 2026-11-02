@@ -1565,6 +1565,11 @@ impl LocalCodeEditorView {
                         )
                         .with_color(theme.active_ui_text_color().into())
                         .with_clip(warpui::text_layout::ClipConfig::end())
+                        .with_single_highlight(
+                            warpui::elements::Highlight::new()
+                                .with_properties(Properties::default().weight(Weight::Bold)),
+                            menu.label_match_positions(row).to_vec(),
+                        )
                         .finish(),
                     )
                     .finish(),

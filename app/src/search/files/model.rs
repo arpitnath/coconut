@@ -3,10 +3,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fuzzy_match::{
-    FuzzyMatchResult, contains_wildcards, match_indices_case_insensitive,
-    match_wildcard_pattern_case_insensitive,
-};
+use fuzzy_match::{FuzzyMatchResult, contains_wildcards, match_wildcard_pattern_case_insensitive};
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 cfg_if::cfg_if! {
@@ -559,10 +556,10 @@ impl FileSearchModel {
         let filename = path.split('/').next_back().unwrap_or("");
 
         // Try to match the filename first
-        let filename_match = match_indices_case_insensitive(filename, query);
+        let filename_match = scored_match(filename, query);
 
         // Try to match the full path
-        let path_match = match_indices_case_insensitive(path, query).map(|mut result| {
+        let path_match = scored_match(path, query).map(|mut result| {
             result.score =
                 Self::apply_path_proximity_ranking(path, &result.matched_indices, result.score);
             result
@@ -571,7 +568,7 @@ impl FileSearchModel {
         match (filename_match, path_match) {
             (Some(filename_result), Some(path_result)) => {
                 // Calculate filename offset in the full path
-                let filename_start_offset = path.len() - filename.len();
+                let filename_start_offset = path.chars().count() - filename.chars().count();
 
                 // Check if filename had matches before consuming it
                 let filename_has_matches = !filename_result.matched_indices.is_empty();
@@ -616,7 +613,7 @@ impl FileSearchModel {
             }
             (Some(mut filename_result), None) => {
                 // Only filename matched, adjust indices to full path
-                let filename_start_offset = path.len() - filename.len();
+                let filename_start_offset = path.chars().count() - filename.chars().count();
                 filename_result.matched_indices = filename_result
                     .matched_indices
                     .into_iter()
@@ -779,6 +776,13 @@ impl SingletonEntity for FileSearchModel {}
 
 impl Entity for FileSearchModel {
     type Event = ();
+}
+
+fn scored_match(text: &str, query: &str) -> Option<FuzzyMatchResult> {
+    fuzzy_match::scored::score(query, text).map(|found| FuzzyMatchResult {
+        score: found.score,
+        matched_indices: found.positions,
+    })
 }
 
 #[cfg(test)]

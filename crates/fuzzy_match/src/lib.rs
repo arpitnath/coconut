@@ -52,6 +52,8 @@
 //! - `*` - Matches zero or more characters
 //! - `?` - Matches exactly one character
 
+pub mod scored;
+
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 
