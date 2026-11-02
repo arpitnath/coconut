@@ -2,7 +2,7 @@ mod command_builder;
 pub use command_builder::CommandBuilder;
 
 mod candidate;
-pub use candidate::ManifestCandidate;
+pub use candidate::{InstallState, ManifestCandidate};
 mod config;
 mod language_server_candidate;
 #[cfg(not(target_arch = "wasm32"))]

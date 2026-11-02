@@ -31,6 +31,14 @@ const NO_VERSION_ARG: &str = "none";
 #[cfg(feature = "local_fs")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Where a server is installed; PATH wins over the data directory, as at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallState {
+    NotInstalled,
+    DataDir,
+    Path,
+}
+
 /// Detects, installs and locates a server from its manifest.
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub struct ManifestCandidate {
@@ -135,6 +143,17 @@ impl ManifestCandidate {
         }
         command.arg(&self.manifest.version_arg);
         probe(command).await
+    }
+
+    /// Where the server is installed.
+    pub async fn install_state(&self, executor: &CommandBuilder) -> InstallState {
+        if self.is_installed_on_path(executor).await {
+            InstallState::Path
+        } else if self.is_installed_in_data_dir(executor).await {
+            InstallState::DataDir
+        } else {
+            InstallState::NotInstalled
+        }
     }
 
     /// Deletes the data-dir install.
