@@ -6913,18 +6913,36 @@ impl Workspace {
         ctx.dispatch_typed_action_deferred(WorkspaceAction::RenameTabGroup(group_id));
     }
 
-    /// Focuses the project's group in this window, or creates it with the project's default tabs.
+    /// First tab of the project's group in this window.
+    fn project_tab_index(&self, id: &ProjectId) -> Option<usize> {
+        self.tab_groups
+            .values()
+            .find(|group| group.project.as_ref() == Some(id))
+            .and_then(|group| group_member_indices(&self.tabs, group.id).next())
+    }
+
+    /// Focuses the project's group in this or another window, or creates it here with the
+    /// project's default tabs.
     fn open_project(&mut self, id: ProjectId, ctx: &mut ViewContext<Self>) {
         if !FeatureFlag::GroupedTabs.is_enabled() {
             return;
         }
-        let existing = self
-            .tab_groups
-            .values()
-            .find(|group| group.project.as_ref() == Some(&id))
-            .and_then(|group| group_member_indices(&self.tabs, group.id).next());
-        if let Some(tab_index) = existing {
+        if let Some(tab_index) = self.project_tab_index(&id) {
             self.activate_tab(tab_index, ctx);
+            return;
+        }
+        let current_window = ctx.window_id();
+        let elsewhere = WorkspaceRegistry::as_ref(ctx)
+            .all_workspaces(ctx)
+            .into_iter()
+            .filter(|(window_id, _)| *window_id != current_window)
+            .find_map(|(window_id, workspace)| {
+                let tab_index = workspace.as_ref(ctx).project_tab_index(&id)?;
+                Some((window_id, workspace, tab_index))
+            });
+        if let Some((window_id, workspace, tab_index)) = elsewhere {
+            ctx.windows().show_window_and_focus_app(window_id);
+            workspace.update(ctx, |workspace, ctx| workspace.activate_tab(tab_index, ctx));
             return;
         }
         let Some(config) = ProjectsModel::as_ref(ctx).get(&id).cloned() else {
