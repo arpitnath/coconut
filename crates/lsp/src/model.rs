@@ -567,14 +567,10 @@ impl LspServerModel {
         path: PathBuf,
         version: DocumentVersion,
         deltas: Vec<TextDocumentContentChangeEvent>,
-    ) -> Result<impl Future<Output = Result<()>> + use<>> {
-        let service = self.service()?;
-        Ok(async move {
-            service
-                .text_document()
-                .did_change(&path, version.as_i32(), deltas)
-                .await
-        })
+    ) -> Result<()> {
+        self.service()?
+            .text_document()
+            .did_change(&path, version.as_i32(), deltas)
     }
 
     pub fn did_change_watched_files(&self, events: Vec<WatchedFileChangeEvent>) -> Result<()> {

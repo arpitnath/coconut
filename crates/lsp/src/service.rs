@@ -626,7 +626,9 @@ impl<'a> TextDocumentService<'a> {
             .send_notification::<notification::DidCloseTextDocument>(did_close_params)
     }
 
-    pub async fn did_change(
+    /// Queues the notification and records `version` as synced in the same call, so the next
+    /// edit sees it before any await point.
+    pub fn did_change(
         &self,
         path: &Path,
         version: i32,
