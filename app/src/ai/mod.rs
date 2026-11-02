@@ -12,7 +12,6 @@ pub mod ambient_agents;
 pub(crate) mod artifact_download;
 pub mod artifacts;
 pub(crate) mod attachment_utils;
-pub mod auth_secret_types;
 pub(crate) mod block_context;
 pub(crate) mod blocklist;
 pub mod control_code_parser;
@@ -24,6 +23,7 @@ pub(crate) mod conversation_rename;
 pub(crate) mod conversation_status_ui;
 pub(crate) mod conversation_utils;
 pub mod credit_availability;
+pub(crate) mod cloud_agent_startup;
 pub(crate) mod document;
 #[cfg(not(target_family = "wasm"))]
 pub mod geap_credentials;
@@ -31,9 +31,7 @@ pub(crate) mod get_relevant_files;
 pub mod harness_availability;
 pub(crate) mod harness_display;
 pub(crate) mod llms;
-pub(crate) mod local_harness_setup;
 pub mod onboarding;
-pub(crate) mod orchestration;
 pub(crate) mod predict;
 #[cfg(all(not(target_family = "wasm"), feature = "local_fs"))]
 pub(crate) mod remote_context_files;

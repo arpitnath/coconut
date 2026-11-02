@@ -18,7 +18,7 @@ use warpui::ui_components::components::UiComponent;
 use warpui::{AppContext, Entity, SingletonEntity, WeakViewHandle};
 
 use crate::ai::loading::shimmering_warp_loading_text;
-use crate::ai::orchestration::{CloudAgentStartupAuthFlow, CloudAgentStartupPresentation};
+use crate::ai::cloud_agent_startup::{CloudAgentStartupAuthFlow, CloudAgentStartupPresentation};
 use crate::ui_components::blended_colors;
 use crate::workspaces::user_workspaces::UserWorkspaces;
 
