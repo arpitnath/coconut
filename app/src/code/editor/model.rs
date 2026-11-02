@@ -2792,6 +2792,25 @@ impl CodeEditorModel {
         keep_selection: bool,
         ctx: &mut ModelContext<Self>,
     ) {
+        self.vim_move_vertical_by_offset_with_autoscroll(
+            count,
+            direction,
+            keep_selection,
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
+    }
+
+    /// Like [`Self::vim_move_vertical_by_offset`], with the caller choosing whether the viewport
+    /// follows the cursor; a half-page scroll moves the viewport itself and must not.
+    pub fn vim_move_vertical_by_offset_with_autoscroll(
+        &mut self,
+        count: u32,
+        direction: TextDirection,
+        keep_selection: bool,
+        autoscroll: AutoScrollBehavior,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let buffer = self.content().as_ref(ctx);
         let selection_model = self.selection_model.as_ref(ctx);
         let current_selections = selection_model.selection_offsets();
@@ -2841,7 +2860,7 @@ impl CodeEditorModel {
             .collect();
 
         if let Ok(new_selections) = Vec1::try_from_vec(new_selections_vec) {
-            self.vim_set_selections(new_selections, AutoScrollBehavior::Selection, ctx);
+            self.vim_set_selections(new_selections, autoscroll, ctx);
 
             // Update goal_xs to the desired columns (stored as ColumnUnit::Pixels for
             // consistency with the GUI SelectionModel pixel path)
