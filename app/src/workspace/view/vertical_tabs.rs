@@ -50,8 +50,9 @@ use crate::drive::cloud_object_styling::warp_drive_icon_color;
 use crate::editor::EditorView;
 use crate::pane_group::pane::IPaneType;
 use crate::pane_group::{CodePane, PaneGroup, PaneId, TabBarHoverIndex, TerminalPane};
-use crate::projects::ProjectsModel;
+use crate::projects::{ProjectsModel, root_for_path};
 use crate::safe_triangle::SafeTriangle;
+use crate::search::files::search_item::root_label;
 use crate::tab::{
     SelectedTabColor, TAB_INDICATOR_SYNCED_COLOR, TabData, ViewKind, reveals_tab_shortcut_hints,
     tab_activate_binding_name, tab_position_id,
@@ -3921,14 +3922,9 @@ impl<'a> PaneProps<'a> {
             pane_configuration.title().trim(),
             pane_configuration.title_secondary().trim(),
         );
-        let display_subtitle = match (&typed, pane_group.editor_roots.first()) {
-            (TypedPane::Code(_), Some(root)) => {
-                let home_dir = dirs::home_dir();
-                warp_util::path::user_friendly_path(
-                    &root.to_string_lossy(),
-                    home_dir.as_ref().and_then(|path| path.to_str()),
-                )
-                .to_string()
+        let display_subtitle = match &typed {
+            TypedPane::Code(code_pane) if !pane_group.editor_roots.is_empty() => {
+                editor_view_code_subtitle(code_pane, &pane_group.editor_roots, app)
             }
             _ => display_subtitle,
         };
@@ -4076,6 +4072,30 @@ fn should_show_tab_group_header(
     visible_pane_count: usize,
 ) -> bool {
     has_custom_title || is_being_renamed || visible_pane_count > 1
+}
+
+/// "<root> · <branch>" for the Editor view root holding the open file; the primary root's path
+/// while no file under a root is open.
+fn editor_view_code_subtitle(code_pane: &CodePane, roots: &[PathBuf], app: &AppContext) -> String {
+    let file_view = code_pane.file_view(app);
+    let file_view = file_view.as_ref(app);
+    let root = file_view
+        .local_path(app)
+        .and_then(|path| root_for_path(roots, &path))
+        .map(|index| &roots[index]);
+    let Some(root) = root else {
+        let home_dir = dirs::home_dir();
+        return warp_util::path::user_friendly_path(
+            &roots[0].to_string_lossy(),
+            home_dir.as_ref().and_then(|path| path.to_str()),
+        )
+        .to_string();
+    };
+    let name = root_label(root);
+    match file_view.git_branch(app) {
+        Some(branch) => format!("{name} · {branch}"),
+        None => name,
+    }
 }
 
 /// "<repo> · <branch>" for a project group's primary root. The branch comes from a member

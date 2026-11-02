@@ -2877,6 +2877,12 @@ impl LocalCodeEditorView {
         self.metadata.as_ref().map(|m| &m.location)
     }
 
+    /// Current branch of the repo holding this file, once its git status has loaded.
+    pub fn git_branch(&self, app: &AppContext) -> Option<String> {
+        let status = self.git_repo_status.as_ref()?.as_ref(app);
+        Some(status.metadata(app)?.current_branch_name.clone())
+    }
+
     /// Returns the local path if this editor is backed by a local file.
     /// Returns `None` for remote files. Used by LSP and other local-only code paths.
     pub fn file_path(&self) -> Option<&Path> {
