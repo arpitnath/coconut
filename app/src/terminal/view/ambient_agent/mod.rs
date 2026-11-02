@@ -7,7 +7,6 @@ mod model;
 mod model_selector;
 mod progress;
 mod progress_ui_state;
-mod tips;
 mod view_impl;
 
 pub use block::*;
@@ -23,7 +22,6 @@ pub use model_selector::{
 };
 pub use progress::{ProgressProps, ProgressStep, ProgressStepState, render_progress};
 pub use progress_ui_state::AmbientAgentProgressUIState;
-pub use tips::{CloudModeTip, get_cloud_mode_tips};
 use warp_core::features::FeatureFlag;
 use warpui::geometry::vector::Vector2F;
 use warpui::{AppContext, ModelHandle, ViewHandle, WindowId};
