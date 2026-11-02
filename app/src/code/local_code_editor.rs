@@ -13,6 +13,7 @@ use std::{
 
 use ai::diff_validation::DiffType;
 use futures::stream::AbortHandle;
+use instant::Instant;
 use lsp::types::FileLocation;
 use lsp::{
     LanguageId, LanguageServerId, LspCapability, LspEvent, LspManagerModel, LspManagerModelEvent,
@@ -309,6 +310,40 @@ impl LspHoverState {
     }
 }
 
+/// A request the editor sent to a language server, kept so it can be re-issued.
+#[derive(Clone)]
+pub(super) enum ReplayableRequest {
+    Completion(CompletionRequest),
+    SignatureHelp(SignatureHelpRequest),
+    Hover(CharOffset),
+    CodeActions(CodeActionsRequest),
+    Rename {
+        offset: CharOffset,
+        new_name: String,
+    },
+}
+
+impl ReplayableRequest {
+    fn kind(&self) -> lsp::RequestKind {
+        match self {
+            Self::Completion(_) => lsp::RequestKind::Completion,
+            Self::SignatureHelp(_) => lsp::RequestKind::SignatureHelp,
+            Self::Hover(_) => lsp::RequestKind::Hover,
+            Self::CodeActions(_) => lsp::RequestKind::CodeActions,
+            Self::Rename { .. } => lsp::RequestKind::Rename,
+        }
+    }
+}
+
+struct SentLspRequest {
+    request: ReplayableRequest,
+    buffer_version: usize,
+    sent_at: Instant,
+}
+
+/// Pause after a crashed server is back before its unanswered request is re-issued.
+const REPLAY_DELAY: Duration = Duration::from_millis(500);
+
 pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 400.;
 pub(super) const HOVER_TOOLTIP_MAX_HEIGHT: f32 = 100.;
 
@@ -334,6 +369,10 @@ pub struct LocalCodeEditorView {
     default_directory: Option<PathBuf>,
     /// Servers for the file's language, highest priority first.
     pub(super) lsp_servers: Vec<ModelHandle<LspServerModel>>,
+    /// Each server's last unanswered request, re-issued once if it restarts after a crash.
+    sent_lsp_requests: HashMap<LanguageServerId, SentLspRequest>,
+    /// Kind of the latest request sent to any server.
+    latest_lsp_request: Option<lsp::RequestKind>,
     /// Server that produced each completion item on show, by label, so resolve goes back to it.
     completion_item_servers: HashMap<String, ModelHandle<LspServerModel>>,
     /// Footer for displaying LSP status. Only created for normal editing contexts, not for diff/review views.
@@ -620,6 +659,8 @@ impl LocalCodeEditorView {
             conflict_banner_mouse_states: Default::default(),
             default_directory: None,
             lsp_servers: Vec::new(),
+            sent_lsp_requests: HashMap::new(),
+            latest_lsp_request: None,
             completion_item_servers: HashMap::new(),
             footer: None,
             context_menu,
@@ -949,6 +990,87 @@ impl LocalCodeEditorView {
         !self.lsp_servers.is_empty()
     }
 
+    pub(super) fn record_lsp_request(
+        &mut self,
+        servers: &[ModelHandle<LspServerModel>],
+        request: ReplayableRequest,
+        app: &AppContext,
+    ) {
+        let buffer_version = self.editor.as_ref(app).buffer_version(app).as_usize();
+        self.latest_lsp_request = Some(request.kind());
+        for server in servers {
+            self.sent_lsp_requests.insert(
+                server.as_ref(app).id(),
+                SentLspRequest {
+                    request: request.clone(),
+                    buffer_version,
+                    sent_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn forget_lsp_request(
+        &mut self,
+        server: &ModelHandle<LspServerModel>,
+        app: &AppContext,
+    ) {
+        self.sent_lsp_requests.remove(&server.as_ref(app).id());
+    }
+
+    /// Re-issues the server's unanswered request once it is back from a crash, after a pause that
+    /// lets the document reopen on it first.
+    fn schedule_replay(
+        &mut self,
+        server: ModelHandle<LspServerModel>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if server.as_ref(ctx).crash_count() == 0 {
+            return;
+        }
+        let Some(sent) = self.sent_lsp_requests.remove(&server.as_ref(ctx).id()) else {
+            return;
+        };
+        // ponytail: fixed pause for didOpen to go out first; await the open if it ever races.
+        let _ = ctx.spawn(Timer::after(REPLAY_DELAY), move |me, _, ctx| {
+            let kind = sent.request.kind();
+            let current_version = me.editor.as_ref(ctx).buffer_version(ctx).as_usize();
+            if !lsp::should_replay(
+                kind,
+                sent.buffer_version,
+                me.latest_lsp_request,
+                current_version,
+                sent.sent_at.elapsed(),
+            ) {
+                return;
+            }
+            log::info!(
+                "Re-issuing {kind:?} after {} restarted",
+                server.as_ref(ctx).display_name()
+            );
+            match sent.request {
+                ReplayableRequest::Completion(request) => me
+                    .editor
+                    .update(ctx, |editor, ctx| editor.replay_completions(&request, ctx)),
+                ReplayableRequest::SignatureHelp(request) => {
+                    me.editor.update(ctx, |editor, ctx| {
+                        editor.replay_signature_help(&request, ctx)
+                    })
+                }
+                ReplayableRequest::CodeActions(request) => me
+                    .editor
+                    .update(ctx, |editor, ctx| editor.replay_code_actions(&request, ctx)),
+                ReplayableRequest::Hover(offset) => {
+                    me.lsp_hover_state = LspHoverState::Loading(None);
+                    me.hover_for_offset(offset, ctx);
+                }
+                ReplayableRequest::Rename { offset, new_name } => {
+                    me.request_rename(offset, new_name, ctx)
+                }
+            }
+        });
+    }
+
     pub(super) fn primary_lsp_server(&self) -> Option<&ModelHandle<LspServerModel>> {
         self.lsp_servers.first()
     }
@@ -1032,6 +1154,11 @@ impl LocalCodeEditorView {
         if futures.is_empty() {
             return None;
         }
+        self.record_lsp_request(
+            &requested,
+            ReplayableRequest::Completion(request.clone()),
+            ctx,
+        );
 
         let id = request.id;
         let handle = ctx.spawn(
@@ -1040,7 +1167,11 @@ impl LocalCodeEditorView {
                 me.completion_request = None;
                 let answers = results
                     .into_iter()
-                    .map(|result| {
+                    .zip(&requested)
+                    .map(|(result, server)| {
+                        if result.is_ok() {
+                            me.forget_lsp_request(server, ctx);
+                        }
                         result
                             .inspect_err(|error| {
                                 log::warn!("textDocument/completion failed: {error}")
@@ -1167,12 +1298,20 @@ impl LocalCodeEditorView {
                 return None;
             }
         };
+        self.record_lsp_request(
+            std::slice::from_ref(&lsp_server),
+            ReplayableRequest::SignatureHelp(request.clone()),
+            ctx,
+        );
 
         let id = request.id;
         let handle = ctx.spawn(future, move |me, result, ctx| {
             me.signature_help_request = None;
             let help = match result {
-                Ok(help) => help,
+                Ok(help) => {
+                    me.forget_lsp_request(&lsp_server, ctx);
+                    help
+                }
                 Err(error) => {
                     log::warn!("textDocument/signatureHelp failed: {error}");
                     None
@@ -1292,11 +1431,11 @@ impl LocalCodeEditorView {
             .as_ref(ctx)
             .offset_to_lsp_position(request.cursor, ctx);
         let lsp_position = position.clone().into_lsp();
-        let futures: Vec<_> = self
-            .lsp_servers_with(LspCapability::CodeAction, ctx)
-            .iter()
-            .filter_map(|server| {
-                let server = server.as_ref(ctx);
+        let mut requested = Vec::new();
+        let mut futures = Vec::new();
+        for handle in self.lsp_servers_with(LspCapability::CodeAction, ctx) {
+            let future = {
+                let server = handle.as_ref(ctx);
                 let diagnostics = server
                     .diagnostics_for_path(&file_path)
                     .ok()
@@ -1313,24 +1452,37 @@ impl LocalCodeEditorView {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                server
-                    .code_actions(file_path.clone(), position.clone(), diagnostics)
-                    .inspect_err(|error| log::debug!("Code actions not requested: {error}"))
-                    .ok()
-            })
-            .collect();
+                server.code_actions(file_path.clone(), position.clone(), diagnostics)
+            };
+            match future {
+                Ok(future) => {
+                    requested.push(handle);
+                    futures.push(future);
+                }
+                Err(error) => log::debug!("Code actions not requested: {error}"),
+            }
+        }
         if futures.is_empty() {
             return None;
         }
+        self.record_lsp_request(
+            &requested,
+            ReplayableRequest::CodeActions(request.clone()),
+            ctx,
+        );
 
         let id = request.id;
         let handle = ctx.spawn(
             futures::future::join_all(futures),
             move |me, results, ctx| {
                 me.code_actions_request = None;
-                let actions = results
+                let actions: Vec<_> = results
                     .into_iter()
-                    .flat_map(|result| {
+                    .zip(&requested)
+                    .flat_map(|(result, server)| {
+                        if result.is_ok() {
+                            me.forget_lsp_request(server, ctx);
+                        }
                         result
                             .inspect_err(|error| {
                                 log::warn!("textDocument/codeAction failed: {error}")
@@ -1405,12 +1557,26 @@ impl LocalCodeEditorView {
                 return;
             }
         };
+        self.record_lsp_request(
+            std::slice::from_ref(&lsp_server),
+            ReplayableRequest::Rename {
+                offset,
+                new_name: new_name.clone(),
+            },
+            ctx,
+        );
         // Dropping the handle leaves the request running; a rename is never superseded.
         let _ = ctx.spawn(future, move |me, result, ctx| match result {
-            Ok(Some(edit)) => me.apply_workspace_edit(&edit, "Rename", ctx),
-            Ok(None) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
-                message: "Nothing to rename here".to_string(),
-            }),
+            Ok(Some(edit)) => {
+                me.forget_lsp_request(&lsp_server, ctx);
+                me.apply_workspace_edit(&edit, "Rename", ctx)
+            }
+            Ok(None) => {
+                me.forget_lsp_request(&lsp_server, ctx);
+                ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                    message: "Nothing to rename here".to_string(),
+                })
+            }
             Err(error) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
                 message: format!("Rename to \"{new_name}\" failed: {error}"),
             }),
@@ -1815,13 +1981,18 @@ impl LocalCodeEditorView {
                     footer.subscribe_to_server_events(lsp_server, ctx)
                 });
             }
-            ctx.subscribe_to_model(lsp_server, |me, _, event, ctx| {
-                if let LspEvent::DiagnosticsUpdated { path: updated_path } = event
-                    && let Some(file_path) = me.file_path()
-                    && file_path == updated_path
-                {
-                    me.refresh_diagnostics(ctx);
+            ctx.subscribe_to_model(lsp_server, |me, server, event, ctx| match event {
+                LspEvent::DiagnosticsUpdated { path: updated_path } => {
+                    if me.file_path() == Some(updated_path.as_path()) {
+                        me.refresh_diagnostics(ctx);
+                    }
                 }
+                LspEvent::Started => me.schedule_replay(server, ctx),
+                LspEvent::Starting
+                | LspEvent::BackgroundTaskUpdated
+                | LspEvent::Idle
+                | LspEvent::Stopped
+                | LspEvent::Failed(_) => {}
             });
         }
         let order: Vec<_> = servers

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use lsp_types::{CompletionItem, CompletionItemKind, CompletionList};
 
 use super::*;
@@ -42,4 +44,22 @@ fn completions_merge_in_priority_order_without_duplicates() {
         ]
     );
     assert!(is_incomplete);
+}
+
+#[test]
+fn replays_only_an_unchanged_recent_latest_request() {
+    let kind = RequestKind::Completion;
+    let recent = Duration::from_secs(3);
+    assert!(should_replay(kind, 7, Some(kind), 7, recent));
+    assert!(should_replay(kind, 7, Some(kind), 7, REPLAY_WINDOW));
+    assert!(!should_replay(kind, 7, Some(kind), 8, recent));
+    assert!(!should_replay(kind, 7, Some(RequestKind::Hover), 7, recent));
+    assert!(!should_replay(kind, 7, None, 7, recent));
+    assert!(!should_replay(
+        kind,
+        7,
+        Some(kind),
+        7,
+        REPLAY_WINDOW + Duration::from_secs(1)
+    ));
 }

@@ -279,6 +279,11 @@ impl LspServerModel {
         })
     }
 
+    /// Crashes in a row; zero until the server first crashes or after a manual restart.
+    pub fn crash_count(&self) -> u32 {
+        self.crash_count
+    }
+
     pub fn state(&self) -> &LspState {
         &self.server_state
     }

@@ -13,7 +13,7 @@ mod manager;
 mod model;
 pub mod registry;
 mod requests;
-pub use requests::merge_completions;
+pub use requests::{RequestKind, merge_completions, should_replay};
 
 #[cfg_attr(not(target_family = "wasm"), path = "server_repo_watcher.rs")]
 #[cfg_attr(target_family = "wasm", path = "server_repo_watcher_wasm.rs")]

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use lsp_types::{CompletionItem, CompletionList};
 
@@ -27,6 +28,32 @@ pub fn merge_completions(
         }
     }
     (items, is_incomplete)
+}
+
+/// An editor request that can be re-issued once after its server restarts.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Completion,
+    SignatureHelp,
+    Hover,
+    CodeActions,
+    Rename,
+}
+
+/// How long after it was sent a request is still worth re-issuing.
+pub const REPLAY_WINDOW: Duration = Duration::from_secs(10);
+
+/// Whether a request of `kind` sent at buffer version `sent_version`, `age` ago, should be
+/// re-issued now that its server restarted after a crash: the buffer is still at that version, it
+/// is still the editor's latest request kind, and it is recent.
+pub fn should_replay(
+    kind: RequestKind,
+    sent_version: usize,
+    latest_kind: Option<RequestKind>,
+    current_version: usize,
+    age: Duration,
+) -> bool {
+    sent_version == current_version && latest_kind == Some(kind) && age <= REPLAY_WINDOW
 }
 
 #[cfg(test)]
