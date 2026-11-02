@@ -3850,9 +3850,11 @@ impl PaneGroup {
     }
 
     /// Cycles the Editor view's bottom scratch terminal: open and focus it, focus the editor while
-    /// it is focused, otherwise hide it (kept alive).
+    /// it is focused, otherwise hide it (kept alive). A new drawer starts in `directory`, falling
+    /// back to the Editor view's root.
     pub fn toggle_scratch_drawer(
         &mut self,
+        directory: Option<PathBuf>,
         env_vars: HashMap<OsString, OsString>,
         ctx: &mut ViewContext<Self>,
     ) {
@@ -3860,7 +3862,7 @@ impl PaneGroup {
 
         let Some(drawer) = self.live_scratch_drawer() else {
             let (pane, _) = self.create_terminal_pane_data(
-                self.editor_root.clone(),
+                directory.or_else(|| self.editor_root.clone()),
                 env_vars,
                 IsSharedSessionCreator::No,
                 None,

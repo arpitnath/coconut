@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
-use warpui::{SingletonEntity, ViewContext};
+use warpui::{SingletonEntity, ViewContext, ViewHandle};
 
-use super::Workspace;
 use super::left_panel::LeftPanelAction;
+use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
+use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
-use crate::pane_group::CodePane;
+use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
+use crate::pane_group::{CodePane, PaneGroup};
 use crate::projects::{ProjectConfig, ProjectsModel};
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::tab_group::TabGroupId;
@@ -33,16 +35,53 @@ impl Workspace {
                 self.close_left_panel_of_active_tab(ctx);
             }
             ViewKind::Review => {
+                let root = self.project_root_for_group(group_id, ctx);
+                self.next_tab_directory = root.clone();
                 self.new_tab_in_group(group_id, ctx);
+                self.next_tab_directory = None;
                 self.close_left_panel_of_active_tab(ctx);
                 let index = self.active_tab_index;
                 self.tabs[index].kind = ViewKind::Review;
                 let pane_group = self.tabs[index].pane_group.clone();
                 if !pane_group.as_ref(ctx).right_panel_open {
-                    self.toggle_right_panel(&pane_group, ctx);
+                    match root {
+                        Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
+                        None => self.toggle_right_panel(&pane_group, ctx),
+                    }
                 }
             }
         }
+    }
+
+    /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.
+    fn open_review_panel_at(
+        &mut self,
+        pane_group: &ViewHandle<PaneGroup>,
+        root: PathBuf,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let repo_path = LocalOrRemotePath::Local(root);
+        let diff_state_model = self.working_directories_model.update(ctx, |model, ctx| {
+            model.get_or_create_diff_state_model(repo_path.clone(), None, ctx)
+        });
+        let Some(diff_state_model) = diff_state_model else {
+            self.toggle_right_panel(pane_group, ctx);
+            return;
+        };
+        let context = CodeReviewPaneContext {
+            repo_path: Some(repo_path),
+            diff_state_model,
+        };
+        self.update_right_panel_open_state(
+            RightPanelUpdateParams {
+                pane_group,
+                target_open_state: true,
+                entrypoint: Some(CodeReviewPaneEntrypoint::RightPanel),
+                cli_agent: None,
+                review_pane_context: Some(&context),
+            },
+            ctx,
+        );
     }
 
     /// A new Terminal or Review view starts without the file tree, whatever the previous tab showed.
@@ -84,15 +123,22 @@ impl Workspace {
             .or_else(|| candidates.first().copied())
     }
 
+    /// The primary root of the project the group is bound to.
+    fn project_root_for_group(
+        &self,
+        group_id: TabGroupId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<PathBuf> {
+        self.group_project(group_id, ctx)
+            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()))
+    }
+
     fn editor_root_for_group(
         &self,
         group_id: TabGroupId,
         ctx: &ViewContext<Self>,
     ) -> Option<PathBuf> {
-        if let Some(root) = self
-            .group_project(group_id, ctx)
-            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()))
-        {
+        if let Some(root) = self.project_root_for_group(group_id, ctx) {
             return Some(root);
         }
         let active = self
@@ -237,13 +283,17 @@ impl Workspace {
         if tab.kind != ViewKind::Editor {
             return;
         }
-        let env_vars = tab
+        let project = tab
             .group_id
-            .and_then(|group_id| self.group_project(group_id, ctx))
+            .and_then(|group_id| self.group_project(group_id, ctx));
+        let directory = project
+            .as_ref()
+            .and_then(|(_, config)| Some(config.primary_root()?.to_path_buf()));
+        let env_vars = project
             .map(|(slug, config)| config.terminal_env(&slug))
             .unwrap_or_default();
         tab.pane_group.clone().update(ctx, |pane_group, ctx| {
-            pane_group.toggle_scratch_drawer(env_vars, ctx);
+            pane_group.toggle_scratch_drawer(directory, env_vars, ctx);
         });
     }
 

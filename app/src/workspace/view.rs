@@ -999,6 +999,8 @@ pub struct Workspace {
     /// Group whose project configures the next tab's terminal, for tabs that join a group only
     /// after they are created.
     next_tab_group: Option<TabGroupId>,
+    /// Start directory of the next new-session tab, ahead of the new-tab directory setting.
+    next_tab_directory: Option<PathBuf>,
     close_session_confirmation_dialog: ViewHandle<CloseSessionConfirmationDialog>,
     rewind_confirmation_dialog: ViewHandle<RewindConfirmationDialog>,
     delete_conversation_confirmation_dialog: ViewHandle<DeleteConversationConfirmationDialog>,
@@ -3106,6 +3108,7 @@ impl Workspace {
             new_worktree_modal,
             new_project_modal,
             next_tab_group: None,
+            next_tab_directory: None,
             close_session_confirmation_dialog,
             rewind_confirmation_dialog,
             delete_conversation_confirmation_dialog,
@@ -11601,14 +11604,17 @@ impl Workspace {
             .map(PathBuf::from)
             .filter(|path| path.is_dir());
 
-        let startup_directory = startup_directory_from_conversation.or_else(|| {
-            self.get_new_tab_startup_directory(
-                new_session_source,
-                previous_session_window_id,
-                chosen_shell.as_ref(),
-                ctx,
-            )
-        });
+        let next_tab_directory = self.next_tab_directory.take();
+        let startup_directory = startup_directory_from_conversation
+            .or(next_tab_directory)
+            .or_else(|| {
+                self.get_new_tab_startup_directory(
+                    new_session_source,
+                    previous_session_window_id,
+                    chosen_shell.as_ref(),
+                    ctx,
+                )
+            });
 
         self.add_tab_with_pane_layout(
             PanesLayout::SingleTerminal(Box::new(NewTerminalOptions {
