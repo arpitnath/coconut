@@ -3912,7 +3912,9 @@ impl Workspace {
             "Workspace should have at least one tab upon configuration"
         );
 
-        if self.left_panel_visibility_across_tabs_enabled(ctx) {
+        if self.left_panel_visibility_across_tabs_enabled(ctx)
+            || self.active_project_view_kind().is_some()
+        {
             self.reconcile_left_panel_open_for_active_tab(ctx);
         }
 
@@ -4992,10 +4994,23 @@ impl Workspace {
             return;
         }
 
-        let desired_open = self.left_panel_open;
+        let desired_open = match self.active_project_view_kind() {
+            Some(ViewKind::Editor) => true,
+            Some(ViewKind::Terminal | ViewKind::Review) => false,
+            None => self.left_panel_open,
+        };
         pane_group.update(ctx, |pane_group, ctx| {
             pane_group.set_left_panel_open(desired_open, ctx);
         });
+    }
+
+    /// The kind of the active tab when it is a view inside a project group; such views decide
+    /// the file tree themselves instead of following the window preference.
+    fn active_project_view_kind(&self) -> Option<ViewKind> {
+        self.tabs
+            .get(self.active_tab_index)
+            .filter(|tab| tab.group_id.is_some())
+            .map(|tab| tab.kind)
     }
 
     /// Notifies the agent views model and notifications model that a terminal view gained focus.
@@ -15285,7 +15300,9 @@ impl Workspace {
             pane_group::Event::LeftPanelToggled { is_open } => {
                 // Only handle visibility changes from the active pane group.
                 if pane_group.id() == self.active_tab_pane_group().id() {
-                    self.left_panel_open = *is_open;
+                    if self.active_project_view_kind().is_none() {
+                        self.left_panel_open = *is_open;
+                    }
                     self.left_panel_view.update(ctx, |left_panel, ctx| {
                         left_panel.on_left_panel_visibility_changed(*is_open, ctx);
                     });
