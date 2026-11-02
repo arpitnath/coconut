@@ -57,9 +57,7 @@ use crate::terminal::shared_session::SharedSessionStatus;
 use crate::terminal::shared_session::manager::Manager;
 use crate::terminal::shared_session::permissions_manager::SessionPermissionsManager;
 use crate::terminal::shared_session::shared_handlers::{
-    ActiveRemoteUpdate, RemoteUpdateGuard, apply_auto_approve_agent_actions_update,
-    apply_cli_agent_state_update, apply_input_mode_update, apply_selected_agent_model_update,
-    apply_selected_conversation_update, build_selected_conversation_update,
+    ActiveRemoteUpdate, RemoteUpdateGuard, apply_cli_agent_state_update,
 };
 use crate::terminal::terminal_manager::{BlockSpacing, compute_block_size, terminal_colors_list};
 use crate::terminal::view::ExecuteCommandEvent;
@@ -124,29 +122,6 @@ pub struct TerminalManagerInit {
 }
 
 impl TerminalManager {
-    fn send_selected_conversation_update_for_viewer_to_current_network(
-        guard: &RemoteUpdateGuard,
-        model: &Arc<FairMutex<TerminalModel>>,
-        current_network: &Arc<FairMutex<Option<ModelHandle<Network>>>>,
-        agent_view_controller: &ModelHandle<AgentViewController>,
-        ai_context_model: &ModelHandle<BlocklistAIContextModel>,
-        ctx: &mut AppContext,
-    ) {
-        let Some(update) =
-            build_selected_conversation_update(agent_view_controller, ai_context_model, ctx)
-        else {
-            return;
-        };
-
-        Self::send_input_context_update_to_current_network(
-            guard,
-            model,
-            current_network,
-            update,
-            ctx,
-        );
-    }
-
     /// Creates the live-session viewer for an orchestration child pane, with
     /// both ambient-agent controls and the `FailedToJoin` recovery routing
     /// that a known child conversation enables. Callers are responsible for
@@ -586,181 +561,6 @@ impl TerminalManager {
             );
             Self::handle_network_status_events(&self.view, self.current_network.clone(), ctx);
 
-            // Send model selection updates during session sharing (if viewer has Editor role)
-            let current_network_for_models = self.current_network.clone();
-            let terminal_view_id = self.view.id();
-            let weak_view_for_models = self.view.downgrade();
-            let model_clone = self.model.clone();
-            let model_remote_update_guard = self.viewer_remote_update_guard.clone();
-            ctx.subscribe_to_model(&LLMPreferences::handle(ctx), move |_prefs, event, ctx| {
-                // Only react to agent mode LLM changes
-                if !matches!(event, LLMPreferencesEvent::UpdatedActiveAgentModeLLM) {
-                    return;
-                }
-
-                let Some(window_id) = weak_view_for_models.window_id(ctx) else {
-                    return;
-                };
-                let scope = ResolvedTeamScope::from_scope(
-                    &UserWorkspaces::as_ref(ctx).team_context_for_window(window_id),
-                );
-                let llm_prefs = &LLMPreferences::as_ref(ctx);
-                let selected_model_id: String = llm_prefs
-                    .get_active_base_model(&scope, ctx, Some(terminal_view_id))
-                    .id
-                    .clone()
-                    .into();
-
-                Self::send_input_context_update_to_current_network(
-                    &model_remote_update_guard,
-                    &model_clone,
-                    &current_network_for_models,
-                    UniversalDeveloperInputContextUpdate {
-                        selected_model: Some(SelectedAgentModel::new(selected_model_id)),
-                        ..Default::default()
-                    },
-                    ctx,
-                );
-            });
-
-            // Send input mode updates during session sharing (if viewer has Editor role).
-            // When AgentView is enabled, we only send updates when in an active agent view.
-            // For ambient agent sessions, input mode is controlled locally, so we skip sending updates.
-            let current_network_for_input_mode = self.current_network.clone();
-            let model_clone_for_input = self.model.clone();
-            let ai_input_model = self.view.as_ref(ctx).ai_input_model().clone();
-            let weak_view_for_input_mode = self.view.downgrade();
-            let input_mode_remote_update_guard = self.viewer_remote_update_guard.clone();
-            ctx.subscribe_to_model(&ai_input_model, move |_, event, ctx| {
-                // In ambient agent sessions, input mode is controlled locally.
-                if model_clone_for_input
-                    .lock()
-                    .is_shared_ambient_agent_session()
-                {
-                    return;
-                }
-
-                // When AgentView is enabled, only send input mode updates when in an active agent view.
-                if FeatureFlag::AgentView.is_enabled() {
-                    let Some(view) = weak_view_for_input_mode.upgrade(ctx) else {
-                        return;
-                    };
-                    let agent_view_controller = view.as_ref(ctx).agent_view_controller().clone();
-                    if !agent_view_controller.as_ref(ctx).is_active() {
-                        return;
-                    }
-                }
-
-                let config = event.updated_config();
-
-                Self::send_input_context_update_to_current_network(
-                    &input_mode_remote_update_guard,
-                    &model_clone_for_input,
-                    &current_network_for_input_mode,
-                    UniversalDeveloperInputContextUpdate {
-                        input_mode: Some((*config).into()),
-                        ..Default::default()
-                    },
-                    ctx,
-                );
-            });
-
-            let agent_view_controller = self.view.as_ref(ctx).agent_view_controller().clone();
-            let ai_context_model = self.view.as_ref(ctx).ai_context_model().clone();
-            // Send selected conversation updates during session sharing (if viewer has Editor role)
-            if FeatureFlag::AgentView.is_enabled() {
-                // When agent view is enabled, we listen to the agent view controller
-                // as the authoritative source for which conversation is selected.
-                let current_network_for_conversation = self.current_network.clone();
-                let model_for_conversation = self.model.clone();
-                let ai_context_model_for_conversation = ai_context_model.clone();
-                let conversation_remote_update_guard = self.viewer_remote_update_guard.clone();
-                ctx.subscribe_to_model(
-                    &agent_view_controller,
-                    move |agent_view_controller, event, ctx| match event {
-                        AgentViewControllerEvent::EnteredAgentView { .. }
-                        | AgentViewControllerEvent::ExitedAgentView { .. } => {
-                            Self::send_selected_conversation_update_for_viewer_to_current_network(
-                                &conversation_remote_update_guard,
-                                &model_for_conversation,
-                                &current_network_for_conversation,
-                                &agent_view_controller,
-                                &ai_context_model_for_conversation,
-                                ctx,
-                            );
-                        }
-                        AgentViewControllerEvent::ExitConfirmed { .. } => {}
-                    },
-                );
-            } else {
-                // When agent view is disabled, we fallback to the legacy behavior
-                // of listening for pending query state changes to know which conversation is selected.
-                let current_network_for_conversation = self.current_network.clone();
-                let model_for_conversation = self.model.clone();
-                let agent_view_controller_for_conversation = agent_view_controller.clone();
-                let conversation_remote_update_guard = self.viewer_remote_update_guard.clone();
-                ctx.subscribe_to_model(&ai_context_model, move |ai_context_model, event, ctx| {
-                    if !matches!(event, BlocklistAIContextEvent::PendingQueryStateUpdated) {
-                        return;
-                    }
-
-                    Self::send_selected_conversation_update_for_viewer_to_current_network(
-                        &conversation_remote_update_guard,
-                        &model_for_conversation,
-                        &current_network_for_conversation,
-                        &agent_view_controller_for_conversation,
-                        &ai_context_model,
-                        ctx,
-                    );
-                });
-            }
-
-            // Send auto-approve updates during session sharing (if viewer has Editor role)
-            let current_network_for_auto = self.current_network.clone();
-            let model_clone_for_auto = self.model.clone();
-            let view_id_for_auto = self.view.id();
-            let weak_view_for_auto = self.view.downgrade();
-            let auto_approve_remote_update_guard = self.viewer_remote_update_guard.clone();
-            ctx.subscribe_to_model(
-                &BlocklistAIHistoryModel::handle(ctx),
-                move |_, event, ctx| {
-                    // We intentionally keep this as a full match so new variants
-                    // are forced to be handled here
-                    #[allow(clippy::single_match)]
-                    match event {
-                        BlocklistAIHistoryEvent::UpdatedAutoexecuteOverride {
-                            terminal_surface_id,
-                        } => {
-                            if *terminal_surface_id != view_id_for_auto {
-                                return;
-                            }
-
-                            let Some(view) = weak_view_for_auto.upgrade(ctx) else {
-                                return;
-                            };
-
-                            let auto_approve = view
-                                .as_ref(ctx)
-                                .ai_context_model()
-                                .as_ref(ctx)
-                                .pending_query_autoexecute_override(ctx)
-                                .is_autoexecute_any_action();
-                            Self::send_input_context_update_to_current_network(
-                                &auto_approve_remote_update_guard,
-                                &model_clone_for_auto,
-                                &current_network_for_auto,
-                                UniversalDeveloperInputContextUpdate {
-                                    auto_approve_agent_actions: Some(auto_approve),
-                                    ..Default::default()
-                                },
-                                ctx,
-                            );
-                        }
-                        _ => {}
-                    }
-                },
-            );
-
             // Broadcast CLI agent rich input open/close changes from viewer back to sharer.
             let current_network_for_cli = self.current_network.clone();
             let model_for_cli = self.model.clone();
@@ -854,29 +654,12 @@ impl TerminalManager {
                 // Apply the universal developer input context if present.
                 let active_remote_update = viewer_remote_update_guard.start_remote_update();
                 if let Some(universal_developer_input_context) = universal_developer_input_context {
-                    if let Some(ref model) = universal_developer_input_context.selected_model {
-                        Self::handle_selected_agent_model_update(&weak_view_handle, model, &active_remote_update, ctx);
-                    }
-                    if let Some(ref input_mode) = universal_developer_input_context.input_mode {
-                        Self::handle_input_mode_update(&weak_view_handle, input_mode, &active_remote_update, ctx);
-                    }
                     apply_cli_agent_state_update(
                         &weak_view_handle,
                         &universal_developer_input_context.cli_agent_session,
                         &active_remote_update,
                         ctx,
                     );
-                    if let Some(ref selected_conversation) = universal_developer_input_context.selected_conversation {
-                        Self::handle_selected_conversation_update(
-                            &weak_view_handle,
-                            selected_conversation,
-                            &active_remote_update,
-                            ctx,
-                        );
-                    }
-                    // TODO(roland): we do not apply universal_developer_input_context.long_running_command_agent_interaction here
-                    // because the block it should apply to won't exist yet, until the `OrderedTerminalEvents` that come after are processed.
-                    // We should try to apply it after catching up to the latest state.
                 }
                 let Some(view) = weak_view_handle.upgrade(ctx) else {
                     return;
@@ -1107,24 +890,6 @@ impl TerminalManager {
             }
             NetworkEvent::UniversalDeveloperInputContextUpdated(context_update) => {
                 let active_remote_update = viewer_remote_update_guard.start_remote_update();
-
-                if let Some(ref model) = context_update.selected_model {
-                    Self::handle_selected_agent_model_update(&weak_view_handle, model, &active_remote_update, ctx);
-                }
-                if let Some(ref input_mode) = context_update.input_mode {
-                    Self::handle_input_mode_update(&weak_view_handle, input_mode, &active_remote_update, ctx);
-                }
-                if let Some(ref selected_conversation) = context_update.selected_conversation {
-                    Self::handle_selected_conversation_update(
-                        &weak_view_handle,
-                        selected_conversation,
-                        &active_remote_update,
-                        ctx,
-                    );
-                }
-                if let Some(auto_approve) = context_update.auto_approve_agent_actions {
-                    apply_auto_approve_agent_actions_update(&weak_view_handle, auto_approve, &active_remote_update, ctx);
-                }
 
                 if model
                     .lock()
@@ -1533,64 +1298,6 @@ impl TerminalManager {
                 input.notify_and_notify_children(ctx);
             })
         });
-    }
-
-    fn handle_selected_agent_model_update(
-        weak_view_handle: &WeakViewHandle<TerminalView>,
-        selected_model: &SelectedAgentModel,
-        guard: &ActiveRemoteUpdate,
-        ctx: &mut AppContext,
-    ) {
-        let Some(view) = weak_view_handle.upgrade(ctx) else {
-            return;
-        };
-
-        let terminal_view_id = view.id();
-        apply_selected_agent_model_update(
-            weak_view_handle,
-            terminal_view_id,
-            selected_model,
-            guard,
-            ctx,
-        );
-    }
-
-    fn handle_input_mode_update(
-        weak_view_handle: &WeakViewHandle<TerminalView>,
-        input_mode: &session_sharing_protocol::common::InputMode,
-        guard: &ActiveRemoteUpdate,
-        ctx: &mut AppContext,
-    ) {
-        let Some(view) = weak_view_handle.upgrade(ctx) else {
-            return;
-        };
-        // During cloud startup (pre-first-exchange), keep local input mode stable
-        // and ignore remote shell/ai mode toggles from session-sharing context sync.
-        let is_pre_first_exchange = FeatureFlag::CloudModeSetupV2.is_enabled() && {
-            let view_ref = view.as_ref(ctx);
-            let model = view_ref.model.lock();
-            is_cloud_agent_pre_first_exchange(
-                view_ref.ambient_agent_view_model(),
-                view_ref.agent_view_controller(),
-                &model,
-                ctx,
-            )
-        };
-        let suppress_input_mode_update =
-            view.as_ref(ctx).is_shared_ambient_agent_session() || is_pre_first_exchange;
-        if suppress_input_mode_update {
-            return;
-        }
-        apply_input_mode_update(weak_view_handle, input_mode, guard, ctx);
-    }
-
-    fn handle_selected_conversation_update(
-        weak_view_handle: &WeakViewHandle<TerminalView>,
-        selected_conversation: &session_sharing_protocol::common::SelectedConversation,
-        guard: &ActiveRemoteUpdate,
-        ctx: &mut AppContext,
-    ) {
-        apply_selected_conversation_update(weak_view_handle, selected_conversation, guard, ctx);
     }
 
     fn handle_view_events(
