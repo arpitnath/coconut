@@ -20844,9 +20844,6 @@ impl Workspace {
         if *input_settings.enable_slash_commands_in_terminal.value() {
             context.set.insert(flags::SLASH_COMMANDS_IN_TERMINAL_FLAG);
         }
-        if *input_settings.at_context_menu_in_terminal_mode.value() {
-            context.set.insert(flags::AT_CONTEXT_MENU_IN_TERMINAL_FLAG);
-        }
         if *input_settings.enable_ai_command_search_hash_trigger.value() {
             context
                 .set
