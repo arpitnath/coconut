@@ -73,9 +73,7 @@ fn file_backed_execution_profiles_enabled(launch_mode: &LaunchMode) -> bool {
         LaunchMode::App { .. } | LaunchMode::Test { .. } => {
             FeatureFlag::FileBackedExecutionProfiles.is_enabled()
         }
-        LaunchMode::CommandLine { .. }
-        | LaunchMode::RemoteServerProxy
-        | LaunchMode::RemoteServerDaemon { .. } => false,
+        LaunchMode::RemoteServerProxy | LaunchMode::RemoteServerDaemon { .. } => false,
     }
 }
 
@@ -362,13 +360,6 @@ impl AIExecutionProfilesModel {
                                     id: source.default_profile_id(),
                                     profile: super::create_default_from_legacy_settings(ctx),
                                 },
-                            }
-                        }
-                        // When running as a CLI, we ignore the GUI default and use a more permissive default.
-                        LaunchMode::CommandLine { is_sandboxed, computer_use_override, .. } => {
-                            DefaultProfileState::Cli {
-                                profile: AIExecutionProfile::create_default_cli_profile(*is_sandboxed, *computer_use_override),
-                                id: ExecutionProfileId::new(),
                             }
                         }
                         // RemoteServerProxy and RemoteServerDaemon don't use AI
