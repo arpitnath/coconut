@@ -27,6 +27,7 @@ mod onboarding;
 mod pane;
 mod privacy;
 mod projects;
+pub use projects::ProjectsSettings;
 mod same_line_prompt_block;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod schema_generation;
