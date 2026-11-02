@@ -21,13 +21,11 @@ use warpui::{
 };
 
 use super::model_spec_scores::{
-    CUSTOM_MODEL_ROUTER_DESCRIPTION, CUSTOM_MODEL_ROUTER_TITLE, CostRow, MODEL_SPECS_DESCRIPTION,
-    MODEL_SPECS_TITLE, ModelSpecScoresLayout, REASONING_LEVEL_DESCRIPTION, REASONING_LEVEL_TITLE,
+    CostRow, MODEL_SPECS_DESCRIPTION, MODEL_SPECS_TITLE, ModelSpecScoresLayout, REASONING_LEVEL_DESCRIPTION, REASONING_LEVEL_TITLE,
     render_model_spec_header, render_model_spec_scores,
 };
 use crate::ai::agent::conversation::AIConversation;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
-use crate::ai::custom_model_routers::is_custom_router_id;
 use crate::ai::execution_profiles::model_menu_items::is_auto;
 use crate::ai::llms::{
     ByoKeySource, DisableReason, LLMId, LLMInfo, LLMPreferences, LLMProvider, LLMSpec,
@@ -259,16 +257,11 @@ impl ModelSelectorDataSource {
         choices: Vec<&'a LLMInfo>,
     ) -> Vec<&'a LLMInfo> {
         let mut auto_choices = Vec::new();
-        let mut custom_router_choices = Vec::new();
         let mut custom_choices = Vec::new();
         let mut other_choices = Vec::new();
 
         for llm in choices {
-            // Check custom router before is_auto because custom router ids contain
-            // "auto" and would otherwise land in auto_choices.
-            if is_custom_router_id(llm.id.as_str()) {
-                custom_router_choices.push(llm);
-            } else if is_auto(llm) {
+            if is_auto(llm) {
                 auto_choices.push(llm);
             } else if llm_preferences.custom_llm_info_for_id(&llm.id).is_some() {
                 custom_choices.push(llm);
@@ -279,7 +272,6 @@ impl ModelSelectorDataSource {
 
         auto_choices
             .into_iter()
-            .chain(custom_router_choices)
             .chain(custom_choices)
             .chain(other_choices)
             .collect()
@@ -369,9 +361,6 @@ struct ModelSearchItem {
     byo_key_source: Option<ByoKeySource>,
     display_text: String,
     is_selected: bool,
-    is_custom_router: bool,
-    /// Source/routing description for custom model routers (from `LLMInfo.description`).
-    description: Option<String>,
     disable_reason: Option<DisableReason>,
     is_auto: bool,
     is_using_bedrock: bool,
@@ -393,7 +382,6 @@ impl ModelSearchItem {
         app: &AppContext,
     ) -> Self {
         let llm = &choice.llm;
-        let is_custom_router = is_custom_router_id(llm.id.as_str());
         let is_auto = is_auto(llm);
         let is_using_bedrock = should_show_bedrock_icon_for_model(llm, scope, app);
         let is_using_gemini_enterprise_agent_platform =
@@ -402,7 +390,6 @@ impl ModelSearchItem {
         let leading_icon = model_leading_icon(
             llm,
             ModelIconFlags {
-                is_custom_router,
                 is_auto,
                 is_using_bedrock,
                 is_using_gemini_enterprise: is_using_gemini_enterprise_agent_platform,
@@ -421,8 +408,6 @@ impl ModelSearchItem {
             byo_key_source,
             display_text: llm.display_name.clone(),
             is_selected: &llm.id == active_llm_id,
-            is_custom_router,
-            description: llm.description.clone(),
             disable_reason: choice.disable_reason,
             is_auto,
             is_using_bedrock,
@@ -594,31 +579,6 @@ impl SearchItem for ModelSearchItem {
 
         let appearance = crate::appearance::Appearance::as_ref(app);
         let theme = appearance.theme();
-
-        // Custom auto models get an informational blurb instead of spec bars.
-        if self.is_custom_router {
-            let header = render_model_spec_header(
-                CUSTOM_MODEL_ROUTER_TITLE,
-                CUSTOM_MODEL_ROUTER_DESCRIPTION,
-                app,
-            );
-            let source_text = Text::new(
-                self.description.as_deref().unwrap_or("").to_string(),
-                appearance.ui_font_family(),
-                inline_styles::font_size(appearance),
-            )
-            .with_color(theme.disabled_ui_text_color().into())
-            .finish();
-            let column = Flex::column()
-                .with_child(Container::new(header).with_margin_bottom(12.).finish())
-                .with_child(source_text)
-                .finish();
-            return Some(
-                ConstrainedBox::new(column)
-                    .with_width(model_specs_width(app))
-                    .finish(),
-            );
-        }
 
         let (title, description) = if self.reasoning_level.is_some() {
             (REASONING_LEVEL_TITLE, REASONING_LEVEL_DESCRIPTION)
