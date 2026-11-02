@@ -822,7 +822,6 @@ skip_login = ["warp_server_client/skip_login"]
 standalone = ["warp_assets/standalone", "warp_core/standalone"]
 prompt_suggestions_via_maa = []
 tab_close_button_on_left = []
-voice_input = []
 test-util = [
     "cloud_object_client/test-util",
     "warp_server_auth/test-util",
