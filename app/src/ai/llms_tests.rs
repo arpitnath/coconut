@@ -6,7 +6,6 @@ use warpui::App;
 
 use super::*;
 use crate::LaunchMode;
-use crate::ai::aws_credentials::AwsCredentialRefresher;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::auth::AuthStateProvider;
@@ -921,10 +920,6 @@ fn team_catalog_hydration_preserves_shared_profile_and_resolves_against_active_t
                 ctx,
             )
         });
-        ApiKeyManager::handle(&app).update(&mut app, |manager, ctx| {
-            manager.subscribe_to_settings_changes(ctx);
-        });
-
         let profiles_model = app.add_singleton_model(|ctx| {
             AIExecutionProfilesModel::new(&LaunchMode::new_for_unit_test(), ctx)
         });
