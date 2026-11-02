@@ -1,5 +1,5 @@
 use std::fmt::Debug;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fuzzy_match::FuzzyMatchResult;
 use ordered_float::OrderedFloat;
@@ -12,6 +12,7 @@ use crate::appearance::Appearance;
 use crate::search::command_palette::mixer::CommandPaletteItemAction;
 use crate::search::command_palette::styles;
 use crate::search::files::icon::icon_from_file_path;
+use crate::search::files::search_item::prefix_with_root_label;
 use crate::search::item::{IconLocation, SearchItem};
 use crate::search::result_renderer::ItemHighlightState;
 use crate::ui_components::render_file_search_row::{FileSearchRowOptions, render_file_search_row};
@@ -23,6 +24,8 @@ pub struct FileSearchItem {
     pub match_result: FuzzyMatchResult,
     pub line_and_column_arg: Option<LineAndColumnArg>,
     pub is_directory: bool,
+    /// Root name shown before `path` when the project has more than one root.
+    pub root_label: Option<String>,
 }
 
 impl SearchItem for FileSearchItem {
@@ -60,10 +63,15 @@ impl SearchItem for FileSearchItem {
         highlight_state: ItemHighlightState,
         app: &AppContext,
     ) -> Box<dyn Element> {
+        let (path, match_result) = prefix_with_root_label(
+            self.root_label.as_deref(),
+            &self.path.to_string_lossy(),
+            &self.match_result,
+        );
         render_file_search_row(
-            &self.path,
+            Path::new(&path),
             FileSearchRowOptions {
-                match_result: Some(&self.match_result),
+                match_result: Some(&match_result),
                 highlight_state,
                 max_combined_length: None,
                 ..Default::default()
@@ -96,10 +104,14 @@ impl SearchItem for FileSearchItem {
     }
 
     fn accessibility_label(&self) -> String {
+        let path = match &self.root_label {
+            Some(label) => format!("{label}/{}", self.path.display()),
+            None => self.path.display().to_string(),
+        };
         if self.is_directory {
-            format!("Directory: {}", self.path.display())
+            format!("Directory: {path}")
         } else {
-            format!("File: {}", self.path.display())
+            format!("File: {path}")
         }
     }
 

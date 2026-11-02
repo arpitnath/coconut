@@ -1,14 +1,13 @@
 #![cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 use std::collections::HashSet;
-#[cfg(feature = "local_fs")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_lite::FutureExt;
 use fuzzy_match::FuzzyMatchResult;
 use instant::Instant;
 use itertools::Itertools;
+use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::CleanPathResult;
 use warpui::{AppContext, Entity, SingletonEntity};
 
@@ -17,7 +16,7 @@ use crate::code::opened_files::{OpenedFilesInRepo, OpenedFilesModel};
 use crate::search::command_palette::mixer::CommandPaletteItemAction;
 use crate::search::data_source::{Query, QueryFilter, QueryResult};
 use crate::search::files::model::FileSearchModel;
-use crate::search::files::search_item::FileSearchResult;
+use crate::search::files::search_item::{FileSearchResult, root_label};
 use crate::search::mixer::{AsyncDataSource, BoxFuture, DataSourceRunErrorWrapper};
 
 const MAX_RESULTS: usize = 100;
@@ -133,12 +132,8 @@ impl FileDataSource {
 
         let (contents, git_changed_files) = self.contents_with_git_changes(app);
 
-        let opened_files = OpenedFilesModel::as_ref(app);
-
-        let repo_root = file_search_model.repo_root_location(app);
-        let opened_files = repo_root
-            .and_then(|repo_root| opened_files.opened_files_for_repo(&repo_root))
-            .cloned();
+        let opened_files = OpenedFiles::new(file_search_model, app);
+        let multi_root = FileSearchModel::project_roots(app).len() > 1;
 
         Box::pin(async move {
             let mut results = Vec::new();
@@ -155,10 +150,7 @@ impl FileDataSource {
                         FileRanking::None
                     };
 
-                    if let Some(last_opened_timestamp) = opened_files
-                        .as_ref()
-                        .and_then(|of: &OpenedFilesInRepo| of.get(&item.path))
-                    {
+                    if let Some(last_opened_timestamp) = opened_files.get(item) {
                         file_ranking = FileRanking::OpenedInWarp {
                             timestamp: *last_opened_timestamp,
                         };
@@ -175,6 +167,8 @@ impl FileDataSource {
                         match_result,
                         line_and_column_arg: None,
                         is_directory: item.is_directory,
+                        root_label: multi_root
+                            .then(|| root_label(Path::new(&item.project_directory))),
                     };
                     results.push((file_ranking, QueryResult::from(search_item)));
                 }
@@ -205,11 +199,14 @@ impl FileDataSource {
         let text = CleanPathResult::with_line_and_column_number(query_text);
         let query_file_content = text.path;
 
-        let opened_files = OpenedFilesModel::as_ref(app);
-
         #[cfg(feature = "local_fs")]
-        let repo_root = file_search_model.repo_root(app);
-        let repo_root_location = file_search_model.repo_root_location(app);
+        let repo_root = file_search_model
+            .search_roots(app)
+            .first()
+            .and_then(|root| root.to_local_path())
+            .map(Path::to_path_buf);
+        let opened_files = OpenedFiles::new(file_search_model, app);
+        let multi_root = FileSearchModel::project_roots(app).len() > 1;
 
         // For the "Create file" fallback, use the expanded (but not repo-root-stripped)
         // path so that absolute paths work correctly with Path::join.
@@ -241,10 +238,6 @@ impl FileDataSource {
         )
         .unwrap_or(query_file_content);
 
-        let opened_files = repo_root_location
-            .and_then(|repo_root| opened_files.opened_files_for_repo(&repo_root))
-            .cloned();
-
         // Fetch contents using the finalized query so it is pushed down into
         // the repo-metadata traversal as a filter (matching files are not
         // truncated away before fuzzy matching).
@@ -269,11 +262,7 @@ impl FileDataSource {
                         continue;
                     };
 
-                    if opened_files
-                        .as_ref()
-                        .and_then(|of: &OpenedFilesInRepo| of.get(&item.path))
-                        .is_some()
-                    {
+                    if opened_files.get(item).is_some() {
                         // Apply a boost to opened files to rank them above non-opened files.
                         match_result.score += 100;
                     };
@@ -284,6 +273,8 @@ impl FileDataSource {
                         line_and_column_arg: text.line_and_column_num,
                         match_result,
                         is_directory: item.is_directory,
+                        root_label: multi_root
+                            .then(|| root_label(Path::new(&item.project_directory))),
                     };
                     results.push(search_item);
                 }
@@ -312,6 +303,41 @@ impl FileDataSource {
 
             Ok(results)
         })
+    }
+}
+
+/// Files opened in Warp, per searched root.
+struct OpenedFiles(Vec<(String, OpenedFilesInRepo)>);
+
+impl OpenedFiles {
+    fn new(file_search_model: &FileSearchModel, app: &AppContext) -> Self {
+        let opened_files = OpenedFilesModel::as_ref(app);
+        Self(
+            file_search_model
+                .search_roots(app)
+                .into_iter()
+                .filter_map(|root| {
+                    let opened = opened_files.opened_files_for_repo(&root)?.clone();
+                    let key = match &root {
+                        LocalOrRemotePath::Local(path) => path.to_string_lossy().into_owned(),
+                        LocalOrRemotePath::Remote(remote) => remote.path.to_string(),
+                    };
+                    Some((key, opened))
+                })
+                .collect(),
+        )
+    }
+
+    /// When the item was last opened. A single root matches every item.
+    fn get(&self, item: &FileSearchResult) -> Option<&Instant> {
+        let opened = match self.0.as_slice() {
+            [(_, opened)] => Some(opened),
+            roots => roots
+                .iter()
+                .find(|(root, _)| *root == item.project_directory)
+                .map(|(_, opened)| opened),
+        };
+        opened?.get(&item.path)
     }
 }
 

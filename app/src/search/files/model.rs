@@ -98,6 +98,38 @@ impl FileSearchModel {
         DetectedRepositories::as_ref(app).get_root_for_path(working_dir)
     }
 
+    /// Roots of the project the active window's active tab belongs to, primary first; empty
+    /// outside a project.
+    pub fn project_roots(app: &AppContext) -> Vec<PathBuf> {
+        app.windows()
+            .state()
+            .active_window
+            .and_then(|window_id| {
+                crate::workspace::WorkspaceRegistry::as_ref(app).get(window_id, app)
+            })
+            .map(|workspace| workspace.as_ref(app).active_project_roots(app))
+            .unwrap_or_default()
+    }
+
+    /// Roots file search indexes: every project root inside a project, else the repo of the
+    /// active session.
+    #[cfg(feature = "local_fs")]
+    pub fn search_roots(&self, app: &AppContext) -> Vec<LocalOrRemotePath> {
+        let roots = Self::project_roots(app);
+        if roots.is_empty() {
+            return self.repo_root_location(app).into_iter().collect();
+        }
+        roots.into_iter().map(LocalOrRemotePath::Local).collect()
+    }
+
+    #[cfg(not(feature = "local_fs"))]
+    pub fn search_roots(
+        &self,
+        _app: &AppContext,
+    ) -> Vec<warp_util::local_or_remote_path::LocalOrRemotePath> {
+        Vec::new()
+    }
+
     #[cfg(not(feature = "local_fs"))]
     pub fn get_folder_contents(&self, _app: &AppContext) -> Vec<FileSearchResult> {
         Vec::new()
@@ -223,28 +255,49 @@ impl FileSearchModel {
         include_folders: bool,
         app: &AppContext,
     ) -> Arc<Vec<FileSearchResult>> {
-        let Some(repo_root) = self.repo_root_location(app) else {
-            return Arc::new(Vec::new());
-        };
+        let roots = self.search_roots(app);
+        if let [repo_root] = roots.as_slice() {
+            return self.get_root_contents(repo_root, query, include_folders, app);
+        }
+        Arc::new(
+            roots
+                .iter()
+                .flat_map(|root| {
+                    self.get_root_contents(root, query, include_folders, app)
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
+    }
 
+    #[cfg(feature = "local_fs")]
+    fn get_root_contents(
+        &self,
+        repo_root: &LocalOrRemotePath,
+        query: &str,
+        include_folders: bool,
+        app: &AppContext,
+    ) -> Arc<Vec<FileSearchResult>> {
         // Query-filtered results are query-specific, so bypass the per-repo
         // cache and traverse the in-memory index fresh. The file-only variant
         // (`!include_folders`) is likewise uncached, since the shared cache
         // holds the directory-inclusive contents.
         if !query.is_empty() || !include_folders {
-            return Arc::new(self.get_contents_from_repo(&repo_root, query, include_folders, app));
+            return Arc::new(self.get_contents_from_repo(repo_root, query, include_folders, app));
         }
 
-        if let Some(cached) = self.repo_contents_cache.borrow().get(&repo_root) {
+        if let Some(cached) = self.repo_contents_cache.borrow().get(repo_root) {
             return cached.clone();
         }
 
-        let contents = self.get_contents_from_repo(&repo_root, query, include_folders, app);
+        let contents = self.get_contents_from_repo(repo_root, query, include_folders, app);
 
         let arc = Arc::new(contents);
         self.repo_contents_cache
             .borrow_mut()
-            .insert(repo_root, arc.clone());
+            .insert(repo_root.clone(), arc.clone());
         arc
     }
 
@@ -256,10 +309,15 @@ impl FileSearchModel {
         app: &AppContext,
     ) -> (Arc<Vec<FileSearchResult>>, HashSet<String>) {
         let contents = self.get_repo_contents("", app);
+        // ponytail: one set of relative paths across roots; a path changed in one root also
+        // ranks its namesake in another. Key by root if that shows up.
         let git_changed_files = self
-            .repo_root(app)
-            .and_then(|repo_root| self.get_git_changed_files(&repo_root).ok())
-            .unwrap_or_default();
+            .search_roots(app)
+            .iter()
+            .filter_map(|root| root.to_local_path())
+            .filter_map(|root| self.get_git_changed_files(root).ok())
+            .flatten()
+            .collect();
         (contents, git_changed_files)
     }
 

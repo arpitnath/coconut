@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use warpui::{SingletonEntity, ViewContext, ViewHandle};
+use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
 
 use super::left_panel::LeftPanelAction;
 use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
@@ -347,6 +347,17 @@ impl Workspace {
                 self.apply_view_kind(index, ViewKind::Editor, roots.clone(), ctx);
             }
         }
+    }
+
+    /// Roots of the project the active tab's group is bound to, primary first; empty outside a
+    /// project.
+    pub fn active_project_roots(&self, app: &AppContext) -> Vec<PathBuf> {
+        self.tabs
+            .get(self.active_tab_index)
+            .and_then(|tab| self.tab_groups.get(&tab.group_id?)?.project.as_ref())
+            .and_then(|project| ProjectsModel::as_ref(app).get(project))
+            .map(|config| config.canonical_roots().to_vec())
+            .unwrap_or_default()
     }
 
     /// The slug and config of the project the group is bound to.
