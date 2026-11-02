@@ -1,4 +1,4 @@
-use ai::agent::action::{
+use code_types::{
     ReviewCommentThread, format_review_comment_thread, group_review_comment_threads,
 };
 

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::DateTime;
 
-use super::InsertReviewComment;
+use crate::InsertReviewComment;
 
 const THREAD_REPLY_DIVIDER: &str = "\n---\n";
 

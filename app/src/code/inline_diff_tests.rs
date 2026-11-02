@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use ai::diff_validation::DiffDelta;
+use code_types::DiffDelta;
 use line_ending::LineEnding;
 use warp_core::ui::appearance::Appearance;
 use warp_editor::content::buffer::InitialBufferState;

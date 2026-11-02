@@ -1,4 +1,4 @@
-use ai::agent::action::CommentSide;
+use code_types::CommentSide;
 
 use super::{DiffHunkParseError, parse_diff_hunk};
 

@@ -773,49 +773,53 @@ impl From<api::message::tool_call::InsertReviewComments> for AIAgentActionType {
     fn from(value: api::message::tool_call::InsertReviewComments) -> Self {
         AIAgentActionType::InsertCodeReviewComments {
             repo_path: PathBuf::from(value.repo_path),
-            comments: value.comments.into_iter().map(Into::into).collect(),
+            comments: value
+                .comments
+                .into_iter()
+                .map(insert_review_comment_from_api)
+                .collect(),
             base_branch: value.base_branch.none_if_default(),
         }
     }
 }
 
-impl From<api::message::tool_call::insert_review_comments::CommentSide> for CommentSide {
-    fn from(value: api::message::tool_call::insert_review_comments::CommentSide) -> Self {
-        match value {
-            api::message::tool_call::insert_review_comments::CommentSide::New => CommentSide::Right,
-            api::message::tool_call::insert_review_comments::CommentSide::Old => CommentSide::Left,
-        }
+fn comment_side_from_api(
+    value: api::message::tool_call::insert_review_comments::CommentSide,
+) -> CommentSide {
+    match value {
+        api::message::tool_call::insert_review_comments::CommentSide::New => CommentSide::Right,
+        api::message::tool_call::insert_review_comments::CommentSide::Old => CommentSide::Left,
     }
 }
 
-impl From<api::message::tool_call::insert_review_comments::Comment> for InsertReviewComment {
-    fn from(value: api::message::tool_call::insert_review_comments::Comment) -> Self {
-        let location = value.location.map(|loc| InsertedCommentLocation {
-            relative_file_path: loc.file_path,
-            line: loc.line.and_then(|comment_line_range| {
-                let side = comment_line_range.side().into();
-                let diff_hunk = comment_line_range.diff_hunk;
-                comment_line_range.range.map(|r| InsertedCommentLine {
-                    comment_line_range: r.start as usize..r.end as usize,
-                    diff_hunk_line_range: r.start as usize..r.end as usize,
-                    diff_hunk_text: diff_hunk,
-                    side: Some(side),
-                })
-            }),
-        });
+pub(super) fn insert_review_comment_from_api(
+    value: api::message::tool_call::insert_review_comments::Comment,
+) -> InsertReviewComment {
+    let location = value.location.map(|loc| InsertedCommentLocation {
+        relative_file_path: loc.file_path,
+        line: loc.line.and_then(|comment_line_range| {
+            let side = comment_side_from_api(comment_line_range.side());
+            let diff_hunk = comment_line_range.diff_hunk;
+            comment_line_range.range.map(|r| InsertedCommentLine {
+                comment_line_range: r.start as usize..r.end as usize,
+                diff_hunk_line_range: r.start as usize..r.end as usize,
+                diff_hunk_text: diff_hunk,
+                side: Some(side),
+            })
+        }),
+    });
 
-        InsertReviewComment {
-            comment_id: value.comment_id,
-            author: value.author,
-            last_modified_timestamp: value.last_modified_timestamp,
-            comment_body: value.comment_body,
-            parent_comment_id: if value.parent_comment_id.is_empty() {
-                None
-            } else {
-                Some(value.parent_comment_id)
-            },
-            comment_location: location,
-            html_url: value.html_url.none_if_default(),
-        }
+    InsertReviewComment {
+        comment_id: value.comment_id,
+        author: value.author,
+        last_modified_timestamp: value.last_modified_timestamp,
+        comment_body: value.comment_body,
+        parent_comment_id: if value.parent_comment_id.is_empty() {
+            None
+        } else {
+            Some(value.parent_comment_id)
+        },
+        comment_location: location,
+        html_url: value.html_url.none_if_default(),
     }
 }

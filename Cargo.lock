@@ -326,6 +326,7 @@ dependencies = [
  "bytes",
  "cfg-if",
  "chrono",
+ "code_types",
  "computer_use",
  "derivative",
  "dirs 6.0.0",
@@ -3142,6 +3143,14 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.9.6",
+]
+
+[[package]]
+name = "code_types"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "persistence",
 ]
 
 [[package]]
@@ -15152,6 +15161,7 @@ dependencies = [
  "cloud_objects",
  "cocoa 0.26.0",
  "coconut_tools",
+ "code_types",
  "comfy-table",
  "command",
  "command-corrections",

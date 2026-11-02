@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use ai::diff_validation::DiffType;
+use code_types::DiffType;
 use futures::stream::AbortHandle;
 use instant::Instant;
 use lsp::types::FileLocation;

@@ -11,7 +11,7 @@ use std::{cmp, mem};
 
 use futures::stream::AbortHandle;
 
-use ai::diff_validation::DiffDelta;
+use code_types::DiffDelta;
 use itertools::Itertools;
 use languages::{Language, language_by_filename, language_by_local_filename, language_by_name};
 use line_ending::LineEnding;
