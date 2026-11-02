@@ -601,6 +601,17 @@ pub struct Surfaces {
     pub selection: ColorU,
 }
 
+/// Explicit text colours that replace the opacity-derived main, sub and hint text.
+#[derive(Serialize, Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct TextColors {
+    #[serde(with = "hex_color")]
+    pub primary: ColorU,
+    #[serde(with = "hex_color")]
+    pub secondary: ColorU,
+    #[serde(with = "hex_color")]
+    pub muted: ColorU,
+}
+
 #[derive(Serialize, Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct WarpTheme {
     background: Fill,
@@ -619,6 +630,9 @@ pub struct WarpTheme {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     surfaces: Option<Surfaces>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<TextColors>,
 
     // If name is None, we construct the name by processing the theme .yaml file name
     name: Option<String>,
@@ -645,6 +659,7 @@ impl WarpTheme {
             terminal_colors,
             background_image,
             surfaces: None,
+            text: None,
             name,
         }
     }
@@ -656,6 +671,11 @@ impl WarpTheme {
 
     pub fn surfaces(&self) -> Option<&Surfaces> {
         self.surfaces.as_ref()
+    }
+
+    pub fn with_text(mut self, text: TextColors) -> Self {
+        self.text = Some(text);
+        self
     }
 
     pub fn name(&self) -> Option<String> {

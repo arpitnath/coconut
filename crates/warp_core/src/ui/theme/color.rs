@@ -11,7 +11,7 @@ use self::internal_colors::{
     accent_overlay_2, fg_overlay_1, fg_overlay_2, fg_overlay_3, neutral_1, neutral_2, neutral_3,
     neutral_4,
 };
-use super::{AnsiColor, AnsiColorIdentifier, Fill, TerminalColors, WarpTheme};
+use super::{AnsiColor, AnsiColorIdentifier, Fill, TerminalColors, TextColors, WarpTheme};
 use crate::ui::color::Opacity;
 use crate::ui::color::blend::Blend;
 use crate::ui::color::contrast::{MinimumAllowedContrast, pick_best_foreground_color};
@@ -182,9 +182,18 @@ impl WarpTheme {
     }
 
     pub fn hint_text_color(&self, background: Fill) -> Fill {
+        if let Some(muted) = self.text_token(background.into(), |t| t.muted) {
+            return muted.into();
+        }
         let details = self.details();
         self.font_color(background)
             .with_opacity(details.hint_text_opacity)
+    }
+
+    /// The theme's text token, when one is set and `background` takes the theme foreground.
+    fn text_token(&self, background: ColorU, pick: fn(&TextColors) -> ColorU) -> Option<ColorU> {
+        let text = self.text.as_ref()?;
+        (self.font_color(background).into_solid() == self.foreground).then(|| pick(text))
     }
 
     pub fn disabled_text_color(&self, background: Fill) -> Fill {
@@ -478,17 +487,26 @@ pub mod internal_colors {
 
     /// The color of most text throughout the UI.
     pub fn text_main(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 90)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.primary)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 90))
     }
 
     /// The color of subheaders and similar lower priority text.
     pub fn text_sub(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 60)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.secondary)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 60))
     }
 
     /// The color of text elements that are disabled or the lowest priority.
     pub fn text_disabled(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 40)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.muted)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 40))
     }
 
     // TODO (roland): evaluate whether text_disabled above is intentionally different or if it should be consolidated with this
