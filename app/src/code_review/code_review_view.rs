@@ -3195,6 +3195,8 @@ impl CodeReviewView {
             }
             LocalCodeEditorEvent::DiffStatusUpdated => {}
             LocalCodeEditorEvent::ViewportUpdated => {}
+            #[cfg(not(target_family = "wasm"))]
+            LocalCodeEditorEvent::ShowResults(_) => {}
             LocalCodeEditorEvent::LayoutInvalidated => {
                 if let Some(index) = self.file_state_index_for_location(file_location) {
                     self.viewported_list_state

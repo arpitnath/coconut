@@ -365,6 +365,13 @@ fn default_client_capabilities() -> ClientCapabilities {
                 related_information: Some(true),
                 ..Default::default()
             }),
+            document_symbol: Some(lsp_types::DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            call_hierarchy: Some(lsp_types::CallHierarchyClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
             ..Default::default()
         }),
         ..Default::default()

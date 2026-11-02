@@ -120,6 +120,22 @@ impl DataSourceStore {
                 );
             }
 
+            #[cfg(not(target_family = "wasm"))]
+            if !is_shared_session_viewer {
+                let symbols_data_source =
+                    ctx.add_model(|ctx| super::symbols::SymbolDataSource::new(ctx));
+                mixer.add_async_source(
+                    symbols_data_source,
+                    HashSet::from([QueryFilter::Code]),
+                    AddAsyncSourceOptions {
+                        debounce_interval: Some(std::time::Duration::from_millis(60)),
+                        run_in_zero_state: false,
+                        run_when_unfiltered: false,
+                    },
+                    ctx,
+                );
+            }
+
             // Add conversation search if AI is enabled
             if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
                 mixer.add_sync_source(

@@ -40,6 +40,8 @@ use warpui::{
 };
 
 use crate::code::icon_from_file_path;
+#[cfg(not(target_family = "wasm"))]
+use crate::code::multi_buffer::{MatchSpan, MultiBufferEvent, MultiBufferView};
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::editor::{
     EditorOptions, EditorView, Event as EditorEvent, InteractionState,
@@ -149,6 +151,27 @@ pub enum Event {
         line_number: u32,
         column_num: Option<usize>,
     },
+    /// A search started; its excerpts stream into this view.
+    #[cfg(not(target_family = "wasm"))]
+    ShowResults(ViewHandle<MultiBufferView>),
+}
+
+/// The excerpt span of one match: its 0-based line, column and char length.
+#[cfg(not(target_family = "wasm"))]
+fn match_span(item: &GlobalSearchMatch) -> MatchSpan {
+    let len = item
+        .submatches
+        .first()
+        .and_then(|sub| {
+            item.line_text
+                .get(sub.byte_start.as_usize()..sub.byte_end.as_usize())
+        })
+        .map_or(0, |text| text.chars().count());
+    MatchSpan {
+        line: (item.line_number as usize).saturating_sub(1),
+        column: item.column_num.unwrap_or(1).saturating_sub(1),
+        len,
+    }
 }
 
 enum SelectionDirection {
@@ -351,6 +374,11 @@ pub struct GlobalSearchView {
     exclude_editor: ViewHandle<EditorView>,
     /// Set when a glob field changed, so the next debounced run is not skipped.
     globs_changed: bool,
+    /// The results as excerpts, shown as a tab in the Editor view.
+    #[cfg(not(target_family = "wasm"))]
+    results: Option<ViewHandle<MultiBufferView>>,
+    /// Whether the current search has delivered its first excerpt.
+    first_result_logged: bool,
 }
 
 impl Entity for GlobalSearchView {
@@ -765,6 +793,53 @@ impl GlobalSearchView {
             include_editor,
             exclude_editor,
             globs_changed: false,
+            #[cfg(not(target_family = "wasm"))]
+            results: None,
+            first_result_logged: false,
+        }
+    }
+
+    /// The results view, created on first use; re-running from it re-runs this search.
+    #[cfg(not(target_family = "wasm"))]
+    fn results_view(&mut self, ctx: &mut ViewContext<Self>) -> ViewHandle<MultiBufferView> {
+        if let Some(results) = &self.results {
+            return results.clone();
+        }
+        let results = ctx.add_typed_action_view(|ctx| MultiBufferView::new("Search", ctx));
+        ctx.subscribe_to_view(&results, |me, _, event, ctx| {
+            if let MultiBufferEvent::Requery = event {
+                me.rerun_search_from_query(ctx, true);
+            }
+        });
+        self.results = Some(results.clone());
+        results
+    }
+
+    /// Adds `items` to the results view as excerpts, one call per run of matches in one file.
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))]
+    fn push_results(&mut self, items: &[GlobalSearchMatch], ctx: &mut ViewContext<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(results) = self.results.clone() else {
+                return;
+            };
+            if items.is_empty() {
+                return;
+            }
+            if !self.first_result_logged
+                && let Some(started) = self.search_started_at
+            {
+                self.first_result_logged = true;
+                log::info!(
+                    "[Global search] first results after {:?}",
+                    started.elapsed()
+                );
+            }
+            results.update(ctx, |results, ctx| {
+                for run in items.chunk_by(|a, b| a.location == b.location) {
+                    results.add_matches(run[0].location.clone(), run.iter().map(match_span), ctx);
+                }
+            });
         }
     }
 
@@ -1038,6 +1113,26 @@ impl GlobalSearchView {
 
                 self.is_search_in_progress = true;
                 self.reset_search_state(false);
+                self.first_result_logged = false;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let results = self.results_view(ctx);
+                    let title = format!(
+                        "Search: {}",
+                        self.last_searched_pattern.as_deref().unwrap_or_default()
+                    );
+                    let roots = self
+                        .search_roots
+                        .iter()
+                        .filter_map(|root| root.to_local_path().map(Path::to_path_buf))
+                        .collect();
+                    results.update(ctx, |results, ctx| {
+                        results.clear(title, ctx);
+                        results.set_roots(roots);
+                        results.set_in_progress(true, ctx);
+                    });
+                    ctx.emit(Event::ShowResults(results));
+                }
                 ctx.notify();
             }
             GlobalSearchEvent::Progress { search_id, result } => {
@@ -1046,6 +1141,7 @@ impl GlobalSearchView {
                 }
 
                 self.apply_progress_item(result.clone(), ctx);
+                self.push_results(std::slice::from_ref(result), ctx);
                 ctx.notify();
             }
             GlobalSearchEvent::ProgressBatch { search_id, items } => {
@@ -1053,13 +1149,16 @@ impl GlobalSearchView {
                     return;
                 }
 
+                let mut applied = 0;
                 for item in items {
                     self.apply_progress_item(item.clone(), ctx);
+                    applied += 1;
 
                     if self.capped_matches {
                         break;
                     }
                 }
+                self.push_results(&items[..applied], ctx);
                 ctx.notify();
             }
             GlobalSearchEvent::Completed {
@@ -1077,7 +1176,16 @@ impl GlobalSearchView {
                 self.total_match_count = *total_match_count;
                 self.capped_matches |= capped;
 
-                self.search_started_at = None;
+                if let Some(started) = self.search_started_at.take() {
+                    log::info!(
+                        "[Global search] {total_match_count} matches in {:?}",
+                        started.elapsed()
+                    );
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(results) = &self.results {
+                    results.update(ctx, |results, ctx| results.set_in_progress(false, ctx));
+                }
                 ctx.notify();
             }
             GlobalSearchEvent::Failed { search_id, error } => {

@@ -965,6 +965,74 @@ impl LspServerModel {
                 .await
         })
     }
+
+    /// `textDocument/documentSymbol` for `path`.
+    pub fn document_symbols(
+        &self,
+        path: PathBuf,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::DocumentSymbolResponse>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move { service.text_document().document_symbols(&path).await })
+    }
+
+    /// `workspace/symbol` for `query`.
+    pub fn workspace_symbols(
+        &self,
+        query: String,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::WorkspaceSymbolResponse>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move { service.text_document().workspace_symbols(query).await })
+    }
+
+    /// `textDocument/prepareCallHierarchy` at `position` in `path`.
+    pub fn prepare_call_hierarchy(
+        &self,
+        path: PathBuf,
+        position: Location,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyItem>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .prepare_call_hierarchy(&path, position.into_lsp())
+                .await?
+                .unwrap_or_default())
+        })
+    }
+
+    /// `callHierarchy/incomingCalls` for `item`.
+    pub fn incoming_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyIncomingCall>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .incoming_calls(item)
+                .await?
+                .unwrap_or_default())
+        })
+    }
+
+    /// `callHierarchy/outgoingCalls` for `item`.
+    pub fn outgoing_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyOutgoingCall>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .outgoing_calls(item)
+                .await?
+                .unwrap_or_default())
+        })
+    }
 }
 
 impl Entity for LspServerModel {
