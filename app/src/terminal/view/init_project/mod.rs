@@ -4,7 +4,7 @@ pub mod model;
 use std::path::{Path, PathBuf};
 
 use ai::index::full_source_code_embedding::manager::CodebaseIndexManager;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp_server_selector::{LSPServerInfo, create_lsp_server_selector};
 pub use model::{InitProjectModel, InitProjectModelEvent, InitStepKind};
 use model::{InitStepData, InitStepStatus};
@@ -60,8 +60,8 @@ pub enum CodebaseIndexingResult {
 /// Result of the language servers step
 pub enum LanguageServersResult {
     Accepted {
-        enabled_servers: Vec<LSPServerType>,
-        servers_to_install: Vec<LSPServerType>,
+        enabled_servers: Vec<ServerId>,
+        servers_to_install: Vec<ServerId>,
     },
     Skipped,
 }
@@ -952,7 +952,7 @@ impl InitStepBlock {
     }
 
     fn spawn_server_installation(
-        server_type: LSPServerType,
+        server_type: ServerId,
         repo_root: PathBuf,
         path_env_var: Option<String>,
         model: ModelHandle<InitProjectModel>,
@@ -980,7 +980,7 @@ impl InitStepBlock {
                         toast_stack.add_ephemeral_toast(
                             DismissibleToast::success(format!(
                                 "{} installed and enabled successfully.",
-                                server_type.binary_name()
+                                server_type.as_str()
                             )),
                             window_id,
                             ctx,
@@ -996,7 +996,7 @@ impl InitStepBlock {
                         toast_stack.add_ephemeral_toast(
                             DismissibleToast::error(format!(
                                 "Failed to install {}: {e}",
-                                server_type.binary_name()
+                                server_type.as_str()
                             )),
                             window_id,
                             ctx,
@@ -1091,7 +1091,7 @@ impl TypedActionView for InitStepBlock {
                 if !servers_to_install.is_empty() {
                     let window_id = ctx.window_id();
                     let server_names: Vec<_> =
-                        servers_to_install.iter().map(|s| s.binary_name()).collect();
+                        servers_to_install.iter().map(|s| s.as_str()).collect();
                     ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
                         toast_stack.add_ephemeral_toast(
                             DismissibleToast::default(format!(

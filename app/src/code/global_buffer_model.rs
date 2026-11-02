@@ -1336,6 +1336,14 @@ impl GlobalBufferModel {
         LspManagerModel::as_ref(ctx).server_for_path(path, ctx)
     }
 
+    fn lsp_servers_for_path(
+        &self,
+        path: &Path,
+        ctx: &mut ModelContext<Self>,
+    ) -> Vec<ModelHandle<LspServerModel>> {
+        LspManagerModel::as_ref(ctx).servers_for_path(path, ctx)
+    }
+
     fn log_lsp_sync_debug(&self, path: &Path, message: String, ctx: &mut ModelContext<Self>) {
         if cfg!(debug_assertions)
             && let Some(server) = self.lsp_server_for_path(path, ctx)
@@ -1404,27 +1412,38 @@ impl GlobalBufferModel {
         buffer_version: BufferVersion,
         ctx: &mut ModelContext<Self>,
     ) {
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.open_or_sync_document_with_server(&lsp_server, &buffer, path, buffer_version, ctx);
+        }
+    }
+
+    fn open_or_sync_document_with_server(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        buffer: &ModelHandle<Buffer>,
+        path: &Path,
+        buffer_version: BufferVersion,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         let current_version = buffer_version.as_usize();
-
-        let Some(lsp_server) = &self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
 
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
             return;
         };
 
-        let content = buffer.as_ref(ctx).text_with_line_ending().into_string();
-
-        let lsp_already_has_document = lsp_server
+        let last_synced = lsp_server
             .as_ref(ctx)
             .last_synced_version(&path_buf)
             .ok()
-            .flatten()
-            .is_some();
+            .flatten();
+        if last_synced == Some(current_version) {
+            return;
+        }
 
-        if lsp_already_has_document {
+        let content = buffer.as_ref(ctx).text_with_line_ending().into_string();
+
+        if last_synced.is_some() {
             // Buffer was recreated but LSP still has the document open.
             // Send a full-content didChange to resync.
             lsp_server.as_ref(ctx).log_to_server_log(
@@ -1473,10 +1492,17 @@ impl GlobalBufferModel {
 
     /// Sends `didClose` to the LSP server for the given path, if the document is open.
     fn close_document_with_lsp(&mut self, path: &Path, ctx: &mut ModelContext<Self>) {
-        let Some(lsp_server) = self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.close_document_with_server(&lsp_server, path, ctx);
+        }
+    }
 
+    fn close_document_with_server(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        path: &Path,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         if !lsp_server
             .as_ref(ctx)
@@ -1550,12 +1576,32 @@ impl GlobalBufferModel {
         previous_version: Option<usize>,
         ctx: &mut ModelContext<Self>,
     ) {
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.notify_server_of_content_change(
+                &lsp_server,
+                &buffer,
+                deltas,
+                path,
+                buffer_version,
+                previous_version,
+                ctx,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify_server_of_content_change(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        buffer: &ModelHandle<Buffer>,
+        deltas: &[PreciseDelta],
+        path: &Path,
+        buffer_version: BufferVersion,
+        previous_version: Option<usize>,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         let current_version = buffer_version.as_usize();
-
-        let Some(lsp_server) = &self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
 
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
             return;

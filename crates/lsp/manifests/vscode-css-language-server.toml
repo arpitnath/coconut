@@ -1,0 +1,18 @@
+id = "vscode-css-language-server"
+name = "VS Code CSS Language Server"
+languages = ["css"]
+command = "vscode-css-language-server"
+args = ["--stdio"]
+version_arg = "none"
+root_markers = ["package.json"]
+priority = 10
+
+[initialization_options]
+provideFormatter = true
+
+[install]
+kind = "npm"
+packages = ["vscode-langservers-extracted"]
+
+[settings.css]
+validate = true

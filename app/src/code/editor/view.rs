@@ -981,17 +981,6 @@ impl CodeEditorView {
         ))
     }
 
-    /// The viewport width in pixels, including the gutter, matching `character_bounds_in_viewport`.
-    pub fn viewport_width(&self, app: &AppContext) -> f32 {
-        let render_state = self.model.as_ref(app).render_state().as_ref(app);
-        let gutter = if self.display_options.show_line_numbers {
-            super::element::GUTTER_WIDTH
-        } else {
-            0.0
-        };
-        render_state.viewport().width().as_f32() + gutter
-    }
-
     /// Returns the current viewport height in pixels, or None if not yet laid out.
     pub fn viewport_height(&self, app: &AppContext) -> Option<f32> {
         let render_state = self.model.as_ref(app).render_state().as_ref(app);
@@ -2275,6 +2264,38 @@ impl CodeEditorView {
         let cursor = self.cursor_head_offset(ctx);
         let request = self.code_actions.begin_request(cursor);
         ctx.emit(CodeEditorEvent::CodeActionsRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_code_actions(
+        &mut self,
+        request: &CodeActionsRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let request = self.code_actions.begin_request(request.cursor);
+        ctx.emit(CodeEditorEvent::CodeActionsRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_signature_help(
+        &mut self,
+        request: &SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let request = self
+            .signature_help
+            .begin_request(request.cursor, request.trigger_character.clone());
+        ctx.emit(CodeEditorEvent::SignatureHelpRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_completions(&mut self, request: &CompletionRequest, ctx: &mut ViewContext<Self>) {
+        self.request_completions(
+            request.anchor,
+            request.cursor,
+            request.trigger_character.clone(),
+            ctx,
+        );
     }
 
     /// Delivers the server's answer to a code actions request this editor emitted.

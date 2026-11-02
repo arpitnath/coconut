@@ -26,7 +26,7 @@ use ai::project_context::model::ProjectRulePath;
 use ai::workspace::WorkspaceMetadata as CodeWorkspaceMetadata;
 use chrono::{DateTime, Local, Utc};
 use instant::Instant;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 #[cfg(any(feature = "local_fs", feature = "integration_tests"))]
 pub use sqlite::database_file_path_for_current_scope;
 // Only re-exported for integration tests (via `integration_testing::persistence`);
@@ -298,7 +298,7 @@ pub struct PersistedData {
     pub ai_queries: Vec<PersistedAIInput>,
     pub nld_prompts: Vec<(String, DateTime<Local>)>,
     pub codebase_indices: Vec<CodeWorkspaceMetadata>,
-    pub workspace_language_servers: HashMap<PathBuf, HashMap<LSPServerType, EnablementState>>,
+    pub workspace_language_servers: HashMap<PathBuf, HashMap<ServerId, EnablementState>>,
     pub multi_agent_conversations: Vec<AgentConversation>,
     pub projects: Vec<Project>,
     pub project_rules: Vec<ProjectRulePath>,
@@ -488,7 +488,7 @@ pub enum ModelEvent {
     },
     UpsertWorkspaceLanguageServer {
         workspace_path: PathBuf,
-        lsp_type: LSPServerType,
+        lsp_type: ServerId,
         enabled: EnablementState,
     },
     UpdateBlockAgentViewVisibility {

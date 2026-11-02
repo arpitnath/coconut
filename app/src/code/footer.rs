@@ -1,21 +1,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp::{
     LanguageId, LanguageServerId, LspManagerModel, LspManagerModelEvent, LspServerModel,
     LspState as LspModelState,
 };
 use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
-#[cfg(feature = "local_fs")]
-use repo_metadata::repositories::DetectedRepositories;
 use warp_core::ui::Icon;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
 use warp_core::ui::theme::{AnsiColorIdentifier, Fill as ThemeFill, WarpTheme};
-#[cfg(feature = "local_fs")]
-use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::elements::{
     Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
     Dismiss, Empty, Fill, Flex, Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle,
@@ -54,6 +50,7 @@ struct SingleFileMouseStates {
     stop_server: MouseStateHandle,
     start_server: MouseStateHandle,
     remove_server: MouseStateHandle,
+    reinstall_server: MouseStateHandle,
 }
 
 #[derive(Default)]
@@ -137,14 +134,17 @@ pub enum CodeFooterViewAction {
     RunTabConfigSkill,
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     OpenLogs,
+    /// Actions on the server at this index of the footer's servers.
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
-    RestartServer,
+    RestartServer(usize),
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
-    StopServer,
+    StopServer(usize),
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
-    StartServer,
+    StartServer(usize),
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
-    RemoveServer,
+    RemoveServer(usize),
+    #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
+    ReinstallServer(usize),
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     RestartAllServers,
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
@@ -202,6 +202,8 @@ pub struct CodeFooterView {
     lsp_servers: Vec<WeakModelHandle<LspServerModel>>,
     /// Tracks the server IDs we've already subscribed to, so we don't duplicate subscriptions.
     subscribed_server_ids: Vec<LanguageServerId>,
+    /// Per-server menu mouse states, parallel to `lsp_servers`. Used in SingleFile mode.
+    server_mouse_states: Vec<SingleFileMouseStates>,
     lsp_status_button: ViewHandle<ActionButton>,
     enable_lsp_button: Option<ViewHandle<ActionButton>>,
     tab_config_skill_button: Option<ViewHandle<ActionButton>>,
@@ -217,7 +219,7 @@ pub struct CodeFooterView {
 /// already started) can never clobber a live server's `Ready` status.
 #[derive(Debug, Default)]
 struct LspRepoStatuses {
-    inner: HashMap<LSPServerType, LspRepoStatus>,
+    inner: HashMap<ServerId, LspRepoStatus>,
 }
 
 impl LspRepoStatuses {
@@ -228,7 +230,7 @@ impl LspRepoStatuses {
     /// Otherwise `proposed` is used as-is.
     fn update_status(
         &mut self,
-        server_type: LSPServerType,
+        server_type: ServerId,
         proposed: LspRepoStatus,
         lsp_servers: &[WeakModelHandle<LspServerModel>],
         app: &AppContext,
@@ -250,7 +252,7 @@ impl LspRepoStatuses {
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    fn contains_key(&self, server_type: &LSPServerType) -> bool {
+    fn contains_key(&self, server_type: &ServerId) -> bool {
         self.inner.contains_key(server_type)
     }
 
@@ -346,6 +348,7 @@ impl CodeFooterView {
                 mode: FooterMode::TabConfig { path },
                 lsp_servers: Vec::new(),
                 subscribed_server_ids: Vec::new(),
+                server_mouse_states: Vec::new(),
                 lsp_status_button,
                 enable_lsp_button: None,
                 tab_config_skill_button: Some(tab_config_skill_button),
@@ -359,12 +362,12 @@ impl CodeFooterView {
             return footer;
         }
 
-        let server_type = LanguageId::from_path(&path).and_then(lsp::server_type_for);
+        let server_type = LanguageId::from_path(&path).and_then(lsp::server_for);
 
         // Create a button that dispatches EnableLSP action
         // The action handler will check lsp_repo_status to decide whether to install first
         let enable_lsp_button = server_type.map(|st| {
-            let label = format!("Enable {}", st.binary_name());
+            let label = format!("Enable {}", st.as_str());
             ctx.add_typed_action_view(|_ctx| {
                 ActionButton::new(label, NakedTheme)
                     .with_size(ButtonSize::Small)
@@ -405,7 +408,7 @@ impl CodeFooterView {
                 };
 
                 let Some(current_server_type) =
-                    LanguageId::from_path(path).and_then(lsp::server_type_for)
+                    LanguageId::from_path(path).and_then(lsp::server_for)
                 else {
                     return;
                 };
@@ -442,6 +445,7 @@ impl CodeFooterView {
             },
             lsp_servers: Vec::new(),
             subscribed_server_ids: Vec::new(),
+            server_mouse_states: Vec::new(),
             is_lsp_menu_open: false,
             lsp_status_button,
             enable_lsp_button,
@@ -576,6 +580,7 @@ impl CodeFooterView {
             },
             lsp_servers: Vec::new(),
             subscribed_server_ids: Vec::new(),
+            server_mouse_states: Vec::new(),
             is_lsp_menu_open: false,
             lsp_status_button,
             enable_lsp_button: None,
@@ -651,10 +656,10 @@ impl CodeFooterView {
     fn button_label_for_status(status: &LspRepoStatus) -> Option<String> {
         match status {
             LspRepoStatus::DisabledAndNotInstalled { server_type } => {
-                Some(format!("Install {}", server_type.binary_name()))
+                Some(format!("Install {}", server_type.as_str()))
             }
             LspRepoStatus::DisabledAndInstalled { server_type } => {
-                Some(format!("Enable {}", server_type.binary_name()))
+                Some(format!("Enable {}", server_type.as_str()))
             }
             _ => None,
         }
@@ -688,18 +693,12 @@ impl CodeFooterView {
         file_path: &std::path::Path,
         ctx: &mut ViewContext<Self>,
     ) -> LspRepoStatus {
-        let server_type = LanguageId::from_path(file_path).and_then(lsp::server_type_for);
+        let server_type = LanguageId::from_path(file_path).and_then(lsp::server_for);
         let Some(server_type) = server_type else {
             return LspRepoStatus::CheckingForInstallation;
         };
 
-        let repo_root = DetectedRepositories::handle(ctx)
-            .as_ref(ctx)
-            .get_root_for_path(&LocalOrRemotePath::Local(file_path.to_path_buf()))
-            .and_then(|r| r.to_local_path().map(std::path::Path::to_path_buf))
-            .or_else(|| file_path.parent().map(|p| p.to_path_buf()));
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = crate::code::format_service::lsp_root_for(file_path, ctx) else {
             return LspRepoStatus::CheckingForInstallation;
         };
 
@@ -734,19 +733,24 @@ impl CodeFooterView {
         }
     }
 
-    /// Subscribes to a single server's events and adds it. Used in SingleFile mode.
+    /// Subscribes to one of the file's servers and adds it. Used in SingleFile mode.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn subscribe_to_server_events(
         &mut self,
         lsp_server: &ModelHandle<LspServerModel>,
         ctx: &mut ViewContext<Self>,
     ) {
+        let server_id = lsp_server.as_ref(ctx).id();
+        if self.subscribed_server_ids.contains(&server_id) {
+            return;
+        }
         ctx.subscribe_to_model(lsp_server, |_, _, _, ctx| {
             ctx.notify();
         });
 
-        self.lsp_servers = vec![lsp_server.downgrade()];
-        self.subscribed_server_ids = vec![lsp_server.as_ref(ctx).id()];
+        self.lsp_servers.push(lsp_server.downgrade());
+        self.subscribed_server_ids.push(server_id);
+        self.server_mouse_states.push(Default::default());
         if let FooterMode::SingleFile {
             lsp_repo_status, ..
         } = &mut self.mode
@@ -760,14 +764,32 @@ impl CodeFooterView {
         ctx.notify();
     }
 
-    /// Clears the server subscription when a server is removed from the manager.
-    /// This resets the footer to the "no server" state and kicks off installation detection.
-    /// Used in SingleFile mode.
+    /// Drops a server removed from the manager. Once none is left, the footer returns to the
+    /// "no server" state and kicks off installation detection. Used in SingleFile mode.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub fn clear_server_subscription(&mut self, ctx: &mut ViewContext<Self>) {
-        self.lsp_servers.clear();
-        self.subscribed_server_ids.clear();
+    pub fn clear_server_subscription(
+        &mut self,
+        server_id: LanguageServerId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(index) = self
+            .subscribed_server_ids
+            .iter()
+            .position(|id| *id == server_id)
+        {
+            self.subscribed_server_ids.remove(index);
+            if index < self.lsp_servers.len() {
+                self.lsp_servers.remove(index);
+            }
+            if index < self.server_mouse_states.len() {
+                self.server_mouse_states.remove(index);
+            }
+        }
         self.is_lsp_menu_open = false;
+        if !self.subscribed_server_ids.is_empty() {
+            ctx.notify();
+            return;
+        }
 
         self.lsp_status_button.update(ctx, |button, ctx| {
             button.set_disabled(true, ctx);
@@ -848,12 +870,20 @@ impl CodeFooterView {
             .finish()
     }
 
+    /// The server's name and root, with its status below when it is not simply available.
     fn render_server_row(server: &LspServerModel, appearance: &Appearance) -> Box<dyn Element> {
         let render_status = LSPServerRenderStatus::render_status(Some(server));
-        let failed_error = match server.state() {
-            LspModelState::Failed { error } => Some(error.clone()),
-            _ => None,
+        let status = match render_status {
+            LSPServerRenderStatus::Available => None,
+            LSPServerRenderStatus::Busy
+            | LSPServerRenderStatus::Failed
+            | LSPServerRenderStatus::Stopped => Some(server.status_text()),
         };
+        let root = server
+            .initial_workspace()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| server.initial_workspace().display().to_string());
 
         let background = appearance.theme().surface_2();
         let mut text_col = Flex::column()
@@ -861,12 +891,12 @@ impl CodeFooterView {
             .with_child(
                 appearance
                     .ui_builder()
-                    .span(server.server_name())
+                    .span(format!("{} · {root}", server.display_name()))
                     .build()
                     .finish(),
             );
 
-        if let Some(error) = failed_error.filter(|e| !e.trim().is_empty()) {
+        if let Some(error) = status.filter(|e| !e.trim().is_empty()) {
             text_col.add_child(
                 appearance
                     .ui_builder()
@@ -943,70 +973,77 @@ impl CodeFooterView {
         .finish()
     }
 
-    /// Renders the menu for SingleFile mode (single server detail + per-server actions).
-    fn render_single_server_menu(
+    /// Renders the menu for SingleFile mode: each of the file's servers with its root, status and
+    /// actions.
+    fn render_single_file_menu(
         &self,
-        model: &LspServerModel,
         mouse_states: &SingleFileMouseStates,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
-        let title = PersistedWorkspace::as_ref(app)
-            .root_for_workspace(self.mode.path())
-            .and_then(|path| path.file_name())
-            .and_then(|directory_name| directory_name.to_str().map(|s| s.to_string()))
-            .unwrap_or("unknown workspace".to_string());
-
         let background = appearance.theme().surface_2();
+        let mut col = Flex::column().with_child(Self::render_menu_title(
+            "Language servers".to_string(),
+            background,
+            appearance,
+        ));
 
-        let mut col = Flex::column()
-            .with_child(Self::render_menu_title(title, background, appearance))
-            .with_child(
+        for (index, weak) in self.lsp_servers.iter().enumerate() {
+            let (Some(server), Some(server_mouse_states)) =
+                (weak.upgrade(app), self.server_mouse_states.get(index))
+            else {
+                continue;
+            };
+            let model = server.as_ref(app);
+            col.add_child(
                 Container::new(Self::render_server_row(model, appearance))
                     .with_vertical_padding(4.)
                     .with_horizontal_padding(16.)
                     .finish(),
             );
-
-        // Add separator and action items based on server status
-        let render_status = LSPServerRenderStatus::render_status(Some(model));
-        let has_actions = matches!(
-            render_status,
-            LSPServerRenderStatus::Available
-                | LSPServerRenderStatus::Stopped
-                | LSPServerRenderStatus::Failed
-        );
-        if has_actions {
-            col.add_child(Self::render_menu_separator(appearance));
+            match LSPServerRenderStatus::render_status(Some(model)) {
+                LSPServerRenderStatus::Available => {
+                    col.add_child(Self::render_restart_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                    col.add_child(Self::render_stop_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                }
+                LSPServerRenderStatus::Stopped => {
+                    col.add_child(Self::render_start_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                }
+                LSPServerRenderStatus::Failed => {
+                    col.add_child(Self::render_restart_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                    col.add_child(Self::render_reinstall_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                    col.add_child(Self::render_remove_server_menu_item(
+                        index,
+                        server_mouse_states,
+                        appearance,
+                    ));
+                }
+                LSPServerRenderStatus::Busy => {}
+            }
         }
 
-        if matches!(render_status, LSPServerRenderStatus::Available) {
-            col.add_child(Self::render_open_logs_menu_item(mouse_states, appearance));
-            col.add_child(Self::render_restart_server_menu_item(
-                mouse_states,
-                appearance,
-            ));
-            col.add_child(Self::render_stop_server_menu_item(mouse_states, appearance));
-        }
-
-        if matches!(render_status, LSPServerRenderStatus::Stopped) {
-            col.add_child(Self::render_start_server_menu_item(
-                mouse_states,
-                appearance,
-            ));
-        }
-
-        if matches!(render_status, LSPServerRenderStatus::Failed) {
-            col.add_child(Self::render_open_logs_menu_item(mouse_states, appearance));
-            col.add_child(Self::render_restart_server_menu_item(
-                mouse_states,
-                appearance,
-            ));
-            col.add_child(Self::render_remove_server_menu_item(
-                mouse_states,
-                appearance,
-            ));
-        }
+        col.add_child(Self::render_menu_separator(appearance));
+        col.add_child(Self::render_open_logs_menu_item(mouse_states, appearance));
 
         Self::wrap_menu_in_dismiss(col, appearance)
     }
@@ -1177,6 +1214,7 @@ impl CodeFooterView {
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn render_restart_server_menu_item(
+        index: usize,
         mouse_states: &SingleFileMouseStates,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
@@ -1193,12 +1231,13 @@ impl CodeFooterView {
                     .finish()
             },
             "Restart server",
-            CodeFooterViewAction::RestartServer,
+            CodeFooterViewAction::RestartServer(index),
         )
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn render_stop_server_menu_item(
+        index: usize,
         mouse_states: &SingleFileMouseStates,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
@@ -1216,12 +1255,13 @@ impl CodeFooterView {
                     .finish()
             },
             "Stop server",
-            CodeFooterViewAction::StopServer,
+            CodeFooterViewAction::StopServer(index),
         )
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn render_start_server_menu_item(
+        index: usize,
         mouse_states: &SingleFileMouseStates,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
@@ -1238,12 +1278,37 @@ impl CodeFooterView {
                     .finish()
             },
             "Start server",
-            CodeFooterViewAction::StartServer,
+            CodeFooterViewAction::StartServer(index),
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn render_reinstall_server_menu_item(
+        index: usize,
+        mouse_states: &SingleFileMouseStates,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let background = theme.surface_2();
+        let text_color: ColorU = theme.main_text_color(background).into();
+
+        Self::render_menu_item(
+            appearance,
+            mouse_states.reinstall_server.clone(),
+            move || {
+                Icon::Download
+                    .to_warpui_icon(ThemeFill::Solid(text_color))
+                    .finish()
+            },
+            "Reinstall server",
+            CodeFooterViewAction::ReinstallServer(index),
         )
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn render_remove_server_menu_item(
+        index: usize,
         mouse_states: &SingleFileMouseStates,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
@@ -1260,7 +1325,7 @@ impl CodeFooterView {
                     .finish()
             },
             "Remove server",
-            CodeFooterViewAction::RemoveServer,
+            CodeFooterViewAction::RemoveServer(index),
         )
     }
 
@@ -1424,8 +1489,7 @@ impl CodeFooterView {
         let menu = match &self.mode {
             FooterMode::TabConfig { .. } => return indicator,
             FooterMode::SingleFile { mouse_states, .. } => {
-                let server = live[0].as_ref(app);
-                self.render_single_server_menu(server, mouse_states, appearance, app)
+                self.render_single_file_menu(mouse_states, appearance, app)
             }
             FooterMode::Workspace { mouse_states, .. } => {
                 self.render_workspace_menu(mouse_states, appearance, app)
@@ -1472,6 +1536,9 @@ impl CodeFooterView {
     /// Returns a status message for a single server, if any.
     fn server_status_message(server: &LspServerModel) -> Option<String> {
         match server.state() {
+            LspModelState::Starting if server.is_reinstalling() => {
+                Some(format!("{}: reinstalling", server.display_name()))
+            }
             LspModelState::Available { .. } | LspModelState::Starting => server
                 .latest_progress_update()
                 .map(|update| update.to_display_message())
@@ -1480,7 +1547,11 @@ impl CodeFooterView {
             LspModelState::Stopped { .. } | LspModelState::Stopping { .. } => {
                 Some(format!("{}: stopped", server.server_name()))
             }
-            LspModelState::Failed { .. } => Some(format!("{}: error", server.server_name())),
+            LspModelState::Failed { .. } => Some(format!(
+                "{}: {}",
+                server.display_name(),
+                server.status_text()
+            )),
         }
     }
 
@@ -1536,9 +1607,13 @@ impl CodeFooterView {
             // Check for any failed server first
             for server in &live {
                 let server_ref = server.as_ref(app);
-                if let LspModelState::Failed { error } = server_ref.state() {
+                if let LspModelState::Failed { .. } = server_ref.state() {
                     return (
-                        Some(format!("{}: {error}", server_ref.server_name())),
+                        Some(format!(
+                            "{}: {}",
+                            server_ref.display_name(),
+                            server_ref.status_text()
+                        )),
                         false,
                     );
                 }
@@ -1609,7 +1684,7 @@ impl CodeFooterView {
                         true,
                     ),
                     LspRepoStatus::Installing { server_type } => (
-                        Some(format!("Installing {}...", server_type.binary_name())),
+                        Some(format!("Installing {}...", server_type.as_str())),
                         false,
                     ),
                 },
@@ -1639,7 +1714,7 @@ impl CodeFooterView {
                 for status in lsp_repo_statuses.values() {
                     if let LspRepoStatus::Installing { server_type } = status {
                         return (
-                            Some(format!("Installing {}...", server_type.binary_name())),
+                            Some(format!("Installing {}...", server_type.as_str())),
                             false,
                         );
                     }
@@ -1671,11 +1746,11 @@ pub enum CodeFooterViewEvent {
     },
     EnableLSP {
         path: PathBuf,
-        server_type: Option<LSPServerType>,
+        server_type: Option<ServerId>,
     },
     InstallAndEnableLSP {
         path: PathBuf,
-        server_type: Option<LSPServerType>,
+        server_type: Option<ServerId>,
     },
     OpenLogs {
         path: PathBuf,
@@ -1845,36 +1920,37 @@ impl TypedActionView for CodeFooterView {
                 });
                 ctx.notify();
             }
-            CodeFooterViewAction::RestartServer => {
+            CodeFooterViewAction::RestartServer(index) => {
                 self.is_lsp_menu_open = false;
-                if let Some(server) = self.lsp_servers.first().and_then(|w| w.upgrade(ctx)) {
-                    ctx.emit(CodeFooterViewEvent::RestartServer {
-                        server: server.clone(),
-                    });
+                if let Some(server) = self.lsp_servers.get(*index).and_then(|w| w.upgrade(ctx)) {
+                    ctx.emit(CodeFooterViewEvent::RestartServer { server });
                 }
                 ctx.notify();
             }
-            CodeFooterViewAction::StopServer => {
+            CodeFooterViewAction::StopServer(index) => {
                 self.is_lsp_menu_open = false;
-                if let Some(server) = self.lsp_servers.first().and_then(|w| w.upgrade(ctx)) {
-                    ctx.emit(CodeFooterViewEvent::StopServer {
-                        server: server.clone(),
-                    });
+                if let Some(server) = self.lsp_servers.get(*index).and_then(|w| w.upgrade(ctx)) {
+                    ctx.emit(CodeFooterViewEvent::StopServer { server });
                 }
                 ctx.notify();
             }
-            CodeFooterViewAction::StartServer => {
+            CodeFooterViewAction::StartServer(index) => {
                 self.is_lsp_menu_open = false;
-                if let Some(server) = self.lsp_servers.first().and_then(|w| w.upgrade(ctx)) {
-                    ctx.emit(CodeFooterViewEvent::StartServer {
-                        server: server.clone(),
-                    });
+                if let Some(server) = self.lsp_servers.get(*index).and_then(|w| w.upgrade(ctx)) {
+                    ctx.emit(CodeFooterViewEvent::StartServer { server });
                 }
                 ctx.notify();
             }
-            CodeFooterViewAction::RemoveServer => {
+            CodeFooterViewAction::ReinstallServer(index) => {
                 self.is_lsp_menu_open = false;
-                if let Some(server) = self.lsp_servers.first().and_then(|w| w.upgrade(ctx)) {
+                if let Some(server) = self.lsp_servers.get(*index).and_then(|w| w.upgrade(ctx)) {
+                    server.update(ctx, |server, ctx| server.reinstall(true, ctx));
+                }
+                ctx.notify();
+            }
+            CodeFooterViewAction::RemoveServer(index) => {
+                self.is_lsp_menu_open = false;
+                if let Some(server) = self.lsp_servers.get(*index).and_then(|w| w.upgrade(ctx)) {
                     let workspace_root = server.as_ref(ctx).initial_workspace().to_path_buf();
                     let server_type = server.as_ref(ctx).server_type();
 

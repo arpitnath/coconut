@@ -14,7 +14,9 @@ use lsp_types::{
 };
 use serde_json::Value;
 
-use crate::supported_servers::LSPServerType;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::LanguageServerCandidate;
+use crate::registry::{ServerId, ServerManifest};
 
 /// Result of resolving an LSP server command, including the command and init params.
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,28 +27,12 @@ pub struct ResolvedLspCommand {
 
 pub use language_id::LanguageId;
 
-/// The server that speaks for a language, if any is bundled.
-pub fn server_type_for(language: LanguageId) -> Option<LSPServerType> {
-    Some(match language {
-        LanguageId::Rust => LSPServerType::RustAnalyzer,
-        LanguageId::Go => LSPServerType::GoPls,
-        LanguageId::Python => LSPServerType::Pyright,
-        LanguageId::TypeScript
-        | LanguageId::TypeScriptReact
-        | LanguageId::JavaScript
-        | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
-        LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
-        LanguageId::Json | LanguageId::Css | LanguageId::Markdown | LanguageId::Yaml => {
-            return None;
-        }
-    })
-}
-
 /// Configuration for spawning an LSP server process.
 #[derive(Clone)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct LspServerConfig {
-    server_type: LSPServerType,
+    server_id: ServerId,
+    manifest: ServerManifest,
     initial_workspace: PathBuf,
     /// The local PATH variable set when starting the server. This is needed when the app is started
     /// without a shell based parent process.
@@ -64,7 +50,7 @@ pub struct LspServerConfig {
 impl fmt::Debug for LspServerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LspServerConfig")
-            .field("server_type", &self.server_type)
+            .field("server_id", &self.server_id)
             .field("initial_workspace", &self.initial_workspace)
             .field("path_env_var", &self.path_env_var)
             .field("client_name", &self.client_name)
@@ -76,14 +62,15 @@ impl fmt::Debug for LspServerConfig {
 
 impl LspServerConfig {
     pub fn new(
-        server_type: LSPServerType,
+        server_id: ServerId,
         initial_workspace: PathBuf,
         path_env_var: Option<String>,
         client_name: String,
         client: Arc<http_client::Client>,
     ) -> Self {
         Self {
-            server_type,
+            server_id,
+            manifest: server_id.manifest(),
             initial_workspace,
             path_env_var,
             client_name,
@@ -119,11 +106,24 @@ impl LspServerConfig {
     }
 
     pub(crate) fn server_name(&self) -> String {
-        self.server_type.binary_name().to_string()
+        self.server_id.to_string()
     }
 
-    pub(crate) fn languages(&self) -> Vec<LanguageId> {
-        self.server_type.languages()
+    /// The candidate that installs and locates this server, with the PATH it starts with.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "local_fs"))]
+    pub(crate) fn candidate(&self) -> (crate::ManifestCandidate, crate::CommandBuilder) {
+        (
+            crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone()),
+            crate::CommandBuilder::new(self.path_env_var.clone()),
+        )
+    }
+
+    pub(crate) fn manifest_name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    pub(crate) fn languages(&self) -> &[LanguageId] {
+        &self.manifest.languages
     }
 
     /// Creates the command and init params for the LSP server.
@@ -132,63 +132,70 @@ impl LspServerConfig {
     /// and working on PATH, we use that. Otherwise, we fall back to our custom installation.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn command_and_params(self) -> Result<ResolvedLspCommand> {
-        // PATH takes precedence - only use custom installation if not working on PATH
         let executor = crate::CommandBuilder::new(self.path_env_var.clone());
-        let is_working_on_path = self
-            .server_type
-            .is_working_on_path(&executor, self.client.clone())
-            .await;
+        let candidate = crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone());
+        let is_working_on_path = candidate.is_installed_on_path(&executor).await;
         let custom_binary_config = if is_working_on_path {
-            // Binary works on PATH, don't use custom installation
             #[cfg(feature = "local_fs")]
-            if self.server_type == LSPServerType::TypeScriptLanguageServer {
-                crate::servers::typescript_language_server::TypeScriptLanguageServerCandidate::ensure_bundled_typescript(
-                    self.path_env_var.clone(),
-                );
+            if self.manifest.id == crate::typescript::SERVER_ID {
+                crate::typescript::ensure_bundled_typescript(self.path_env_var.clone());
             }
             None
         } else {
-            // Not working on PATH, check for custom installation
-            self.server_type
+            candidate
                 .find_installed_binary_config(executor.path_env_var())
                 .await
         };
 
-        // Bail early with a clear error instead of attempting to spawn a
-        // binary that doesn't exist (which would fail with a confusing
-        // "No such file or directory" OS error).
         if !is_working_on_path && custom_binary_config.is_none() {
             anyhow::bail!(
                 "{} is not installed. Binary was not found on PATH and no custom installation exists",
-                self.server_type.binary_name()
+                self.manifest.command
             );
         }
 
-        let mut command = self
-            .server_type
-            .create_command(custom_binary_config.clone(), &executor);
+        let mut command = match &custom_binary_config {
+            Some(config) => {
+                let mut command = executor.command(&config.binary_path);
+                command.args(&config.prepend_args);
+                command
+            }
+            None => executor.command(&self.manifest.command),
+        };
+        command.args(&self.manifest.args);
 
-        // Set the working directory to the workspace root. This is required for
-        // LSP servers like rust-analyzer to properly discover the project structure.
+        // Servers like rust-analyzer discover the project from the working directory.
         command.current_dir(&self.initial_workspace);
 
         log::info!(
             "LSP {} starting with custom_binary_config: {:?}",
-            self.server_type.binary_name(),
+            self.server_id,
             custom_binary_config
         );
 
         let mut params = default_init_params(&self.initial_workspace, self.client_name)?;
-        params.initialization_options = self
-            .server_type
-            .initialization_options(&self.initial_workspace);
+        params.initialization_options =
+            initialization_options(&self.manifest, &self.initial_workspace);
 
         Ok(ResolvedLspCommand { command, params })
     }
 
-    pub(crate) fn server_type(&self) -> LSPServerType {
-        self.server_type
+    pub(crate) fn server_id(&self) -> ServerId {
+        self.server_id
     }
+}
+
+/// The manifest's static options, unless a server computes them per workspace.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
+fn initialization_options(manifest: &ServerManifest, workspace: &Path) -> Option<Value> {
+    #[cfg(feature = "local_fs")]
+    if manifest.id == crate::typescript::SERVER_ID
+        && let Some(options) = crate::typescript::initialization_options(workspace)
+    {
+        return Some(options);
+    }
+    manifest.initialization_options.clone()
 }
 
 /// The value at a dotted `section` of `settings`; the whole object without a section, `Null`

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -14,6 +15,17 @@ pub const TRANSPORT_CLOSED_METHOD: &str = "coconut/transportClosed";
 
 /// Longest a single request may take before it is cancelled and fails.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Longest the probe sent after a timeout may go unanswered before the server counts as hung.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Request timeouts in a row after which the server counts as hung.
+const HUNG_AFTER_TIMEOUTS: u32 = 2;
+
+/// Whether `consecutive_timeouts` request timeouts in a row mean the server is hung.
+pub(crate) fn hung_after(consecutive_timeouts: u32) -> bool {
+    consecutive_timeouts >= HUNG_AFTER_TIMEOUTS
+}
 
 use lsp_types::{
     CancelParams, ConfigurationParams, DidChangeConfigurationParams, DidChangeTextDocumentParams,
@@ -54,6 +66,8 @@ pub struct LspService {
     watched_files_registry: Arc<Mutex<WatchedFilesRegistry>>,
     notify_tx: async_channel::Sender<ServerNotificationEvent>,
     settings: Arc<Value>,
+    /// Requests that timed out since the last successful response.
+    consecutive_timeouts: AtomicU32,
     #[cfg(not(target_arch = "wasm32"))]
     logger: Option<SimpleLogger>,
 }
@@ -200,6 +214,7 @@ impl LspService {
             watched_files_registry,
             notify_tx,
             settings,
+            consecutive_timeouts: AtomicU32::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             logger,
         };
@@ -327,7 +342,9 @@ impl LspService {
     }
 
     /// A request that gets no answer is cancelled and fails instead of hanging the caller; a
-    /// server stuck in a long operation reports progress, not silence.
+    /// server stuck in a long operation reports progress, not silence. A server that times out
+    /// twice in a row, or does not answer a probe after a timeout, is killed so it goes through the
+    /// crash restart.
     async fn send_request_internal(&self, method: String, params: Value) -> Result<Value> {
         let request_id = self.jsonrpc_service.next_id();
 
@@ -337,9 +354,18 @@ impl LspService {
 
         let guarded = async move {
             match futures::future::select(Box::pin(request), Timer::after(REQUEST_TIMEOUT)).await {
-                futures::future::Either::Left((result, _)) => result,
+                futures::future::Either::Left((result, _)) => {
+                    if result.is_ok() {
+                        self.consecutive_timeouts.store(0, Ordering::Relaxed);
+                    }
+                    result
+                }
                 futures::future::Either::Right(_) => {
                     self.cancel_request(request_id);
+                    let timeouts = self.consecutive_timeouts.fetch_add(1, Ordering::Relaxed) + 1;
+                    if hung_after(timeouts) || !self.answers_probe().await {
+                        self.kill_hung(&method, timeouts).await;
+                    }
                     Err(anyhow::anyhow!(
                         "{method} timed out after {}s",
                         REQUEST_TIMEOUT.as_secs()
@@ -353,6 +379,43 @@ impl LspService {
                 self.cancel_request(request_id);
             })
             .await
+    }
+
+    /// Sends `workspace/symbol` with an empty query; any answer, even an error, is an answer.
+    async fn answers_probe(&self) -> bool {
+        let request_id = self.jsonrpc_service.next_id();
+        let params = serde_json::to_value(lsp_types::WorkspaceSymbolParams::default())
+            .unwrap_or(Value::Null);
+        let probe = self.jsonrpc_service.send_request(
+            request_id,
+            request::WorkspaceSymbolRequest::METHOD.to_string(),
+            params,
+        );
+        match futures::future::select(Box::pin(probe), Timer::after(PROBE_TIMEOUT)).await {
+            futures::future::Either::Left(_) => true,
+            futures::future::Either::Right(_) => {
+                self.cancel_request(request_id);
+                false
+            }
+        }
+    }
+
+    /// Kills the process; the closed transport then reports it like a crash.
+    async fn kill_hung(&self, method: &str, timeouts: u32) {
+        log::warn!(
+            "Language server stopped answering ({method} timed out, {timeouts} in a row); killing it"
+        );
+        self.log_to_server_log(
+            LspServerLogLevel::Warn,
+            format!("hung: {method} timed out, {timeouts} in a row; killing the server"),
+        );
+        if let Err(e) = self
+            .jsonrpc_service
+            .shutdown(std::time::Duration::ZERO)
+            .await
+        {
+            log::warn!("Failed to kill hung language server: {e}");
+        }
     }
 
     fn send_notification<N: Notification>(&self, params: N::Params) -> Result<()> {
@@ -1084,3 +1147,7 @@ impl<'a> TextDocumentService<'a> {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

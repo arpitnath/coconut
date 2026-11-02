@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use ai::index::full_source_code_embedding::manager::CodebaseIndexManager;
 use ai::project_context::model::ProjectContextModel;
 use enum_iterator::Sequence;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 #[cfg(not(target_family = "wasm"))]
 use repo_metadata::repositories::DetectedRepositories;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -420,7 +420,7 @@ impl InitProjectModel {
         ctx.spawn(
             async move {
                 let mut relevant_servers = Vec::new();
-                for server_type in LSPServerType::all() {
+                for server_type in ServerId::all() {
                     let candidate = server_type.candidate(http_client.clone());
                     let should_suggest = candidate
                         .should_suggest_for_repo(&repo_root, &executor)
@@ -448,7 +448,7 @@ impl InitProjectModel {
                 }
 
                 // Check if already enabled and filter
-                let enabled_server_types: Vec<LSPServerType> = {
+                let enabled_server_types: Vec<ServerId> = {
                     let enabled_lsp_servers =
                         PersistedWorkspace::as_ref(ctx).enabled_lsp_servers(&pwd_path);
 

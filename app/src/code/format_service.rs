@@ -20,6 +20,7 @@ use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
 
 use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::projects::{ProjectsModel, root_for_path};
 use crate::terminal::local_shell::LocalShellState;
 
 /// Generous enough for ESLint's cold start on a large project; anything slower is treated as a
@@ -36,6 +37,23 @@ pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
         .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
         .and_then(|root| PathBuf::try_from(root).ok())
         .or_else(|| path.parent().map(Path::to_path_buf))
+}
+
+/// Root a language server for `path` runs in: the deepest root of a project that contains the
+/// file, otherwise the file's repository, otherwise [`project_root_for`].
+pub fn lsp_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
+    let project_roots: Vec<PathBuf> = ProjectsModel::as_ref(ctx)
+        .projects_by_last_opened()
+        .into_iter()
+        .flat_map(|(_, config)| config.canonical_roots().iter().cloned())
+        .collect();
+    if let Some(index) = root_for_path(&project_roots, path) {
+        return Some(project_roots[index].clone());
+    }
+    DetectedRepositories::as_ref(ctx)
+        .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
+        .and_then(|root| PathBuf::try_from(root).ok())
+        .or_else(|| project_root_for(path, ctx))
 }
 
 /// A file's tools, with the project root and PATH they were resolved against.

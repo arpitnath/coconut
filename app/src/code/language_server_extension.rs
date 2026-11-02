@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use lsp::{HoverContents, LspServerLogLevel, MarkupKind};
+use lsp::{HoverContents, LspCapability, LspServerLogLevel, LspServerModel, MarkupKind};
+use lsp_types::NumberOrString;
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use num_traits::SaturatingSub;
 use string_offset::CharOffset;
@@ -16,12 +17,12 @@ use warpui::elements::{
     CornerRadius, CrossAxisAlignment, Flex, FormattedTextElement, HighlightedHyperlink, Hoverable,
     MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth,
 };
-use warpui::{AppContext, Element, SingletonEntity, ViewContext};
+use warpui::{AppContext, Element, ModelHandle, SingletonEntity, ViewContext};
 
 use super::editor::view::{CodeEditorRenderOptions, CodeEditorView};
 use crate::code::local_code_editor::{
     HOVER_TOOLTIP_MAX_HEIGHT, HOVER_TOOLTIP_MAX_WIDTH, HoverContentSegment, LocalCodeEditorView,
-    LspHoverState,
+    LspHoverState, ReplayableRequest,
 };
 use crate::editor::InteractionState;
 
@@ -247,12 +248,25 @@ impl LocalCodeEditorView {
     /// Compute processed diagnostics (errors and warnings) with their converted offset ranges.
     /// Returns an empty vec if LSP server is not available or there are no diagnostics.
     fn compute_processed_diagnostics(&self, ctx: &ViewContext<Self>) -> Vec<ProcessedDiagnostic> {
-        let Some(lsp_server) = self.lsp_server.as_ref() else {
-            return Vec::new();
-        };
+        let labelled = self.lsp_servers.len() > 1;
+        self.lsp_servers
+            .iter()
+            .flat_map(|server| self.processed_diagnostics_from(server, labelled, ctx))
+            .collect()
+    }
+
+    /// One server's diagnostics for the file; with `labelled`, each message ends with the
+    /// server's name and the diagnostic's code.
+    fn processed_diagnostics_from(
+        &self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        labelled: bool,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<ProcessedDiagnostic> {
         let Some(file_path) = self.file_path() else {
             return Vec::new();
         };
+        let label = lsp_server.as_ref(ctx).display_name();
         let Some(doc_diagnostics) = lsp_server
             .as_ref(ctx)
             .diagnostics_for_path(file_path)
@@ -348,8 +362,18 @@ impl LocalCodeEditorView {
                 let start = start_offset.saturating_sub(&CharOffset::from(1));
                 let end = end_offset.saturating_sub(&CharOffset::from(1));
 
+                let message = match (labelled, &diagnostic.code) {
+                    (false, _) => diagnostic.message.clone(),
+                    (true, Some(NumberOrString::String(code))) => {
+                        format!("{} ({label}/{code})", diagnostic.message)
+                    }
+                    (true, Some(NumberOrString::Number(code))) => {
+                        format!("{} ({label}/{code})", diagnostic.message)
+                    }
+                    (true, None) => format!("{} ({label})", diagnostic.message),
+                };
                 Some(ProcessedDiagnostic {
-                    message: diagnostic.message.clone(),
+                    message,
                     severity,
                     start,
                     end,
@@ -384,79 +408,95 @@ impl LocalCodeEditorView {
             return;
         };
 
-        if self.lsp_server.is_none() {
-            log::warn!("No LSP server available for hover");
+        let mut requested = Vec::new();
+        let mut futures = Vec::new();
+        for server in self.lsp_servers_with(LspCapability::Hover, ctx) {
+            match server
+                .as_ref(ctx)
+                .hover(file_path.to_path_buf(), lsp_position.clone())
+            {
+                Ok(future) => {
+                    requested.push(server);
+                    futures.push(future);
+                }
+                Err(e) => log::warn!("Failed to call lsp.hover: {e}"),
+            }
+        }
+        if futures.is_empty() {
+            log::debug!("No LSP server available for hover");
             return;
         }
-
-        let future = match self
-            .lsp_server
-            .as_ref()
-            .unwrap()
-            .as_ref(ctx)
-            .hover(file_path.to_path_buf(), lsp_position)
-        {
-            Ok(future) => future,
-            Err(e) => {
-                log::warn!("Failed to call lsp.hover: {e}");
-                return;
-            }
-        };
+        self.record_lsp_request(&requested, ReplayableRequest::Hover(offset), ctx);
 
         let abort_handle = ctx
-            .spawn(future, move |me, result, ctx| {
-                // Get diagnostics at the hovered offset from cached processed diagnostics.
-                // We always check for diagnostics, regardless of the LSP hover result.
-                let diagnostics = me.diagnostics_at_offset(offset);
-
-                // Extract hover range and contents from the LSP result (if available).
-                let (hover_range, hover_contents) = match result {
-                    Ok(Some(hover_result)) => (hover_result.range, Some(hover_result.contents)),
-                    _ => (None, None),
-                };
-
-                // Create hover segments if we have non-empty contents.
-                let segments = match hover_contents {
-                    Some(contents) if !contents.is_empty() => {
-                        me.create_hover_content_segments(contents, ctx)
-                    }
-                    _ => Vec::new(),
-                };
-
-                // Only show the hover tooltip if there's something to display.
-                if segments.is_empty() && diagnostics.is_empty() {
-                    me.lsp_hover_state.clear();
-                } else {
-                    let editor = me.editor().as_ref(ctx);
-
-                    // Determine the offset range for positioning the tooltip.
-                    let offset_range = match hover_range {
-                        Some(range) => {
-                            let start = editor.lsp_location_to_offset(&range.start, ctx);
-                            let end = editor.lsp_location_to_offset(&range.end, ctx);
-                            // Rendering range is 0-based instead of 1-based.
-                            start.saturating_sub(&CharOffset::from(1))
-                                ..end.saturating_sub(&CharOffset::from(1))
-                        }
-                        None => match editor.word_range_at_offset(offset, ctx) {
-                            Some(range) => {
-                                range.start.saturating_sub(&CharOffset::from(1))
-                                    ..range.end.saturating_sub(&CharOffset::from(1))
+            .spawn(
+                futures::future::join_all(futures),
+                move |me, results, ctx| {
+                    let result = results
+                        .into_iter()
+                        .zip(&requested)
+                        .filter_map(|(result, server)| {
+                            if result.is_ok() {
+                                me.forget_lsp_request(server, ctx);
                             }
-                            None => offset..offset + 1,
-                        },
+                            result.ok().flatten()
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .find(|hover| !hover.contents.is_empty());
+                    // Get diagnostics at the hovered offset from cached processed diagnostics.
+                    // We always check for diagnostics, regardless of the LSP hover result.
+                    let diagnostics = me.diagnostics_at_offset(offset);
+
+                    // Extract hover range and contents from the LSP result (if available).
+                    let (hover_range, hover_contents) = match result {
+                        Some(hover_result) => (hover_result.range, Some(hover_result.contents)),
+                        None => (None, None),
                     };
 
-                    me.lsp_hover_state = LspHoverState::Loaded {
-                        segments,
-                        diagnostics,
-                        hovered_offset_range: offset_range,
-                        scroll_state: ClippedScrollStateHandle::default(),
-                        mouse_state: MouseStateHandle::default(),
+                    // Create hover segments if we have non-empty contents.
+                    let segments = match hover_contents {
+                        Some(contents) if !contents.is_empty() => {
+                            me.create_hover_content_segments(contents, ctx)
+                        }
+                        _ => Vec::new(),
                     };
-                }
-                ctx.notify();
-            })
+
+                    // Only show the hover tooltip if there's something to display.
+                    if segments.is_empty() && diagnostics.is_empty() {
+                        me.lsp_hover_state.clear();
+                    } else {
+                        let editor = me.editor().as_ref(ctx);
+
+                        // Determine the offset range for positioning the tooltip.
+                        let offset_range = match hover_range {
+                            Some(range) => {
+                                let start = editor.lsp_location_to_offset(&range.start, ctx);
+                                let end = editor.lsp_location_to_offset(&range.end, ctx);
+                                // Rendering range is 0-based instead of 1-based.
+                                start.saturating_sub(&CharOffset::from(1))
+                                    ..end.saturating_sub(&CharOffset::from(1))
+                            }
+                            None => match editor.word_range_at_offset(offset, ctx) {
+                                Some(range) => {
+                                    range.start.saturating_sub(&CharOffset::from(1))
+                                        ..range.end.saturating_sub(&CharOffset::from(1))
+                                }
+                                None => offset..offset + 1,
+                            },
+                        };
+
+                        me.lsp_hover_state = LspHoverState::Loaded {
+                            segments,
+                            diagnostics,
+                            hovered_offset_range: offset_range,
+                            scroll_state: ClippedScrollStateHandle::default(),
+                            mouse_state: MouseStateHandle::default(),
+                        };
+                    }
+                    ctx.notify();
+                },
+            )
             .abort_handle();
 
         self.lsp_hover_state = LspHoverState::Loading(Some(abort_handle));

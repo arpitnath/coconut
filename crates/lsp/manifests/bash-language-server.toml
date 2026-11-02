@@ -1,0 +1,11 @@
+id = "bash-language-server"
+name = "Bash Language Server"
+languages = ["shellscript"]
+command = "bash-language-server"
+args = ["start"]
+root_markers = ["*.sh", "*.bash"]
+priority = 10
+
+[install]
+kind = "npm"
+packages = ["bash-language-server"]

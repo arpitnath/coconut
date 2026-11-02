@@ -38,6 +38,8 @@ warpui_core.workspace = true
 instant.workspace = true
 http_client = { workspace = true }
 cfg-if.workspace = true
+dirs.workspace = true
+toml.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 async-fs = { workspace = true }

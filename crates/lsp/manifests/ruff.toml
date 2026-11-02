@@ -1,0 +1,11 @@
+id = "ruff"
+name = "Ruff"
+languages = ["python"]
+command = "ruff"
+args = ["server"]
+root_markers = ["ruff.toml", ".ruff.toml", "pyproject.toml"]
+priority = 5
+
+[install]
+kind = "path_only"
+hint = "Install it with `pip install ruff` (or `uv tool install ruff`)."

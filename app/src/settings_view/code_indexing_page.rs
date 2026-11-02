@@ -9,7 +9,7 @@ use ai::index::full_source_code_embedding::manager::{
 };
 use ai::project_context::model::{ProjectContextModel, ProjectContextModelEvent};
 use ai::workspace::WorkspaceMetadata;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId;
 use lsp::{LspManagerModel, LspManagerModelEvent, LspServerModel, LspState};
 use pathfinder_color::ColorU;
 #[cfg(not(target_family = "wasm"))]
@@ -63,6 +63,8 @@ use crate::workspace::ToastStack;
 use crate::workspaces::update_manager::TeamUpdateManager;
 use crate::workspaces::user_workspaces::UserWorkspaces;
 use crate::workspaces::workspace::AdminEnablementSetting;
+#[cfg(feature = "local_fs")]
+use crate::{server::server_api::ServerApiProvider, terminal::local_shell::LocalShellState};
 
 const MAIN_SECTION_MARGIN: f32 = 12.;
 const SUB_SECTION_MARGIN: f32 = 8.;
@@ -86,6 +88,7 @@ const REMOTE_CODEBASE_INDEX_LIMIT_REACHED_FAILURE: &str =
     "maximum number of codebase indexes has been reached";
 
 const PAGE_TITLE: &str = "Codebase Indexing";
+const LANGUAGE_SERVERS_DESCRIPTION: &str = "Built-in servers and the manifests in ~/.coconut/lsp. A manifest with the id of a built-in replaces it. Enable a server per project under its folder below.";
 
 #[cfg(not(target_family = "wasm"))]
 fn remote_codebase_index_limit_reached(status: &RemoteCodebaseIndexStatus) -> bool {
@@ -149,6 +152,46 @@ struct LspServerRowMouseStates {
     install: MouseStateHandle,
 }
 
+#[derive(Clone, Default)]
+struct ServerRowMouseStates {
+    restart: MouseStateHandle,
+    reinstall: MouseStateHandle,
+    disable: MouseStateHandle,
+}
+
+/// What is known about how a registry server is installed.
+#[derive(Clone, Debug, PartialEq)]
+enum ServerInstallStatus {
+    Checking,
+    Installing,
+    Known {
+        state: lsp::InstallState,
+        version: Option<String>,
+    },
+}
+
+/// How notable a running instance's state is; the most notable one labels the row.
+fn running_rank(state: &LspState) -> u8 {
+    match state {
+        LspState::Failed { .. } => 3,
+        LspState::Starting => 2,
+        LspState::Available { .. } => 1,
+        LspState::Stopping { .. } | LspState::Stopped { .. } => 0,
+    }
+}
+
+/// Every running instance of `id`, across project roots.
+fn server_instances(id: ServerId, app: &AppContext) -> Vec<ModelHandle<LspServerModel>> {
+    let lsp_manager = LspManagerModel::as_ref(app);
+    lsp_manager
+        .workspace_roots()
+        .filter_map(|root| lsp_manager.servers_for_workspace(root))
+        .flatten()
+        .filter(|server| server.as_ref(app).server_type() == id)
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone)]
 struct InitializedFoldersMouseStates {
     codebase_manual_resync: Vec<MouseStateHandle>,
@@ -198,7 +241,10 @@ pub struct CodeIndexingPageView {
     /// Tracks installation status for suggested LSP servers so the UI can decide
     /// whether to show "Available for download" vs "Installed" and whether the
     /// "+" button should trigger install or just enable.
-    suggested_server_statuses: HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+    suggested_server_statuses: HashMap<(PathBuf, ServerId), LspRepoStatus>,
+    /// Mouse states for the registry rows, in registry order.
+    server_row_mouse_states: Vec<ServerRowMouseStates>,
+    server_statuses: HashMap<ServerId, ServerInstallStatus>,
 }
 
 impl CodeIndexingPageView {
@@ -357,7 +403,94 @@ impl CodeIndexingPageView {
                 .map(|_| Default::default())
                 .collect(),
             suggested_server_statuses: HashMap::new(),
+            server_row_mouse_states: Vec::new(),
+            server_statuses: HashMap::new(),
         }
+    }
+
+    /// Reloads the registry and re-checks how each server is installed.
+    fn refresh_language_servers(&mut self, ctx: &mut ViewContext<Self>) {
+        lsp::reload_registry();
+        let ids = ServerId::all();
+        self.server_row_mouse_states
+            .resize_with(ids.len(), Default::default);
+        #[cfg(feature = "local_fs")]
+        {
+            for id in &ids {
+                self.server_statuses
+                    .entry(*id)
+                    .or_insert(ServerInstallStatus::Checking);
+            }
+            let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
+                shell_state.get_interactive_path_env_var(ctx)
+            });
+            let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+            ctx.spawn(
+                async move {
+                    let executor = lsp::CommandBuilder::new(path_future.await);
+                    let mut statuses = Vec::new();
+                    for id in ids {
+                        let candidate =
+                            lsp::ManifestCandidate::new(id.manifest(), http_client.clone());
+                        let state = candidate.install_state(&executor).await;
+                        let version = match state {
+                            lsp::InstallState::NotInstalled => None,
+                            lsp::InstallState::DataDir | lsp::InstallState::Path => {
+                                candidate.installed_version(&executor).await
+                            }
+                        };
+                        statuses.push((id, ServerInstallStatus::Known { state, version }));
+                    }
+                    statuses
+                },
+                |me, statuses, ctx| {
+                    for (id, status) in statuses {
+                        if me.server_statuses.get(&id) != Some(&ServerInstallStatus::Installing) {
+                            me.server_statuses.insert(id, status);
+                        }
+                    }
+                    ctx.notify();
+                },
+            );
+        }
+        ctx.notify();
+    }
+
+    /// Deletes the data-dir install of `id` and installs the latest version.
+    #[cfg(feature = "local_fs")]
+    fn reinstall_language_server(&mut self, id: ServerId, ctx: &mut ViewContext<Self>) {
+        if self.server_statuses.get(&id) == Some(&ServerInstallStatus::Installing) {
+            return;
+        }
+        self.server_statuses
+            .insert(id, ServerInstallStatus::Installing);
+        let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
+            shell_state.get_interactive_path_env_var(ctx)
+        });
+        let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+        let window_id = self.window_id;
+        ctx.spawn(
+            async move {
+                use lsp::LanguageServerCandidate as _;
+                let executor = lsp::CommandBuilder::new(path_future.await);
+                let candidate = lsp::ManifestCandidate::new(id.manifest(), http_client);
+                candidate.remove_installation().await?;
+                let metadata = candidate.fetch_latest_server_metadata().await?;
+                candidate.install(metadata, &executor).await
+            },
+            move |me, result, ctx| {
+                let toast = match result {
+                    Ok(()) => DismissibleToast::success(format!("{id} installed.")),
+                    Err(e) => DismissibleToast::error(format!("Failed to install {id}: {e:#}")),
+                };
+                ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                    toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+                });
+                me.server_statuses.remove(&id);
+                me.refresh_language_servers(ctx);
+            },
+        );
+        ctx.notify();
     }
 
     fn build_page(ctx: &mut ViewContext<Self>) -> PageType<Self> {
@@ -456,7 +589,7 @@ pub enum CodeIndexingPageAction {
     /// Toggle an LSP server on/off for a workspace.
     ToggleLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         currently_enabled: bool,
     },
     RestartLspServer {
@@ -471,13 +604,19 @@ pub enum CodeIndexingPageAction {
     /// Install (if needed) and enable a suggested LSP server.
     InstallAndEnableLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
     },
     /// Enable a suggested LSP server that is already installed.
     EnableSuggestedLspServer {
         workspace_path: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
     },
+    /// Restart every running instance of a server.
+    RestartLanguageServer(ServerId),
+    /// Stop a server and disable it for every project it runs in.
+    DisableLanguageServer(ServerId),
+    /// Delete the data-dir install of a server and install it again.
+    ReinstallLanguageServer(ServerId),
 }
 
 impl TypedActionView for CodeIndexingPageView {
@@ -620,6 +759,32 @@ impl TypedActionView for CodeIndexingPageView {
                 #[cfg(not(feature = "local_fs"))]
                 let _ = workspace_path;
                 ctx.notify();
+            }
+            CodeIndexingPageAction::RestartLanguageServer(id) => {
+                for server in server_instances(*id, ctx) {
+                    server.update(ctx, |server, ctx| server.restart(ctx));
+                }
+            }
+            CodeIndexingPageAction::DisableLanguageServer(id) => {
+                let roots: Vec<PathBuf> = server_instances(*id, ctx)
+                    .iter()
+                    .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf())
+                    .collect();
+                for root in roots {
+                    LspManagerModel::handle(ctx).update(ctx, |manager, ctx| {
+                        manager.remove_server(&root, *id, ctx);
+                    });
+                    PersistedWorkspace::handle(ctx).update(ctx, |workspace, _| {
+                        workspace.disable_lsp_server_for_path(&root, *id);
+                    });
+                }
+                ctx.notify();
+            }
+            CodeIndexingPageAction::ReinstallLanguageServer(id) => {
+                #[cfg(feature = "local_fs")]
+                self.reinstall_language_server(*id, ctx);
+                #[cfg(not(feature = "local_fs"))]
+                let _ = id;
             }
             CodeIndexingPageAction::EnableSuggestedLspServer {
                 workspace_path,
@@ -975,7 +1140,7 @@ impl CodePageWidget {
     fn render_initialized_folders(
         &self,
         mouse_states: InitializedFoldersMouseStates,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1047,7 +1212,7 @@ impl CodePageWidget {
                 codebase_manager.get_codebase_index_status_for_path(workspace_path, app);
 
             // Get all LSP servers (enabled + disabled + suggested) for this workspace
-            let all_servers: Vec<(LSPServerType, EnablementState)> = persisted_workspace
+            let all_servers: Vec<(ServerId, EnablementState)> = persisted_workspace
                 .all_lsp_servers(workspace_path, true)
                 .map(|iter| iter.collect())
                 .unwrap_or_default();
@@ -1140,19 +1305,226 @@ impl CodePageWidget {
         content.finish()
     }
 
+    /// The registry's servers: languages, origin, install state, version, Restart and Reinstall.
+    fn render_language_servers(
+        &self,
+        view: &CodeIndexingPageView,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let ui_builder = appearance.ui_builder();
+        let theme = appearance.theme();
+        let home_dir = dirs::home_dir().and_then(|home| home.to_str().map(str::to_owned));
+        let mut content = Flex::column().with_spacing(SUB_SECTION_MARGIN);
+
+        content.add_child(
+            ui_builder
+                .span("Language servers")
+                .with_style(UiComponentStyles {
+                    font_size: Some(16.0),
+                    font_weight: Some(Weight::Semibold),
+                    font_color: Some(theme.active_ui_text_color().into()),
+                    ..Default::default()
+                })
+                .build()
+                .finish(),
+        );
+        content.add_child(
+            ui_builder
+                .paragraph(LANGUAGE_SERVERS_DESCRIPTION)
+                .with_style(UiComponentStyles {
+                    font_color: Some(theme.disabled_ui_text_color().into()),
+                    ..Default::default()
+                })
+                .build()
+                .finish(),
+        );
+
+        let manifests = lsp::registry().servers().to_vec();
+        for (idx, manifest) in manifests.into_iter().enumerate() {
+            let id = ServerId::new(&manifest.id);
+            let mouse_states = view
+                .server_row_mouse_states
+                .get(idx)
+                .cloned()
+                .unwrap_or_default();
+            let running = server_instances(id, app)
+                .iter()
+                .map(|server| {
+                    let server = server.as_ref(app);
+                    (running_rank(server.state()), server.status_text())
+                })
+                .max_by_key(|(rank, _)| *rank);
+            let install_label = match view.server_statuses.get(&id) {
+                None | Some(ServerInstallStatus::Checking) => "Checking...".to_string(),
+                Some(ServerInstallStatus::Installing) => "Installing...".to_string(),
+                Some(ServerInstallStatus::Known { state, version }) => {
+                    let state = match state {
+                        lsp::InstallState::NotInstalled => "Not installed",
+                        lsp::InstallState::DataDir => "Installed in data dir",
+                        lsp::InstallState::Path => "On PATH",
+                    };
+                    match version {
+                        Some(version) => format!("{state} · {version}"),
+                        None => state.to_string(),
+                    }
+                }
+            };
+            let status_line = match &running {
+                Some((_, label)) => format!("{label} · {install_label}"),
+                None => install_label,
+            };
+            let origin = match &manifest.origin {
+                lsp::Origin::BuiltIn => "built-in".to_string(),
+                lsp::Origin::User(path) => {
+                    user_friendly_path(path.to_string_lossy().as_ref(), home_dir.as_deref())
+                        .to_string()
+                }
+            };
+            let failed = matches!(running, Some((3, _)));
+
+            let mut text = Flex::column().with_spacing(4.);
+            text.add_child(
+                ui_builder
+                    .span(manifest.name.clone())
+                    .with_style(UiComponentStyles {
+                        font_size: Some(12.0),
+                        font_weight: Some(Weight::Semibold),
+                        font_color: Some(theme.active_ui_text_color().into()),
+                        ..Default::default()
+                    })
+                    .build()
+                    .finish(),
+            );
+            for (line, highlight) in [
+                (format!("{} · {}", id.language_name(), origin), false),
+                (status_line, failed),
+            ] {
+                let color = if highlight {
+                    AnsiColorIdentifier::Red
+                        .to_ansi_color(&theme.terminal_colors().normal)
+                        .into()
+                } else {
+                    theme.disabled_ui_text_color().into()
+                };
+                text.add_child(
+                    ui_builder
+                        .label(line)
+                        .with_style(UiComponentStyles {
+                            font_color: Some(color),
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .build()
+                        .finish(),
+                );
+            }
+
+            let mut buttons = Flex::row()
+                .with_spacing(8.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center);
+            if running.is_some() {
+                buttons.add_child(
+                    ui_builder
+                        .button(ButtonVariant::Secondary, mouse_states.disable)
+                        .with_style(UiComponentStyles {
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .with_text_label("Disable for this project".to_owned())
+                        .build()
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(
+                                CodeIndexingPageAction::DisableLanguageServer(id),
+                            );
+                        })
+                        .finish(),
+                );
+                buttons.add_child(
+                    ui_builder
+                        .button(ButtonVariant::Secondary, mouse_states.restart)
+                        .with_style(UiComponentStyles {
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .with_text_label("Restart".to_owned())
+                        .build()
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(
+                                CodeIndexingPageAction::RestartLanguageServer(id),
+                            );
+                        })
+                        .finish(),
+                );
+            }
+            let installable = !matches!(manifest.install, lsp::Install::PathOnly { .. });
+            let installing =
+                view.server_statuses.get(&id) == Some(&ServerInstallStatus::Installing);
+            if installable && !installing {
+                let label = match view.server_statuses.get(&id) {
+                    Some(ServerInstallStatus::Known {
+                        state: lsp::InstallState::NotInstalled,
+                        ..
+                    }) => "Install",
+                    _ => "Reinstall",
+                };
+                buttons.add_child(
+                    ui_builder
+                        .button(ButtonVariant::Secondary, mouse_states.reinstall)
+                        .with_style(UiComponentStyles {
+                            font_size: Some(12.),
+                            ..Default::default()
+                        })
+                        .with_text_label(label.to_owned())
+                        .build()
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(
+                                CodeIndexingPageAction::ReinstallLanguageServer(id),
+                            );
+                        })
+                        .finish(),
+                );
+            }
+
+            content.add_child(
+                Container::new(
+                    Flex::row()
+                        .with_main_axis_size(MainAxisSize::Max)
+                        .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_child(Shrinkable::new(1., text.finish()).finish())
+                        .with_child(buttons.finish())
+                        .finish(),
+                )
+                .with_uniform_padding(12.)
+                .with_background(theme.surface_2())
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                .finish(),
+            );
+        }
+
+        Container::new(content.finish())
+            .with_margin_top(8.)
+            .with_margin_bottom(MAIN_SECTION_MARGIN)
+            .finish()
+    }
+
     /// Renders a single workspace row with its indexing status and LSP servers.
     #[allow(clippy::too_many_arguments)]
     fn render_workspace_row(
         &self,
         workspace_path: &Path,
         index_status: Option<&CodebaseIndexStatus>,
-        all_servers: &[(LSPServerType, EnablementState)],
+        all_servers: &[(ServerId, EnablementState)],
         lsp_manager: &LspManagerModel,
         resync_mouse: MouseStateHandle,
         delete_mouse: MouseStateHandle,
         lsp_mouse_states: Vec<LspServerRowMouseStates>,
         open_rules_mouse: MouseStateHandle,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1690,10 +2062,10 @@ impl CodePageWidget {
     fn render_lsp_servers_subsection(
         &self,
         workspace_path: &Path,
-        all_servers: &[(LSPServerType, EnablementState)],
+        all_servers: &[(ServerId, EnablementState)],
         lsp_manager: &LspManagerModel,
         lsp_mouse_states: Vec<LspServerRowMouseStates>,
-        suggested_server_statuses: &HashMap<(PathBuf, LSPServerType), LspRepoStatus>,
+        suggested_server_statuses: &HashMap<(PathBuf, ServerId), LspRepoStatus>,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -1763,7 +2135,7 @@ impl CodePageWidget {
     fn render_suggested_lsp_server_row(
         &self,
         workspace_path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         repo_status: Option<LspRepoStatus>,
         mouse_states: LspServerRowMouseStates,
         appearance: &Appearance,
@@ -1782,7 +2154,7 @@ impl CodePageWidget {
         // Language initial badge (no status dot for suggested servers)
         let badge_size = 36.0;
         let avatar = Avatar::new(
-            AvatarContent::DisplayName(server_type.binary_name().to_string()),
+            AvatarContent::DisplayName(server_type.as_str().to_string()),
             UiComponentStyles {
                 width: Some(badge_size),
                 height: Some(badge_size),
@@ -1807,7 +2179,7 @@ impl CodePageWidget {
 
         name_desc_column.add_child(
             ui_builder
-                .span(server_type.binary_name())
+                .span(server_type.as_str())
                 .with_style(UiComponentStyles {
                     font_size: Some(12.0),
                     font_color: Some(theme.active_ui_text_color().into()),
@@ -1888,7 +2260,7 @@ impl CodePageWidget {
     fn render_lsp_server_row(
         &self,
         workspace_path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         server_model: Option<&warpui::ModelHandle<LspServerModel>>,
         is_enabled: bool,
         mouse_states: LspServerRowMouseStates,
@@ -1914,7 +2286,7 @@ impl CodePageWidget {
         // Language initial badge with status dot overlay (using Avatar component)
         let badge_size = 36.0;
         let mut avatar = Avatar::new(
-            AvatarContent::DisplayName(server_type.binary_name().to_string()),
+            AvatarContent::DisplayName(server_type.as_str().to_string()),
             UiComponentStyles {
                 width: Some(badge_size),
                 height: Some(badge_size),
@@ -1953,7 +2325,7 @@ impl CodePageWidget {
         // Server name
         name_status_column.add_child(
             ui_builder
-                .span(server_type.binary_name())
+                .span(server_type.as_str())
                 .with_style(UiComponentStyles {
                     font_size: Some(12.0),
                     font_color: Some(theme.active_ui_text_color().into()),
@@ -2206,6 +2578,8 @@ impl SettingsWidget for CodeIndexingPageWidget {
             }
         }
 
+        content.add_child(self.inner.render_language_servers(view, appearance, app));
+
         // Initialized / indexed folders section
         let mouse_states = InitializedFoldersMouseStates {
             codebase_manual_resync: view.codebase_manual_resync_mouse_states.clone(),
@@ -2242,6 +2616,7 @@ impl SettingsPageMeta for CodeIndexingPageView {
     }
 
     fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
+        self.refresh_language_servers(ctx);
         // We want to immediately see if the user is part of a workspace rather than wait for the next poll.
         std::mem::drop(
             TeamUpdateManager::handle(ctx)

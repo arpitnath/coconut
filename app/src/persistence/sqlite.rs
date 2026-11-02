@@ -35,7 +35,7 @@ use diesel::{
 use diesel_migrations::MigrationHarness;
 use itertools::Itertools;
 use libsqlite3_sys as sqlite3;
-use lsp::supported_servers::LSPServerType;
+use lsp::ServerId as LspServerId;
 use num_traits::FromPrimitive;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
@@ -1442,7 +1442,7 @@ fn get_all_codebase_index_metadata(
 
 fn get_all_workspace_language_servers_by_workspace(
     conn: &mut SqliteConnection,
-) -> Result<HashMap<PathBuf, HashMap<LSPServerType, EnablementState>>, diesel::result::Error> {
+) -> Result<HashMap<PathBuf, HashMap<LspServerId, EnablementState>>, diesel::result::Error> {
     use schema::workspace_language_server::dsl::*;
     use schema::workspace_metadata;
 
@@ -1451,10 +1451,10 @@ fn get_all_workspace_language_servers_by_workspace(
         .select((workspace_metadata::repo_path, language_server_name, enabled))
         .load::<(String, String, String)>(conn)?;
 
-    let mut grouped: HashMap<PathBuf, HashMap<LSPServerType, EnablementState>> = HashMap::new();
+    let mut grouped: HashMap<PathBuf, HashMap<LspServerId, EnablementState>> = HashMap::new();
     for (path_str, server_name, enablement_str) in results {
         let path = PathBuf::from(path_str);
-        let Some(server_type) = serde_json::from_str(&server_name).ok() else {
+        let Some(server_type) = serde_json::from_str::<LspServerId>(&server_name).ok() else {
             continue;
         };
 
@@ -1462,10 +1462,16 @@ fn get_all_workspace_language_servers_by_workspace(
             continue;
         };
 
-        grouped
-            .entry(path)
-            .or_default()
-            .insert(server_type, enablement);
+        // A row under the legacy enum name only counts when no row under the id exists.
+        let is_legacy = server_type
+            .legacy_name()
+            .is_some_and(|legacy| server_name == format!("\"{legacy}\""));
+        let servers = grouped.entry(path).or_default();
+        if is_legacy {
+            servers.entry(server_type).or_insert(enablement);
+        } else {
+            servers.insert(server_type, enablement);
+        }
     }
 
     Ok(grouped)
@@ -1474,7 +1480,7 @@ fn get_all_workspace_language_servers_by_workspace(
 fn upsert_workspace_language_server(
     conn: &mut SqliteConnection,
     workspace_path: &Path,
-    server_type: LSPServerType,
+    server_type: LspServerId,
     enablement: EnablementState,
 ) -> Result<()> {
     use schema::workspace_language_server::dsl::*;
@@ -1490,6 +1496,14 @@ fn upsert_workspace_language_server(
 
     let ws_id = metadata.id;
     let server_name = serde_json::to_string(&server_type)?;
+    if let Some(legacy) = server_type.legacy_name() {
+        diesel::delete(
+            workspace_language_server
+                .filter(workspace_id.eq(ws_id))
+                .filter(language_server_name.eq(serde_json::to_string(legacy)?)),
+        )
+        .execute(conn)?;
+    }
 
     // Now upsert the language server setting
     // Check if record already exists

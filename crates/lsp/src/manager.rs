@@ -5,7 +5,7 @@ use warpui_core::{AppContext, Entity, ModelContext, ModelHandle, SingletonEntity
 
 use crate::config::LanguageId;
 use crate::model::LanguageServerId;
-use crate::supported_servers::LSPServerType;
+use crate::registry::ServerId;
 use crate::{LspEvent, LspServerConfig, LspServerModel};
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ pub enum LspManagerModelEvent {
     /// Contains the workspace path, server type, and the unique server ID.
     ServerRemoved {
         workspace_root: PathBuf,
-        server_type: LSPServerType,
+        server_type: ServerId,
         server_id: LanguageServerId,
     },
 }
@@ -55,12 +55,7 @@ impl LspManagerModel {
 
     /// Returns true if a server of the given type is already registered for this workspace.
     /// This is used to prevent duplicate registrations.
-    pub fn server_registered(
-        &self,
-        path: &Path,
-        server_type: LSPServerType,
-        ctx: &AppContext,
-    ) -> bool {
+    pub fn server_registered(&self, path: &Path, server_type: ServerId, ctx: &AppContext) -> bool {
         let Some(servers) = self.servers.get(path) else {
             return false;
         };
@@ -77,7 +72,7 @@ impl LspManagerModel {
     pub fn server_registered_and_started(
         &self,
         path: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         ctx: &AppContext,
     ) -> bool {
         let Some(servers) = self.servers.get(path) else {
@@ -93,46 +88,60 @@ impl LspManagerModel {
         false
     }
 
+    /// The highest-priority server for `path`.
     pub fn server_for_path(
         &self,
         path: &Path,
         ctx: &AppContext,
     ) -> Option<ModelHandle<LspServerModel>> {
-        // Resolve the language ID - early return if unknown
-        let path_lang = LanguageId::from_path(path)?;
+        self.servers_for_path(path, ctx).into_iter().next()
+    }
 
-        // First check if this is an external file that was registered via goto-definition
+    /// Every server handling `path`'s language under the deepest root that has one, highest
+    /// priority first. A file opened through goto-definition outside any root gets the server
+    /// that led there.
+    pub fn servers_for_path(
+        &self,
+        path: &Path,
+        ctx: &AppContext,
+    ) -> Vec<ModelHandle<LspServerModel>> {
+        let Some(path_lang) = LanguageId::from_path(path) else {
+            return Vec::new();
+        };
+
         if let Some(server_id) = self.external_file_servers.get(path)
             && let Some(server) = self.server_by_id(*server_id, ctx)
+            && server.as_ref(ctx).supports_language(&path_lang)
         {
-            // Validate that the server supports this file's language
-            if server.as_ref(ctx).supports_language(&path_lang) {
-                return Some(server);
-            }
-            log::debug!(
-                "External file server for {} does not support language {:?}, falling back to workspace lookup",
-                path.display(),
-                path_lang
-            );
+            return vec![server];
         }
 
-        // Then try workspace-based lookup
-        let lsp_model = self.lsp_model_for_path(path)?;
+        let Some(mut servers) = path.ancestors().find_map(|ancestor| {
+            let servers: Vec<_> = self
+                .servers
+                .get(ancestor)?
+                .iter()
+                .filter(|server| server.as_ref(ctx).supports_language(&path_lang))
+                .cloned()
+                .collect();
+            (!servers.is_empty()).then_some(servers)
+        }) else {
+            return Vec::new();
+        };
 
-        for server in lsp_model {
-            let supported = server.as_ref(ctx).supports_language(&path_lang);
-
-            if supported {
-                return Some(server.clone());
-            }
-        }
-
-        log::debug!(
-            "LSP server found for path: {}, but language does not match",
-            path.display()
-        );
-
-        None
+        let order: Vec<String> = crate::registry::registry()
+            .servers_for(path_lang)
+            .into_iter()
+            .map(|manifest| manifest.id.clone())
+            .collect();
+        servers.sort_by_key(|server| {
+            let id = server.as_ref(ctx).server_type();
+            order
+                .iter()
+                .position(|candidate| candidate == id.as_str())
+                .unwrap_or(usize::MAX)
+        });
+        servers
     }
 
     /// Registers an external file (outside any workspace) to be handled by a specific LSP server.
@@ -173,10 +182,10 @@ impl LspManagerModel {
         ctx: &mut ModelContext<Self>,
     ) -> bool {
         // Check if a server of the same type is already registered for this workspace.
-        if self.server_registered(&path, config.server_type(), ctx) {
+        if self.server_registered(&path, config.server_id(), ctx) {
             log::debug!(
                 "LSP server {} already registered for path: {}",
-                config.server_type().binary_name(),
+                config.server_id(),
                 path.display()
             );
             return false;
@@ -252,7 +261,7 @@ impl LspManagerModel {
     pub fn remove_server(
         &mut self,
         workspace_root: &Path,
-        server_type: LSPServerType,
+        server_type: ServerId,
         ctx: &mut ModelContext<Self>,
     ) {
         let Some(servers) = self.servers.get_mut(workspace_root) else {
@@ -287,7 +296,7 @@ impl LspManagerModel {
         if let Some(server_id) = removed_server_id {
             log::info!(
                 "Removed {} LSP server for {}",
-                server_type.binary_name(),
+                server_type,
                 workspace_root.display()
             );
             ctx.emit(LspManagerModelEvent::ServerRemoved {

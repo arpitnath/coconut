@@ -32,6 +32,18 @@ fn maps_extensions_including_variants() {
         LanguageId::from_path(Path::new("README.md")),
         Some(LanguageId::Markdown)
     );
+    assert_eq!(
+        LanguageId::from_path(Path::new("index.htm")),
+        Some(LanguageId::Html)
+    );
+    assert_eq!(
+        LanguageId::from_path(Path::new("x.zsh")),
+        Some(LanguageId::Shell)
+    );
+    assert_eq!(
+        LanguageId::from_path(Path::new("init.lua")),
+        Some(LanguageId::Lua)
+    );
     assert_eq!(LanguageId::from_path(Path::new("Makefile")), None);
     assert_eq!(LanguageId::from_path(Path::new("x.unknown")), None);
 }
@@ -56,4 +68,5 @@ fn grammar_names_differ_only_where_the_registry_does() {
     assert_eq!(LanguageId::TypeScriptReact.grammar_name(), "tsx");
     assert_eq!(LanguageId::JavaScriptReact.grammar_name(), "jsx");
     assert_eq!(LanguageId::Rust.grammar_name(), "rust");
+    assert_eq!(LanguageId::Shell.grammar_name(), "shell");
 }

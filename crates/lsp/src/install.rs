@@ -163,33 +163,18 @@ impl AssetKind {
     }
 }
 
-/// Downloads and installs a language server binary from GitHub.
+/// Downloads a GitHub release asset into `{data_dir}/{server_name}/{version}`, verifying its
+/// SHA256 digest when known, and returns the path of the executable `binary` in it.
 ///
-/// This function:
-/// 1. Downloads the binary from the provided URL
-/// 2. Verifies the SHA256 checksum if provided
-/// 3. Extracts/decompresses the archive based on its type
-/// 4. Makes the binary executable (on Unix systems)
-///
-/// # Arguments
-/// * `client` - The HTTP client to use for downloading
-/// * `metadata` - The server metadata containing version, URL, and optional digest
-/// * `server_name` - The name of the server (e.g., "rust-analyzer") used for the destination path
-/// * `asset_kind` - The type of archive (Gz or Zip)
-/// * `binary_finder` - Optional callback to locate the binary after extraction. When provided,
-///   the full archive is extracted (no filter) and this function is called to find the binary.
-///   When `None`, a name-based filter is used during extraction and the binary is assumed to be
-///   at `{install_dir}/{server_name}`.
-///
-/// # Returns
-/// The path to the installed binary on success.
+/// `binary` is the platform file name of the executable, or a `/`-separated path suffix inside
+/// a zip (e.g. `bin/clangd`). A gz asset decompresses to the file name of `binary`.
 #[cfg(feature = "local_fs")]
 pub async fn install_from_github(
     client: &http_client::Client,
     metadata: &LanguageServerMetadata,
     server_name: &str,
+    binary: &str,
     asset_kind: AssetKind,
-    binary_finder: Option<fn(&std::path::Path) -> Option<PathBuf>>,
 ) -> Result<PathBuf> {
     let url = metadata
         .url
@@ -215,12 +200,7 @@ pub async fn install_from_github(
         .await
         .with_context(|| format!("Failed to create install directory: {:?}", install_dir))?;
 
-    // The binary name is the server name (with .exe on Windows)
-    let binary_name = if cfg!(windows) {
-        format!("{server_name}.exe")
-    } else {
-        server_name.to_string()
-    };
+    let binary_name = binary.rsplit('/').next().unwrap_or(binary).to_string();
 
     // Download the file
     log::info!("Downloading {server_name} from {url}");
@@ -257,39 +237,29 @@ pub async fn install_from_github(
         log::info!("Checksum verified for {server_name}");
     }
 
-    // Extract the archive based on type
-    match asset_kind {
+    let binary_path = match asset_kind {
         AssetKind::Gz => {
             let binary_path = install_dir.join(&binary_name);
             node_runtime::extract_gz(&bytes, &binary_path).await?;
+            binary_path
         }
         AssetKind::Zip => {
-            if binary_finder.is_some() {
-                // Extract the full archive when using a custom binary finder
+            if binary.contains('/') {
                 let no_filter: Option<fn(&str) -> bool> = None;
                 node_runtime::extract_zip(&bytes, &install_dir, no_filter).await?;
             } else {
-                // Use a filter to extract only the specific binary we need
-                let binary_name_clone = binary_name.clone();
+                let name = binary_name.clone();
                 node_runtime::extract_zip(
                     &bytes,
                     &install_dir,
-                    Some(move |file_name: &str| {
-                        file_name.ends_with(&binary_name_clone)
-                            || file_name.ends_with(&format!("/{binary_name_clone}"))
-                    }),
+                    Some(move |file_name: &str| file_name.rsplit('/').next() == Some(&name)),
                 )
                 .await?;
             }
+            find_by_suffix(&install_dir, binary).with_context(|| {
+                format!("Failed to locate {server_name} binary after extraction")
+            })?
         }
-    }
-
-    // Locate the binary
-    let binary_path = if let Some(finder) = binary_finder {
-        finder(&install_dir)
-            .with_context(|| format!("Failed to locate {server_name} binary after extraction"))?
-    } else {
-        install_dir.join(&binary_name)
     };
 
     // Make the binary executable on Unix systems
@@ -307,4 +277,24 @@ pub async fn install_from_github(
 
     log::info!("Successfully installed {server_name} to {:?}", binary_path);
     Ok(binary_path)
+}
+
+/// The first file under `root` whose path ends with the `/`-separated `suffix`.
+#[cfg(feature = "local_fs")]
+pub(crate) fn find_by_suffix(root: &std::path::Path, suffix: &str) -> Option<PathBuf> {
+    let suffix: PathBuf = suffix.split('/').collect();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(dir) = directories.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.ends_with(&suffix) {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
