@@ -44,10 +44,11 @@ use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, DropShadow, Flex, FormattedTextElement, HighlightedHyperlink,
-    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Radius, Rect, Shrinkable, Stack, Text,
+    Anchored, AnchoredPlacement, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle,
+    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DropShadow, Flex,
+    FormattedTextElement, HighlightedHyperlink, Hoverable, MainAxisAlignment, MainAxisSize,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Rect, SavePosition, Shrinkable, Stack, Text,
 };
 use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
@@ -103,6 +104,8 @@ const COMPLETION_DOCS_WIDTH: f32 = 360.;
 const COMPLETION_DOCS_GAP: f32 = 4.;
 /// Space kept between an overlay and the editor's right edge.
 const OVERLAY_MARGIN: f32 = 8.;
+/// Fewest lines a shrunk overlay keeps when neither side of its anchor has room.
+const OVERLAY_MIN_LINES: f32 = 3.;
 /// Selection pause before the selected completion item is resolved.
 const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
@@ -1117,17 +1120,10 @@ impl LocalCodeEditorView {
         Some(handle)
     }
 
-    /// Above the call when there is room, so it never covers the completion menu below.
-    fn signature_help_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
-        let (_, anchor) = self.editor.as_ref(app).signature_help().shown()?;
-        self.compute_card_positioning(anchor, SIGNATURE_HELP_MAX_HEIGHT, app)
-    }
-
+    /// Above the call, flipping below, so it does not cover the completion menu.
     fn render_signature_help(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         let editor = self.editor.as_ref(app);
-        let (signature, _) = editor.signature_help().shown()?;
-        let max_width =
-            SIGNATURE_HELP_MAX_WIDTH.min((editor.viewport_width(app) - OVERLAY_MARGIN).max(0.));
+        let (signature, anchor) = editor.signature_help().shown()?;
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let mono = appearance.monospace_font_family();
@@ -1193,20 +1189,19 @@ impl LocalCodeEditorView {
             );
         }
 
-        Some(
-            Container::new(
-                ConstrainedBox::new(Clipped::new(column.finish()).finish())
-                    .with_max_width(max_width)
-                    .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
-                    .finish(),
-            )
-            .with_horizontal_padding(8.)
-            .with_vertical_padding(6.)
-            .with_background(theme.background())
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .finish(),
+        let card = Container::new(
+            ConstrainedBox::new(Clipped::new(column.finish()).finish())
+                .with_max_width(SIGNATURE_HELP_MAX_WIDTH)
+                .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
+                .finish(),
         )
+        .with_horizontal_padding(8.)
+        .with_vertical_padding(6.)
+        .with_background(theme.background())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .finish();
+        self.anchored_overlay(card, anchor, AnchoredPlacement::AboveStart, None, app)
     }
 
     /// Asks the server for the actions at the cursor, passing the diagnostics that cover it so
@@ -1357,25 +1352,13 @@ impl LocalCodeEditorView {
         });
     }
 
-    fn code_actions_menu_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
-        let anchor = self.editor.as_ref(app).code_actions().anchor()?;
-        let bounds = self
-            .editor
-            .as_ref(app)
-            .character_bounds_in_viewport(anchor, app)?;
-        Some(OffsetPositioning::offset_from_parent(
-            Vector2F::new(bounds.origin_x(), bounds.max_y()),
-            ParentOffsetBounds::ParentByPosition,
-            ParentAnchor::TopLeft,
-            ChildAnchor::TopLeft,
-        ))
-    }
-
+    /// Below the cursor, flipping above.
     fn render_code_actions_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         let menu = self.editor.as_ref(app).code_actions();
         if !menu.is_open() {
             return None;
         }
+        let anchor = menu.anchor()?;
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
 
@@ -1407,93 +1390,44 @@ impl LocalCodeEditorView {
             );
         }
 
-        Some(
-            Container::new(
-                ConstrainedBox::new(rows.finish())
-                    .with_width(CODE_ACTIONS_MENU_WIDTH)
-                    .with_max_height(CODE_ACTIONS_MENU_MAX_HEIGHT)
-                    .finish(),
-            )
-            .with_vertical_padding(4.)
-            .with_background(theme.background())
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .finish(),
+        let card = Container::new(
+            ConstrainedBox::new(Clipped::new(rows.finish()).finish())
+                .with_width(CODE_ACTIONS_MENU_WIDTH)
+                .with_max_height(CODE_ACTIONS_MENU_MAX_HEIGHT)
+                .finish(),
+        )
+        .with_vertical_padding(4.)
+        .with_background(theme.background())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .finish();
+        self.anchored_overlay(
+            card,
+            anchor,
+            AnchoredPlacement::BelowStart,
+            Some(CODE_ACTIONS_MENU_MAX_HEIGHT),
+            app,
         )
     }
 
-    /// The menu below the word being completed when it fits, else above it, with the selected
-    /// item's documentation beside it: to the right, or to the left when the right has no room.
-    fn render_completion_overlay(
-        &self,
-        app: &AppContext,
-    ) -> Option<(Box<dyn Element>, OffsetPositioning)> {
+    /// The menu below the word being completed, flipping above, with the selected item's
+    /// documentation to its right, flipping left and dropped when neither side has room.
+    fn render_completion_overlay(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         let editor = self.editor.as_ref(app);
-        let viewport_width = editor.viewport_width(app);
-        let menu_width = COMPLETION_MENU_WIDTH.min((viewport_width - OVERLAY_MARGIN).max(0.));
-        let menu = self.render_completion_menu(menu_width, app)?;
+        let menu = self.render_completion_menu(COMPLETION_MENU_WIDTH, app)?;
         let anchor = editor.completion_menu().anchor()?;
         let bounds = editor.character_bounds_in_viewport(anchor, app)?;
-        let viewport_height = editor.viewport_height(app)?;
-        let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
-            || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
-
-        let docs_extent = COMPLETION_DOCS_WIDTH + COMPLETION_DOCS_GAP;
-        let docs = if viewport_width >= COMPLETION_MENU_WIDTH + docs_extent {
-            self.render_completion_docs(app)
-        } else {
-            None
-        };
-        let docs_on_left = docs.is_some()
-            && bounds.origin_x() + COMPLETION_MENU_WIDTH + docs_extent > viewport_width
-            && bounds.origin_x() >= docs_extent;
-
-        let mut row = Flex::row().with_cross_axis_alignment(if fits_below {
-            CrossAxisAlignment::Start
-        } else {
-            CrossAxisAlignment::End
-        });
-        match docs {
-            Some(docs) if docs_on_left => {
-                row.add_child(
-                    Container::new(docs)
-                        .with_margin_right(COMPLETION_DOCS_GAP)
-                        .finish(),
-                );
-                row.add_child(menu);
-            }
-            Some(docs) => {
-                row.add_child(menu);
-                row.add_child(
-                    Container::new(docs)
-                        .with_margin_left(COMPLETION_DOCS_GAP)
-                        .finish(),
-                );
-            }
-            None => row.add_child(menu),
+        let mut overlay = Anchored::new(menu, bounds, AnchoredPlacement::BelowStart)
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN)
+            .with_height_bounds(
+                OVERLAY_MIN_LINES * bounds.height(),
+                COMPLETION_MENU_MAX_HEIGHT,
+            );
+        if let Some(docs) = self.render_completion_docs(app) {
+            overlay = overlay.with_side_child(docs, COMPLETION_DOCS_GAP);
         }
-
-        let x = if docs_on_left {
-            bounds.origin_x() - docs_extent
-        } else {
-            bounds.origin_x()
-        };
-        let positioning = if fits_below {
-            OffsetPositioning::offset_from_parent(
-                Vector2F::new(x, bounds.max_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::TopLeft,
-            )
-        } else {
-            OffsetPositioning::offset_from_parent(
-                Vector2F::new(x, bounds.origin_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::BottomLeft,
-            )
-        };
-        Some((row.finish(), positioning))
+        Some(overlay.finish())
     }
 
     /// The selected item's detail (first line, monospace) and documentation, clipped to the
@@ -1684,54 +1618,60 @@ impl LocalCodeEditorView {
         )
     }
 
-    /// Helper function to compute card positioning for overlays at a given offset.
-    /// Positions the card above the offset if there's space, otherwise below.
-    fn compute_card_positioning(
+    fn render_editor_child(&self) -> Box<dyn Element> {
+        SavePosition::new(
+            ChildView::new(&self.editor).finish(),
+            &self.overlay_anchor_id(),
+        )
+        .finish()
+    }
+
+    /// Saved position of the editor view that overlay anchors are measured from.
+    fn overlay_anchor_id(&self) -> String {
+        format!("code_editor_overlay_anchor_{}", self.editor.id())
+    }
+
+    /// Wraps `card` in an [`Anchored`] against the character at `offset`, laid out with this
+    /// frame's text layout and snapped to the window. With `max_height`, the card shrinks to the
+    /// room left by the window, down to [`OVERLAY_MIN_LINES`] lines.
+    fn anchored_overlay(
         &self,
+        card: Box<dyn Element>,
         offset: CharOffset,
-        max_card_height: f32,
+        placement: AnchoredPlacement,
+        max_height: Option<f32>,
         app: &AppContext,
-    ) -> Option<OffsetPositioning> {
-        // Get the bounds of the offset in viewport coordinates.
+    ) -> Option<Box<dyn Element>> {
         let bounds = self
             .editor
             .as_ref(app)
             .character_bounds_in_viewport(offset, app)?;
-
-        // Check if there's enough space above the symbol to render the card.
-        // If not, position it below the symbol instead.
-        let has_space_above = bounds.origin_y() >= max_card_height;
-
-        if has_space_above {
-            // Position the card above the symbol (bottom of card at top of symbol).
-            Some(OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::BottomLeft,
-            ))
-        } else {
-            // Position the card below the symbol (top of card at bottom of symbol).
-            Some(OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.max_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::TopLeft,
-            ))
+        let mut overlay = Anchored::new(card, bounds, placement)
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN);
+        if let Some(max_height) = max_height {
+            overlay = overlay.with_height_bounds(OVERLAY_MIN_LINES * bounds.height(), max_height);
         }
+        Some(overlay.finish())
     }
 
-    /// Get the positioning for the hover tooltip based on the hovered symbol position.
-    fn hover_tooltip_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
-        let offset_start = match &self.lsp_hover_state {
-            LspHoverState::Loaded {
-                hovered_offset_range,
-                ..
-            } => hovered_offset_range.start,
-            _ => return None,
+    /// The hover card above the hovered symbol, flipping below.
+    fn anchored_hover_tooltip(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let LspHoverState::Loaded {
+            hovered_offset_range,
+            ..
+        } = &self.lsp_hover_state
+        else {
+            return None;
         };
-
-        self.compute_card_positioning(offset_start, HOVER_TOOLTIP_MAX_HEIGHT, app)
+        let tooltip = self.render_hover_tooltip(app)?;
+        self.anchored_overlay(
+            tooltip,
+            hovered_offset_range.start,
+            AnchoredPlacement::AboveStart,
+            None,
+            app,
+        )
     }
 
     /// Get the positioning for the find references card based on the request offset.
@@ -3310,7 +3250,7 @@ impl View for LocalCodeEditorView {
                 let banner = render_remote_disconnected_banner(appearance);
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = ChildView::new(&self.editor).finish();
+                let editor_view = self.render_editor_child();
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -3330,7 +3270,7 @@ impl View for LocalCodeEditorView {
                 );
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = ChildView::new(&self.editor).finish();
+                let editor_view = self.render_editor_child();
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -3338,7 +3278,7 @@ impl View for LocalCodeEditorView {
                 }
                 col.finish()
             } else {
-                ChildView::new(&self.editor).finish()
+                self.render_editor_child()
             };
 
         let base_with_handler =
@@ -3409,31 +3349,16 @@ impl View for LocalCodeEditorView {
             }
         }
 
-        // Render LSP hover tooltip if available (render last so it appears on top)
-        if let (Some(hover_tooltip), Some(positioning)) = (
-            self.render_hover_tooltip(app),
-            self.hover_tooltip_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(hover_tooltip, positioning);
-        }
-
-        if let Some((overlay, positioning)) = self.render_completion_overlay(app) {
-            stack.add_positioned_overlay_child(overlay, positioning);
-        }
-
-        if let (Some(card), Some(positioning)) = (
-            self.render_signature_help(app),
-            self.signature_help_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(card, positioning);
-        }
-
-        if let (Some(menu), Some(positioning)) = (
-            self.render_code_actions_menu(app),
-            self.code_actions_menu_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(menu, positioning);
-        }
+        stack.extend(
+            [
+                self.anchored_hover_tooltip(app),
+                self.render_completion_overlay(app),
+                self.render_signature_help(app),
+                self.render_code_actions_menu(app),
+            ]
+            .into_iter()
+            .flatten(),
+        );
 
         if let Some(footer) = &self.footer {
             let mut col = Flex::column();
