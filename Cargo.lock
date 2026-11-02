@@ -8003,6 +8003,7 @@ dependencies = [
  "simple_logger",
  "strum 0.27.1",
  "strum_macros 0.27.1",
+ "tempfile",
  "tokio",
  "url",
  "warp_core",
