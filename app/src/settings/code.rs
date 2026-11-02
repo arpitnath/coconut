@@ -23,7 +23,7 @@ impl ToolsOverride {
     }
 }
 
-/// Settings sent to each language server, keyed by server binary name (`rust-analyzer`,
+/// Settings sent to each language server, keyed by manifest id (`rust-analyzer`,
 /// `typescript-language-server`, ...). Served through `workspace/configuration` and
 /// `workspace/didChangeConfiguration`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -206,6 +206,6 @@ define_settings_group!(CodeSettings, settings: [
         private: false,
         toml_path: "code.lsp",
         max_table_depth: 2,
-        description: "Settings for each language server, keyed by server binary name (\"typescript-language-server\", \"rust-analyzer\", \"gopls\", \"pyright\", \"clangd\"). Sent to the server on start and returned when it asks for its configuration.",
+        description: "Settings for each language server, keyed by server id (\"typescript-language-server\", \"rust-analyzer\", \"gopls\", \"pyright\", \"clangd\", or the id of any manifest in ~/.coconut/lsp). Sent to the server on start and returned when it asks for its configuration.",
     },
 ]);

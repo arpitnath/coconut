@@ -21,6 +21,9 @@ pub enum LanguageId {
     Css,
     Markdown,
     Yaml,
+    Html,
+    Shell,
+    Lua,
 }
 
 impl LanguageId {
@@ -45,6 +48,9 @@ impl LanguageId {
             "css" => Self::Css,
             "md" | "markdown" => Self::Markdown,
             "yml" | "yaml" => Self::Yaml,
+            "html" | "htm" => Self::Html,
+            "sh" | "bash" | "zsh" => Self::Shell,
+            "lua" => Self::Lua,
             _ => return None,
         })
     }
@@ -65,6 +71,9 @@ impl LanguageId {
             Self::Css => "css",
             Self::Markdown => "markdown",
             Self::Yaml => "yaml",
+            Self::Html => "html",
+            Self::Shell => "shellscript",
+            Self::Lua => "lua",
         }
     }
 
@@ -89,6 +98,9 @@ impl LanguageId {
             Self::Css => "CSS",
             Self::Markdown => "Markdown",
             Self::Yaml => "YAML",
+            Self::Html => "HTML",
+            Self::Shell => "Shell",
+            Self::Lua => "Lua",
         }
     }
 
@@ -98,11 +110,12 @@ impl LanguageId {
             Self::Go => "golang",
             Self::TypeScriptReact => "tsx",
             Self::JavaScriptReact => "jsx",
+            Self::Shell => "shell",
             other => other.as_str(),
         }
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Rust,
         Self::Go,
         Self::Python,
@@ -116,6 +129,9 @@ impl LanguageId {
         Self::Css,
         Self::Markdown,
         Self::Yaml,
+        Self::Html,
+        Self::Shell,
+        Self::Lua,
     ];
 }
 

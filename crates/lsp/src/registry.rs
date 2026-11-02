@@ -20,6 +20,31 @@ const BUILT_IN_MANIFESTS: &[(&str, &str)] = &[
         include_str!("../manifests/typescript-language-server.toml"),
     ),
     ("clangd.toml", include_str!("../manifests/clangd.toml")),
+    (
+        "vscode-json-language-server.toml",
+        include_str!("../manifests/vscode-json-language-server.toml"),
+    ),
+    (
+        "vscode-css-language-server.toml",
+        include_str!("../manifests/vscode-css-language-server.toml"),
+    ),
+    (
+        "vscode-html-language-server.toml",
+        include_str!("../manifests/vscode-html-language-server.toml"),
+    ),
+    (
+        "yaml-language-server.toml",
+        include_str!("../manifests/yaml-language-server.toml"),
+    ),
+    ("ruff.toml", include_str!("../manifests/ruff.toml")),
+    (
+        "lua-language-server.toml",
+        include_str!("../manifests/lua-language-server.toml"),
+    ),
+    (
+        "bash-language-server.toml",
+        include_str!("../manifests/bash-language-server.toml"),
+    ),
 ];
 
 /// Describes one language server: what it handles, how to run it and how to install it.
@@ -41,6 +66,9 @@ pub struct ServerManifest {
     pub install: Install,
     #[serde(default)]
     pub initialization_options: Option<serde_json::Value>,
+    /// Default `workspace/configuration` settings, under the user's `code.lsp.<id>` table.
+    #[serde(default)]
+    pub settings: Option<serde_json::Value>,
     /// Key under `code.lsp` holding this server's settings; the id when unset.
     #[serde(default)]
     pub settings_section: Option<String>,
@@ -94,6 +122,18 @@ pub enum Origin {
     User(PathBuf),
 }
 
+fn merge_json(base: &mut serde_json::Value, overlay: serde_json::Value) {
+    match (base, overlay) {
+        (_, serde_json::Value::Null) => {}
+        (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
+            for (key, value) in overlay {
+                merge_json(base.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+        (base, overlay) => *base = overlay,
+    }
+}
+
 fn default_version_arg() -> String {
     "--version".to_string()
 }
@@ -130,11 +170,19 @@ impl ServerManifest {
             version_arg: default_version_arg(),
             install: Install::default(),
             initialization_options: None,
+            settings: None,
             settings_section: None,
             root_markers: Vec::new(),
             priority: 0,
             origin: Origin::BuiltIn,
         }
+    }
+
+    /// The user's settings merged over the manifest defaults.
+    pub fn settings_with(&self, user: serde_json::Value) -> serde_json::Value {
+        let mut merged = self.settings.clone().unwrap_or(serde_json::Value::Null);
+        merge_json(&mut merged, user);
+        merged
     }
 
     /// The key under `code.lsp` for this server's settings.

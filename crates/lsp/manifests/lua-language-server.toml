@@ -1,0 +1,10 @@
+id = "lua-language-server"
+name = "Lua Language Server"
+languages = ["lua"]
+command = "lua-language-server"
+root_markers = [".luarc.json", ".luarc.jsonc", "*.lua"]
+priority = 10
+
+[install]
+kind = "path_only"
+hint = "Install it with `brew install lua-language-server` or from https://github.com/LuaLS/lua-language-server/releases."

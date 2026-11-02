@@ -1,0 +1,29 @@
+id = "vscode-html-language-server"
+name = "VS Code HTML Language Server"
+languages = ["html"]
+command = "vscode-html-language-server"
+args = ["--stdio"]
+version_arg = "none"
+root_markers = ["index.html", "package.json"]
+priority = 10
+
+[initialization_options]
+provideFormatter = true
+
+[initialization_options.embeddedLanguages]
+css = true
+javascript = true
+
+[install]
+kind = "npm"
+packages = ["vscode-langservers-extracted"]
+
+[settings.css]
+validate = true
+
+[settings.html.validate]
+styles = true
+scripts = true
+
+[settings.javascript.validate]
+enable = true

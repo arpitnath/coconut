@@ -136,3 +136,45 @@ fn language_names_dedupe_variants() {
     assert_eq!(ServerId::new("clangd").language_name(), "C/C++");
     assert!(ServerId::new("no-such-server").languages().is_empty());
 }
+
+#[test]
+fn user_settings_merge_over_manifest_defaults() {
+    let registry = ServerRegistry::built_in();
+    let css = registry.get("vscode-css-language-server").unwrap();
+    assert_eq!(
+        css.settings_with(serde_json::Value::Null),
+        serde_json::json!({ "css": { "validate": true } })
+    );
+    assert_eq!(
+        css.settings_with(serde_json::json!({ "css": { "lint": { "zeroUnits": "warning" } } })),
+        serde_json::json!({ "css": { "validate": true, "lint": { "zeroUnits": "warning" } } })
+    );
+}
+
+#[test]
+fn new_languages_have_servers() {
+    let registry = ServerRegistry::built_in();
+    let first = |language| registry.servers_for(language).first().map(|s| s.id.clone());
+    assert_eq!(
+        first(LanguageId::Json).as_deref(),
+        Some("vscode-json-language-server")
+    );
+    assert_eq!(
+        first(LanguageId::Html).as_deref(),
+        Some("vscode-html-language-server")
+    );
+    assert_eq!(
+        first(LanguageId::Shell).as_deref(),
+        Some("bash-language-server")
+    );
+    assert_eq!(
+        first(LanguageId::Lua).as_deref(),
+        Some("lua-language-server")
+    );
+    let python: Vec<_> = registry
+        .servers_for(LanguageId::Python)
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(python, ["pyright", "ruff"]);
+}

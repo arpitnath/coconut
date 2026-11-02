@@ -1090,11 +1090,14 @@ impl PersistedWorkspace {
             let log_relative_path =
                 crate::code::lsp_logs::relative_log_path(server, &workspace_root);
             let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
-            let server_settings = settings::Setting::value(&CodeSettings::as_ref(ctx).lsp)
-                .0
-                .get(server.manifest().settings_key())
-                .cloned()
-                .unwrap_or_default();
+            let manifest = server.manifest();
+            let server_settings = manifest.settings_with(
+                settings::Setting::value(&CodeSettings::as_ref(ctx).lsp)
+                    .0
+                    .get(manifest.settings_key())
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             let config = LspServerConfig::new(
                 server,
                 workspace_root.clone(),

@@ -1,0 +1,15 @@
+id = "vscode-json-language-server"
+name = "VS Code JSON Language Server"
+languages = ["json"]
+command = "vscode-json-language-server"
+args = ["--stdio"]
+version_arg = "none"
+root_markers = ["package.json"]
+priority = 10
+
+[initialization_options]
+provideFormatter = true
+
+[install]
+kind = "npm"
+packages = ["vscode-langservers-extracted"]
