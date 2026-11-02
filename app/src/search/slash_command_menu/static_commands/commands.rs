@@ -944,7 +944,6 @@ fn all_commands(settings_mode: settings::SettingsMode) -> Vec<StaticCommand> {
 
 fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
     let mut commands = vec![
-        ADD_MCP,
         ADD_RULE,
         AUTO_APPROVE,
         COST,
@@ -959,7 +958,6 @@ fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
         LOGOUT,
         MCP,
         OPEN_PROJECT_RULES,
-        OPEN_MCP_SERVERS,
         OPEN_RULES,
         AGENT.clone(),
         CLEAR,

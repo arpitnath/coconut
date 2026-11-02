@@ -1058,8 +1058,6 @@ pub enum Event {
         diff_mode: DiffMode,
     },
     OpenConversationHistory,
-    OpenViewMCPPane,
-    OpenAddMCPPane,
     OpenProjectRulesPane,
     OpenEnvironmentManagementPane,
     OpenFilesPalette {
