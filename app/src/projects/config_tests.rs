@@ -20,9 +20,6 @@ email = "ada@example.com"
 [tabs]
 default = ["review", "terminal"]
 
-[agents]
-claude = "claude --resume"
-
 [review]
 sensitive = ["**/auth/**"]
 rules = ["/src/coconut/REVIEW.md"]
@@ -36,6 +33,18 @@ rules = ["/src/coconut/REVIEW.md"]
     );
     let reparsed = ProjectConfig::from_toml(&config.to_toml().unwrap()).unwrap();
     assert_eq!(reparsed, config);
+}
+
+#[test]
+fn ignores_the_retired_agents_table() {
+    let config =
+        ProjectConfig::from_toml("name = \"x\"\nroots = []\n[agents]\nclaude = \"claude\"\n")
+            .unwrap();
+    assert!(!config.to_toml().unwrap().contains("agents"));
+    assert_eq!(
+        config,
+        ProjectConfig::from_toml("name = \"x\"\nroots = []\n").unwrap()
+    );
 }
 
 #[test]

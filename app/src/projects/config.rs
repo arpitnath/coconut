@@ -93,9 +93,9 @@ pub struct ProjectConfig {
     pub git: Option<GitSection>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub tabs: TabsSection,
-    /// Agent name to the command that launches it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agents: BTreeMap<String, String>,
+    /// The retired `[agents]` table: accepted so older files still load, then dropped.
+    #[serde(default, rename = "agents", skip_serializing)]
+    legacy_agents: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewSection>,
     #[serde(skip)]
@@ -118,7 +118,7 @@ impl ProjectConfig {
             tabs: TabsSection {
                 default: Some(role.default_tabs()),
             },
-            agents: BTreeMap::new(),
+            legacy_agents: None,
             review: None,
         }
     }
@@ -127,6 +127,9 @@ impl ProjectConfig {
     /// [`Self::canonical_roots`].
     pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
         let mut config: Self = toml::from_str(source)?;
+        if config.legacy_agents.take().is_some() {
+            log::warn!("Ignoring the [agents] table in project {:?}", config.name);
+        }
         config.canonical_roots = config
             .roots
             .iter()
