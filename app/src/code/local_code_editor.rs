@@ -69,7 +69,6 @@ use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::{CodeEditorModel, HoverableLink};
 use crate::code::editor::signature_help::SignatureHelpRequest;
-use crate::code::editor::view::CodeEditorViewAction;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::git_base;
@@ -237,6 +236,8 @@ pub enum LocalCodeEditorAction {
         lsp_position: lsp::types::Location,
         anchor_offset: CharOffset,
     },
+    CompletionAcceptRow(usize),
+    CodeActionAcceptRow(usize),
 }
 
 #[derive(Default)]
@@ -1356,7 +1357,7 @@ impl LocalCodeEditorView {
             rows.add_child(
                 Hoverable::new(mouse_state.clone(), |_| container.finish())
                     .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(CodeEditorViewAction::CodeActionAcceptRow(row));
+                        ctx.dispatch_typed_action(LocalCodeEditorAction::CodeActionAcceptRow(row));
                     })
                     .finish(),
             );
@@ -1603,7 +1604,7 @@ impl LocalCodeEditorView {
             rows.add_child(
                 Hoverable::new(mouse_state.clone(), |_| container.finish())
                     .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(CodeEditorViewAction::CompletionAcceptRow(row));
+                        ctx.dispatch_typed_action(LocalCodeEditorAction::CompletionAcceptRow(row));
                     })
                     .finish(),
             );
@@ -3394,6 +3395,14 @@ impl TypedActionView for LocalCodeEditorView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
+            LocalCodeEditorAction::CompletionAcceptRow(row) => {
+                self.editor
+                    .update(ctx, |editor, ctx| editor.accept_completion_row(*row, ctx));
+            }
+            LocalCodeEditorAction::CodeActionAcceptRow(row) => {
+                self.editor
+                    .update(ctx, |editor, ctx| editor.accept_code_action_row(*row, ctx));
+            }
             LocalCodeEditorAction::InsertSelectedTextToInput => {
                 self.insert_selected_text_to_input(ctx);
             }

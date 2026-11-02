@@ -2295,6 +2295,11 @@ impl CodeEditorView {
         }
     }
 
+    pub fn accept_code_action_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.code_actions.select(row);
+        self.accept_code_action(ctx);
+    }
+
     fn accept_code_action(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(action) = self.code_actions.selected_action().cloned() else {
             return;
@@ -2536,6 +2541,11 @@ impl CodeEditorView {
         };
         self.lsp_location_to_offset(&location(range.start), ctx)
             ..self.lsp_location_to_offset(&location(range.end), ctx)
+    }
+
+    pub fn accept_completion_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.completion.select(row);
+        self.accept_completion(ctx);
     }
 
     /// Inserts the selected item, applying any additional edits (such as imports) in the same

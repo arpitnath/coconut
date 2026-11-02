@@ -706,13 +706,11 @@ pub enum CodeEditorViewAction {
     CompletionNext,
     CompletionPrev,
     CompletionAccept,
-    CompletionAcceptRow(usize),
     ShowCodeActions,
     ShowRename,
     CodeActionNext,
     CodeActionPrev,
     CodeActionAccept,
-    CodeActionAcceptRow(usize),
     Delete,
     Backspace,
     VimBackspace,
@@ -832,13 +830,11 @@ impl CodeEditorViewAction {
             | Self::CompletionNext
             | Self::CompletionPrev
             | Self::CompletionAccept
-            | Self::CompletionAcceptRow(_)
             | Self::ShowCodeActions
             | Self::ShowRename
             | Self::CodeActionNext
             | Self::CodeActionPrev
             | Self::CodeActionAccept
-            | Self::CodeActionAcceptRow(_)
             | Self::Delete
             | Self::Backspace
             | Self::VimBackspace
@@ -963,14 +959,6 @@ impl TypedActionView for CodeEditorView {
                 ctx.notify();
             }
             CodeActionAccept => self.accept_code_action(ctx),
-            CodeActionAcceptRow(row) => {
-                self.code_actions.select(*row);
-                self.accept_code_action(ctx);
-            }
-            CompletionAcceptRow(row) => {
-                self.completion.select(*row);
-                self.accept_completion(ctx);
-            }
             VimEnter => self.vim_keystroke(&Keystroke::parse("enter").expect("enter parses"), ctx),
             Delete => self.model.update(ctx, |model, ctx| {
                 model.delete(TextDirection::Forwards, TextUnit::Character, false, ctx);
