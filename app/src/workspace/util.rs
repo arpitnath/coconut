@@ -29,7 +29,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) banner_button: MouseStateHandle,
     pub(super) banner_secondary_button: MouseStateHandle,
     pub(super) more_info_banner_button: MouseStateHandle,
-    pub(super) ai_tab_bar_button: MouseStateHandle,
     pub(super) agent_management_view_button: MouseStateHandle,
     pub(super) process_monitor_button: MouseStateHandle,
     pub(super) agents_button: MouseStateHandle,
@@ -61,7 +60,6 @@ pub struct WorkspaceState {
     pub is_tab_being_dragged: bool,
     pub is_launch_config_save_modal_open: bool,
     pub is_command_search_open: bool,
-    pub is_ai_assistant_panel_open: bool,
     pub is_agent_management_popup_open: bool,
     pub is_auth_override_modal_open: bool,
     pub is_require_login_modal_open: bool,
@@ -99,7 +97,7 @@ pub struct WorkspaceState {
 
 impl WorkspaceState {
     pub fn is_any_non_terminal_view_open(&self, app: &AppContext) -> bool {
-        self.is_any_modal_open(app) || self.is_theme_chooser_open || self.is_ai_assistant_panel_open
+        self.is_any_modal_open(app) || self.is_theme_chooser_open
     }
 
     pub fn is_any_non_palette_modal_open(&self, app: &AppContext) -> bool {
@@ -169,10 +167,6 @@ impl WorkspaceState {
         self.is_new_project_modal_open = false;
         self.is_remove_tab_config_dialog_open = false;
         self.is_remove_project_root_dialog_open = false;
-    }
-
-    pub fn is_right_panel_open(&self) -> bool {
-        self.is_ai_assistant_panel_open
     }
 
     pub fn is_left_panel_open(&self) -> bool {

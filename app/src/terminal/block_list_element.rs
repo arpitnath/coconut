@@ -60,12 +60,11 @@ use super::view::{
 };
 use super::warpify::render::{draw_flag_pole, render_subshell_flag};
 use super::{HEIGHT_FUDGE_FACTOR_LINES, TerminalModel, heights_approx_eq};
-use crate::ai::blocklist::{ATTACH_AS_AGENT_MODE_CONTEXT_TEXT, ai_brand_color};
-use crate::ai_assistant::{AI_ASSISTANT_SVG_PATH, ASK_AI_ASSISTANT_TEXT};
+use crate::ai::blocklist::ai_brand_color;
 use crate::appearance::Appearance;
 use crate::features::FeatureFlag;
 use crate::pane_group::SplitPaneState;
-use crate::settings::{AISettings, DebugSettings, EnforceMinimumContrast, TerminalSpacing};
+use crate::settings::{DebugSettings, EnforceMinimumContrast, TerminalSpacing};
 use crate::terminal::alt_screen::{should_intercept_mouse, should_intercept_scroll};
 use crate::terminal::block_list_viewport::AutoscrollBehavior;
 use crate::terminal::blockgrid_renderer::BlockGridParams;
@@ -144,8 +143,6 @@ const LINEAR_SCROLLING: ScrollingAcceleration = ScrollingAcceleration::Polynomia
 /// Without making the vertical size fixed, for some reason some elements (bookmark, block filter, shared session avatar)
 /// have a height that extends down to the bottom of the window when there's a horizontal scroll bar, which messes with the on-hover behavior.
 const BLOCK_HOVER_BUTTON_HEIGHT: f32 = 28.;
-
-const TAG_AGENT_FOR_ASSISTANCE_TEXT: &str = "Tag agent for assistance";
 
 enum ScrollingAcceleration {
     Polynomial(f32),
@@ -631,7 +628,6 @@ pub struct BlockListElement {
     hovered_block_index: Option<BlockIndex>,
     overflow_menu_button: Option<Box<dyn Element>>,
     snackbar_toggle_button: Option<Box<dyn Element>>,
-    ask_ai_assistant_button: Option<Box<dyn Element>>,
     restored_session_separator: Option<Box<dyn Element>>,
     inline_banners: HashMap<InlineBannerId, Box<dyn Element>>,
     /// Subshell separators are similar to banners, except they are smaller and only meant to show
@@ -850,7 +846,6 @@ pub struct BlockListMouseStates {
     pub label_mouse_states: HashMap<BlockIndex, MouseStateHandle>,
     pub bookmark_mouse_states: HashMap<BlockIndex, MouseStateHandle>,
     pub overflow_menu_button_mouse_state: MouseStateHandle,
-    pub ai_assistant_button_mouse_state: MouseStateHandle,
     pub filter_mouse_states: HashMap<BlockIndex, MouseStateHandle>,
     pub snackbar_toggle_button_mouse_state: MouseStateHandle,
 }
@@ -917,7 +912,6 @@ impl BlockListElement {
             subshell_separator_height: terminal_spacing.subshell_separator_height,
             hovered_block_index: None,
             overflow_menu_button: None,
-            ask_ai_assistant_button: None,
             snackbar_toggle_button: None,
             restored_session_separator: None,
             inline_banners,
@@ -1033,13 +1027,7 @@ impl BlockListElement {
     }
 
     /// Returns an updated version of the [`BlockListElement`] that renders the toolbelt on top of the hovered block.
-    pub fn with_hovered_index(
-        mut self,
-        block_index: BlockIndex,
-        model: &TerminalModel,
-        should_render_tooltip_below_button: bool,
-        app: &AppContext,
-    ) -> Self {
+    pub fn with_hovered_index(mut self, block_index: BlockIndex) -> Self {
         self.hovered_block_index = Some(block_index);
         let icon_color = self
             .warp_theme
@@ -1111,71 +1099,6 @@ impl BlockListElement {
             })
             .finish(),
         );
-
-        if AISettings::as_ref(app).is_any_ai_enabled(app) {
-            let icon = Container::new(
-                ConstrainedBox::new(if FeatureFlag::AgentView.is_enabled() {
-                    UIIcon::Icon::Paperclip
-                        .to_warpui_icon(icon_color.into())
-                        .finish()
-                } else if FeatureFlag::AgentMode.is_enabled() {
-                    UIIcon::Icon::Stars
-                        .to_warpui_icon(icon_color.into())
-                        .finish()
-                } else {
-                    Icon::new(AI_ASSISTANT_SVG_PATH, icon_color).finish()
-                })
-                .with_height(16.)
-                .with_width(16.)
-                .finish(),
-            )
-            .with_vertical_padding(5.)
-            .with_padding_left(6.)
-            .with_padding_right(4.);
-
-            let (ai_button_action, ai_button_tooltip) = if FeatureFlag::AgentMode.is_enabled() {
-                let active_block = model.block_list().active_block();
-                let has_active_long_running_command = active_block.is_active_and_long_running();
-
-                if has_active_long_running_command && active_block.index() == block_index {
-                    (
-                        Some(TerminalAction::SetInputModeAgent),
-                        TAG_AGENT_FOR_ASSISTANCE_TEXT,
-                    )
-                } else {
-                    (
-                        Some(TerminalAction::AskAIAssistant { block_index }),
-                        *ATTACH_AS_AGENT_MODE_CONTEXT_TEXT,
-                    )
-                }
-            } else {
-                (
-                    Some(TerminalAction::AskAIAssistant { block_index }),
-                    ASK_AI_ASSISTANT_TEXT,
-                )
-            };
-
-            let tooltip = ToolbeltButtonTooltip {
-                label: ai_button_tooltip.to_owned(),
-                tool_tip_below_button: should_render_tooltip_below_button,
-            };
-
-            let element = render_hoverable_block_button(
-                icon,
-                Some(tooltip),
-                false,
-                true,
-                self.mouse_states.ai_assistant_button_mouse_state.clone(),
-                &self.warp_theme,
-                &self.ui_builder,
-                move |ctx: &mut EventContext, _, _| {
-                    if let Some(action) = ai_button_action.clone() {
-                        ctx.dispatch_typed_action(action);
-                    }
-                },
-            );
-            self.ask_ai_assistant_button = Some(element);
-        }
 
         self
     }
@@ -3051,16 +2974,6 @@ impl Element for BlockListElement {
                 app,
             );
         }
-        if let Some(ask_ai_assistant_button) = &mut self.ask_ai_assistant_button {
-            ask_ai_assistant_button.layout(
-                SizeConstraint::new(
-                    vec2f(BLOCK_HOVER_BUTTON_HEIGHT, BLOCK_HOVER_BUTTON_HEIGHT),
-                    vec2f(150., 150.),
-                ),
-                ctx,
-                app,
-            );
-        }
         if let Some(cursor_hint_text) = &mut self.cursor_hint_text_element {
             cursor_hint_text.layout(constraint, ctx, app);
         }
@@ -3977,7 +3890,7 @@ impl Element for BlockListElement {
 
                     ctx.scene.start_layer(ClipBounds::ActiveLayer);
                     let block_is_bookmarked = self.bookmark_elements.contains_key(block_index);
-                    let offset = 136.; // 4 icons of 26px width + 4px padding between icons x3 + 4px left padding + 4 px right padding + 4px for selected block border + 8px scrollbar
+                    let offset = 106.; // 3 icons of 26px width + 4px padding between icons x2 + 4px left padding + 4 px right padding + 4px for selected block border + 8px scrollbar
 
                     let block_menu_items_start_origin = header_grid_origin
                         + vec2f(
@@ -3988,16 +3901,15 @@ impl Element for BlockListElement {
 
                     let block_menu_rect_origin = block_menu_items_start_origin - vec2f(4., 4.);
                     let block_menu_rect_size = vec2f(
-                        124., // 4 icons of 26px width + 4px padding between icons x3 + 4px left padding + 4px right padding
-                        34.,  // 26px height icons + 4px top padding + 4px bottom padding
+                        94., // 3 icons of 26px width + 4px padding between icons x2 + 4px left padding + 4px right padding
+                        34., // 26px height icons + 4px top padding + 4px bottom padding
                     );
 
                     // We add in increments of 30 as each icon is 26px wide + 4px gap between icons
-                    let ask_ai_assistant_button_origin = block_menu_items_start_origin;
-                    let bookmark_button_origin = block_menu_items_start_origin + vec2f(30., 0.);
+                    let bookmark_button_origin = block_menu_items_start_origin;
                     let overflow_menu_button_origin =
-                        block_menu_items_start_origin + vec2f(90., 0.);
-                    let filter_button_origin = block_menu_items_start_origin + vec2f(60., 0.);
+                        block_menu_items_start_origin + vec2f(60., 0.);
+                    let filter_button_origin = block_menu_items_start_origin + vec2f(30., 0.);
 
                     if let Some(snackbar_toggle_button_origin) =
                         self.compute_snackbar_toggle_button_draw_location(&block_grid_params)
@@ -4091,10 +4003,6 @@ impl Element for BlockListElement {
                             overflow_icon.paint(overflow_menu_button_origin, ctx, app);
                         }
 
-                        if let Some(ask_ai_assistant_button) = self.ask_ai_assistant_button.as_mut()
-                        {
-                            ask_ai_assistant_button.paint(ask_ai_assistant_button_origin, ctx, app);
-                        }
                     }
 
                     // When a block has an active filter on it, we want the filter icon to show even when the block is not hovered over.
@@ -4404,11 +4312,6 @@ impl Element for BlockListElement {
 
             if let Some(overflow_menu_button) = &mut self.overflow_menu_button {
                 handled_by_floating_button |= overflow_menu_button.dispatch_event(event, ctx, app);
-            }
-
-            if let Some(ask_ai_assistant_button) = &mut self.ask_ai_assistant_button {
-                handled_by_floating_button |=
-                    ask_ai_assistant_button.dispatch_event(event, ctx, app);
             }
 
             for bookmark_element in self.bookmark_elements.values_mut() {
