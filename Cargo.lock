@@ -15349,7 +15349,6 @@ dependencies = [
  "version-compare",
  "vim",
  "virtual-fs",
- "voice_input",
  "vte",
  "walkdir",
  "warp-command-signatures",
