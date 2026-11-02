@@ -101,6 +101,8 @@ const COMPLETION_MENU_WIDTH: f32 = 420.;
 const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
 const COMPLETION_DOCS_WIDTH: f32 = 360.;
 const COMPLETION_DOCS_GAP: f32 = 4.;
+/// Space kept between an overlay and the editor's right edge.
+const OVERLAY_MARGIN: f32 = 8.;
 /// Selection pause before the selected completion item is resolved.
 const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
 const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
@@ -1122,7 +1124,10 @@ impl LocalCodeEditorView {
     }
 
     fn render_signature_help(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let (signature, _) = self.editor.as_ref(app).signature_help().shown()?;
+        let editor = self.editor.as_ref(app);
+        let (signature, _) = editor.signature_help().shown()?;
+        let max_width =
+            SIGNATURE_HELP_MAX_WIDTH.min((editor.viewport_width(app) - OVERLAY_MARGIN).max(0.));
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let mono = appearance.monospace_font_family();
@@ -1130,7 +1135,9 @@ impl LocalCodeEditorView {
         let main = theme.active_ui_text_color();
         let sub = theme.disabled_ui_text_color();
 
-        let mut label_row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        let mut label_row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_constrain_horizontal_bounds_to_parent(true);
         let chars: Vec<char> = signature.label.chars().collect();
         let mut piece = |text: String, highlighted: bool| {
             if text.is_empty() {
@@ -1188,8 +1195,8 @@ impl LocalCodeEditorView {
 
         Some(
             Container::new(
-                ConstrainedBox::new(column.finish())
-                    .with_max_width(SIGNATURE_HELP_MAX_WIDTH)
+                ConstrainedBox::new(Clipped::new(column.finish()).finish())
+                    .with_max_width(max_width)
                     .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
                     .finish(),
             )
@@ -1421,18 +1428,24 @@ impl LocalCodeEditorView {
         &self,
         app: &AppContext,
     ) -> Option<(Box<dyn Element>, OffsetPositioning)> {
-        let menu = self.render_completion_menu(app)?;
         let editor = self.editor.as_ref(app);
+        let viewport_width = editor.viewport_width(app);
+        let menu_width = COMPLETION_MENU_WIDTH.min((viewport_width - OVERLAY_MARGIN).max(0.));
+        let menu = self.render_completion_menu(menu_width, app)?;
         let anchor = editor.completion_menu().anchor()?;
         let bounds = editor.character_bounds_in_viewport(anchor, app)?;
         let viewport_height = editor.viewport_height(app)?;
         let fits_below = bounds.max_y() + COMPLETION_MENU_MAX_HEIGHT <= viewport_height
             || bounds.origin_y() < COMPLETION_MENU_MAX_HEIGHT;
 
-        let docs = self.render_completion_docs(app);
         let docs_extent = COMPLETION_DOCS_WIDTH + COMPLETION_DOCS_GAP;
+        let docs = if viewport_width >= COMPLETION_MENU_WIDTH + docs_extent {
+            self.render_completion_docs(app)
+        } else {
+            None
+        };
         let docs_on_left = docs.is_some()
-            && bounds.origin_x() + COMPLETION_MENU_WIDTH + docs_extent > editor.viewport_width(app)
+            && bounds.origin_x() + COMPLETION_MENU_WIDTH + docs_extent > viewport_width
             && bounds.origin_x() >= docs_extent;
 
         let mut row = Flex::row().with_cross_axis_alignment(if fits_below {
@@ -1568,7 +1581,7 @@ impl LocalCodeEditorView {
         )
     }
 
-    fn render_completion_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+    fn render_completion_menu(&self, width: f32, app: &AppContext) -> Option<Box<dyn Element>> {
         let editor = self.editor.as_ref(app);
         let menu = editor.completion_menu();
         if !menu.is_open() {
@@ -1595,6 +1608,7 @@ impl LocalCodeEditorView {
             };
             let mut line = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_constrain_horizontal_bounds_to_parent(true)
                 .with_child(
                     Container::new(
                         ConstrainedBox::new(
@@ -1608,27 +1622,36 @@ impl LocalCodeEditorView {
                     .finish(),
                 )
                 .with_child(
-                    Text::new_inline(
-                        item.label.clone(),
-                        appearance.monospace_font_family(),
-                        appearance.monospace_font_size(),
+                    Shrinkable::new(
+                        3.,
+                        Text::new_inline(
+                            item.label.clone(),
+                            appearance.monospace_font_family(),
+                            appearance.monospace_font_size(),
+                        )
+                        .with_color(theme.active_ui_text_color().into())
+                        .with_clip(warpui::text_layout::ClipConfig::end())
+                        .finish(),
                     )
-                    .with_color(theme.active_ui_text_color().into())
                     .finish(),
                 );
             if let Some(detail) = &item.detail {
                 line.add_child(
-                    Container::new(
-                        Text::new_inline(
-                            detail.clone(),
-                            appearance.ui_font_family(),
-                            appearance.ui_font_size() - 1.,
+                    Shrinkable::new(
+                        1.,
+                        Container::new(
+                            Text::new_inline(
+                                detail.clone(),
+                                appearance.ui_font_family(),
+                                appearance.ui_font_size() - 1.,
+                            )
+                            .with_color(theme.disabled_ui_text_color().into())
+                            .with_clip(warpui::text_layout::ClipConfig::end())
+                            .finish(),
                         )
-                        .with_color(theme.disabled_ui_text_color().into())
-                        .with_clip(warpui::text_layout::ClipConfig::end())
+                        .with_margin_left(12.)
                         .finish(),
                     )
-                    .with_margin_left(12.)
                     .finish(),
                 );
             }
@@ -1650,7 +1673,7 @@ impl LocalCodeEditorView {
         Some(
             Container::new(
                 ConstrainedBox::new(rows.finish())
-                    .with_width(COMPLETION_MENU_WIDTH)
+                    .with_width(width)
                     .finish(),
             )
             .with_vertical_padding(4.)
