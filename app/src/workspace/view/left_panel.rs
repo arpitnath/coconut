@@ -34,6 +34,7 @@ use crate::pane_group::working_directories::WorkingDirectory;
 use crate::pane_group::{
     PaneGroup, WorkingDirectoriesEvent, WorkingDirectoriesModel, {self},
 };
+use crate::projects::ProjectsModel;
 use crate::settings::AISettings;
 use crate::settings_view::keybindings::{KeybindingChangedEvent, KeybindingChangedNotifier};
 use crate::terminal::resizable_data::{ModalType, ResizableData};
@@ -380,7 +381,9 @@ impl LeftPanelView {
                 let Some(active_pane_group) = active_pane_group.upgrade(ctx) else {
                     return;
                 };
-                if active_pane_group.id() != *pane_group_id {
+                if active_pane_group.id() != *pane_group_id
+                    || !active_pane_group.as_ref(ctx).editor_roots.is_empty()
+                {
                     return;
                 }
                 let has_terminal_session = directories.iter().any(|dir| dir.terminal_id.is_some());
@@ -406,7 +409,8 @@ impl LeftPanelView {
 
                 // Update GlobalSearchView root directories (local + remote).
                 let all_directories: Vec<LocalOrRemotePath> =
-                    directories.iter().map(|d| d.path.clone()).collect();
+                    project_search_roots(active_pane_group.as_ref(ctx), ctx)
+                        .unwrap_or_else(|| directories.iter().map(|d| d.path.clone()).collect());
                 let global_search_view =
                     me.get_or_create_global_search_view_for_pane_group(active_pane_group.id(), ctx);
                 global_search_view.update(ctx, |view, view_ctx| {
@@ -739,7 +743,8 @@ impl LeftPanelView {
 
         // Update GlobalSearchView root directories (local + remote).
         let all_directories: Vec<LocalOrRemotePath> =
-            active_directories.iter().map(|d| d.path.clone()).collect();
+            project_search_roots(pane_group.as_ref(ctx), ctx)
+                .unwrap_or_else(|| active_directories.iter().map(|d| d.path.clone()).collect());
         let global_search_view =
             self.get_or_create_global_search_view_for_pane_group(pane_group_id, ctx);
         global_search_view.update(ctx, |view, view_ctx| {
@@ -1310,6 +1315,21 @@ impl View for LeftPanelView {
             }))
             .finish()
     }
+}
+
+/// Every root of the pane group's project, primary first; `None` outside a project.
+fn project_search_roots(
+    pane_group: &PaneGroup,
+    app: &AppContext,
+) -> Option<Vec<LocalOrRemotePath>> {
+    let config = ProjectsModel::as_ref(app).get(pane_group.project()?)?;
+    let roots: Vec<LocalOrRemotePath> = config
+        .canonical_roots()
+        .iter()
+        .cloned()
+        .map(LocalOrRemotePath::Local)
+        .collect();
+    (!roots.is_empty()).then_some(roots)
 }
 
 fn deduplicate_by_directory_name(directories: Vec<PathBuf>) -> Vec<PathBuf> {

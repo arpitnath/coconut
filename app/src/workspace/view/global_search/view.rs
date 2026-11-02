@@ -1247,6 +1247,11 @@ impl GlobalSearchView {
             .strip_repo_prefix(&file_path)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(file_path.display_path()));
+        let display_path = if self.root_directories.len() > 1 {
+            Path::new(directory_path.display_name()).join(display_path)
+        } else {
+            display_path
+        };
 
         Hoverable::new(file_mouse_state, move |mouse_state| {
             let item_highlight_state = ItemHighlightState::new(is_selected, mouse_state);
