@@ -3409,8 +3409,7 @@ impl LocalCodeEditorView {
         + use<>,
     > {
         let path = self.file_path()?.to_path_buf();
-        self.lsp_server
-            .as_ref()?
+        self.primary_lsp_server()?
             .as_ref(app)
             .document_symbols(path)
             .ok()
@@ -3426,7 +3425,7 @@ impl LocalCodeEditorView {
     ) {
         self.context_menu_state.is_open = false;
         let (Some(server), Some(path)) = (
-            self.lsp_server.clone(),
+            self.primary_lsp_server().cloned(),
             self.file_path().map(Path::to_path_buf),
         ) else {
             return;
@@ -3444,7 +3443,7 @@ impl LocalCodeEditorView {
             let Some(item) = items.ok().and_then(|items| items.into_iter().next()) else {
                 return;
             };
-            let Some(server) = me.lsp_server.clone() else {
+            let Some(server) = me.primary_lsp_server().cloned() else {
                 return;
             };
             let name = item.name.clone();
