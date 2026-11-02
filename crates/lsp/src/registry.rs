@@ -330,7 +330,7 @@ impl ServerId {
     }
 
     pub fn candidate(self, client: Arc<http_client::Client>) -> Box<dyn LanguageServerCandidate> {
-        crate::servers::candidate_for(self, client)
+        Box::new(crate::ManifestCandidate::new(self.manifest(), client))
     }
 }
 

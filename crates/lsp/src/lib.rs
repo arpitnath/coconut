@@ -1,6 +1,8 @@
 mod command_builder;
 pub use command_builder::CommandBuilder;
 
+mod candidate;
+pub use candidate::ManifestCandidate;
 mod config;
 mod language_server_candidate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,11 +17,12 @@ pub mod registry;
 #[cfg_attr(target_family = "wasm", path = "server_repo_watcher_wasm.rs")]
 mod server_repo_watcher;
 
-pub mod servers;
 mod service;
 #[cfg(not(target_arch = "wasm32"))]
 mod transport;
 pub mod types;
+#[cfg(feature = "local_fs")]
+mod typescript;
 
 pub mod encoding;
 

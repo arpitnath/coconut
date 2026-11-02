@@ -14,6 +14,8 @@ use lsp_types::{
 };
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::LanguageServerCandidate;
 use crate::registry::{ServerId, ServerManifest};
 
 /// Result of resolving an LSP server command, including the command and init params.
@@ -118,21 +120,17 @@ impl LspServerConfig {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn command_and_params(self) -> Result<ResolvedLspCommand> {
         let executor = crate::CommandBuilder::new(self.path_env_var.clone());
-        let is_working_on_path = self
-            .server_id
-            .candidate(self.client.clone())
-            .is_installed_on_path(&executor)
-            .await;
+        let candidate = crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone());
+        let is_working_on_path = candidate.is_installed_on_path(&executor).await;
         let custom_binary_config = if is_working_on_path {
             #[cfg(feature = "local_fs")]
-            if self.server_id.as_str() == crate::servers::typescript_language_server::SERVER_ID {
-                crate::servers::typescript_language_server::TypeScriptLanguageServerCandidate::ensure_bundled_typescript(
-                    self.path_env_var.clone(),
-                );
+            if self.manifest.id == crate::typescript::SERVER_ID {
+                crate::typescript::ensure_bundled_typescript(self.path_env_var.clone());
             }
             None
         } else {
-            crate::servers::find_installed_binary_config(self.server_id, executor.path_env_var())
+            candidate
+                .find_installed_binary_config(executor.path_env_var())
                 .await
         };
 
@@ -179,8 +177,8 @@ impl LspServerConfig {
 #[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
 fn initialization_options(manifest: &ServerManifest, workspace: &Path) -> Option<Value> {
     #[cfg(feature = "local_fs")]
-    if manifest.id == crate::servers::typescript_language_server::SERVER_ID
-        && let Some(options) = crate::servers::typescript_language_server::TypeScriptLanguageServerCandidate::initialization_options(workspace)
+    if manifest.id == crate::typescript::SERVER_ID
+        && let Some(options) = crate::typescript::initialization_options(workspace)
     {
         return Some(options);
     }
