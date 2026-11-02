@@ -2305,7 +2305,11 @@ impl View for CodeView {
             Empty::new().finish()
         };
 
-        Container::new(body).with_padding_top(PADDING).finish()
+        let mut container = Container::new(body).with_padding_top(PADDING);
+        if let Some(background) = Appearance::as_ref(app).theme().editor_background() {
+            container = container.with_background(background);
+        }
+        container.finish()
     }
 }
 

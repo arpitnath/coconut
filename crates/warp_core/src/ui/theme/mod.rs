@@ -582,6 +582,25 @@ impl TerminalColors {
     }
 }
 
+/// Explicit surface colours that replace the ones derived from the background.
+#[derive(Serialize, Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Surfaces {
+    #[serde(with = "hex_color")]
+    pub sidebar: ColorU,
+    #[serde(with = "hex_color")]
+    pub editor: ColorU,
+    #[serde(with = "hex_color")]
+    pub panel: ColorU,
+    #[serde(with = "hex_color")]
+    pub elevated: ColorU,
+    #[serde(with = "hex_color")]
+    pub hover: ColorU,
+    #[serde(with = "hex_color")]
+    pub border: ColorU,
+    #[serde(with = "hex_color")]
+    pub selection: ColorU,
+}
+
 #[derive(Serialize, Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct WarpTheme {
     background: Fill,
@@ -597,6 +616,10 @@ pub struct WarpTheme {
 
     details: Details,
     terminal_colors: TerminalColors,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    surfaces: Option<Surfaces>,
+
     // If name is None, we construct the name by processing the theme .yaml file name
     name: Option<String>,
 }
@@ -621,8 +644,18 @@ impl WarpTheme {
             details: details.unwrap_or_else(|| Details::Custom(CustomDetails::default())),
             terminal_colors,
             background_image,
+            surfaces: None,
             name,
         }
+    }
+
+    pub fn with_surfaces(mut self, surfaces: Surfaces) -> Self {
+        self.surfaces = Some(surfaces);
+        self
+    }
+
+    pub fn surfaces(&self) -> Option<&Surfaces> {
+        self.surfaces.as_ref()
     }
 
     pub fn name(&self) -> Option<String> {

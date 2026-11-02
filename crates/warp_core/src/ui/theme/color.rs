@@ -128,6 +128,16 @@ impl WarpTheme {
         Fill::Solid(neutral_1(self))
     }
 
+    /// Left sidebar background; `None` lets the window background show through.
+    pub fn sidebar_background(&self) -> Option<Fill> {
+        self.surfaces.map(|s| Fill::Solid(s.sidebar))
+    }
+
+    /// Code editor pane background; `None` lets the window background show through.
+    pub fn editor_background(&self) -> Option<Fill> {
+        self.surfaces.map(|s| Fill::Solid(s.editor))
+    }
+
     pub fn cursor(&self) -> Fill {
         self.cursor.unwrap_or(self.accent())
     }
@@ -149,7 +159,8 @@ impl WarpTheme {
     }
 
     pub fn outline(&self) -> Fill {
-        fg_overlay_2(self)
+        self.surfaces
+            .map_or_else(|| fg_overlay_2(self), |s| Fill::Solid(s.border))
     }
 
     // text colors
@@ -247,7 +258,8 @@ impl WarpTheme {
     }
 
     pub fn split_pane_border_color(&self) -> Fill {
-        fg_overlay_3(self)
+        self.surfaces
+            .map_or_else(|| fg_overlay_3(self), |s| Fill::Solid(s.border))
     }
 
     pub fn accent_overlay(&self) -> Fill {
@@ -295,10 +307,11 @@ impl WarpTheme {
         color_fill
     }
 
-    // Although text selection colors aren't yet themed, declaring them in this file
-    // will make it easier to theme text selection colors in the future!
     pub fn text_selection_color(&self) -> Fill {
-        Fill::Solid(ColorU::new(118, 167, 250, (0.4 * 255.) as u8))
+        Fill::Solid(self.surfaces.map_or_else(
+            || ColorU::new(118, 167, 250, (0.4 * 255.) as u8),
+            |s| s.selection,
+        ))
     }
 
     pub fn text_selection_as_context_color(&self) -> Fill {
@@ -488,6 +501,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_1(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.panel;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(5))
@@ -495,6 +511,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_2(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.elevated;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(10))
@@ -502,6 +521,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_3(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.hover;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(15))

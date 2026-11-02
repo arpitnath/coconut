@@ -342,3 +342,38 @@ fn infer_from_foreground_color_test() {
         ColorScheme::DarkOnLight
     );
 }
+
+#[test]
+fn surface_token_overrides_derivation() {
+    let theme = WarpTheme::new(
+        Fill::Solid(ColorU::from_u32(0x090A0CFF)),
+        ColorU::from_u32(0xF1F0E9FF),
+        Fill::Solid(ColorU::from_u32(0x0BD689FF)),
+        None,
+        Some(Details::Darker),
+        mock_terminal_colors(),
+        None,
+        None,
+    );
+    let derived = theme.surface_1();
+    assert_eq!(theme.sidebar_background(), None);
+
+    let panel = ColorU::from_u32(0x17191BFF);
+    let border = ColorU::from_u32(0x292E30FF);
+    let theme = theme.with_surfaces(Surfaces {
+        sidebar: ColorU::from_u32(0x0F1113FF),
+        editor: ColorU::from_u32(0x111315FF),
+        panel,
+        elevated: ColorU::from_u32(0x1D2022FF),
+        hover: ColorU::from_u32(0x232729FF),
+        border,
+        selection: ColorU::from_u32(0x103B2DFF),
+    });
+    assert_ne!(derived, Fill::Solid(panel));
+    assert_eq!(theme.surface_1(), Fill::Solid(panel));
+    assert_eq!(theme.outline(), Fill::Solid(border));
+    assert_eq!(
+        theme.sidebar_background(),
+        Some(Fill::Solid(ColorU::from_u32(0x0F1113FF)))
+    );
+}

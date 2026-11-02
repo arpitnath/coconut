@@ -1292,7 +1292,11 @@ impl View for LeftPanelView {
                 .with_child(Shrinkable::new(1.0, content_area).finish())
                 .with_main_axis_size(MainAxisSize::Max)
                 .finish()
-        })
+        });
+        let panel_content = match appearance.theme().sidebar_background() {
+            Some(background) => panel_content.with_background(background),
+            None => panel_content,
+        }
         .finish();
 
         if warpui::platform::is_mobile_device() {
