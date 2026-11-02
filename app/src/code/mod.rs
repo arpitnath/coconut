@@ -35,6 +35,8 @@ pub mod language_server_shutdown_manager;
 pub mod lsp_logs;
 #[cfg(not(target_family = "wasm"))]
 pub mod multi_buffer;
+#[cfg(not(target_family = "wasm"))]
+pub mod symbols;
 
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(target_family = "wasm", allow(dead_code))]

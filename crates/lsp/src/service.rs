@@ -978,4 +978,109 @@ impl<'a> TextDocumentService<'a> {
             .filter_map(|loc| ReferenceLocation::try_from(loc).ok())
             .collect())
     }
+
+    /// The symbols declared in `path`, nested when the server supports it.
+    pub async fn document_symbols(
+        &self,
+        path: &Path,
+    ) -> anyhow::Result<Option<lsp_types::DocumentSymbolResponse>> {
+        let params = lsp_types::DocumentSymbolParams {
+            text_document: TextDocumentIdentifier {
+                uri: path_to_lsp_uri(path)?,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        self.logged(
+            "textDocument/documentSymbol",
+            self.service
+                .send_request::<request::DocumentSymbolRequest>(params)
+                .await,
+        )
+    }
+
+    /// Symbols across the workspace whose names match `query`.
+    pub async fn workspace_symbols(
+        &self,
+        query: String,
+    ) -> anyhow::Result<Option<lsp_types::WorkspaceSymbolResponse>> {
+        let params = lsp_types::WorkspaceSymbolParams {
+            query,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        self.logged(
+            "workspace/symbol",
+            self.service
+                .send_request::<request::WorkspaceSymbolRequest>(params)
+                .await,
+        )
+    }
+
+    /// The call hierarchy items for the symbol at `position`.
+    pub async fn prepare_call_hierarchy(
+        &self,
+        path: &Path,
+        position: Position,
+    ) -> anyhow::Result<Option<Vec<lsp_types::CallHierarchyItem>>> {
+        let params = lsp_types::CallHierarchyPrepareParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier {
+                    uri: path_to_lsp_uri(path)?,
+                },
+                position,
+            },
+            work_done_progress_params: Default::default(),
+        };
+        self.logged(
+            "textDocument/prepareCallHierarchy",
+            self.service
+                .send_request::<request::CallHierarchyPrepare>(params)
+                .await,
+        )
+    }
+
+    /// The functions that call `item`, with the call sites in each.
+    pub async fn incoming_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> anyhow::Result<Option<Vec<lsp_types::CallHierarchyIncomingCall>>> {
+        let params = lsp_types::CallHierarchyIncomingCallsParams {
+            item,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        self.logged(
+            "callHierarchy/incomingCalls",
+            self.service
+                .send_request::<request::CallHierarchyIncomingCalls>(params)
+                .await,
+        )
+    }
+
+    /// The functions `item` calls, with the call sites inside `item`.
+    pub async fn outgoing_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> anyhow::Result<Option<Vec<lsp_types::CallHierarchyOutgoingCall>>> {
+        let params = lsp_types::CallHierarchyOutgoingCallsParams {
+            item,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        self.logged(
+            "callHierarchy/outgoingCalls",
+            self.service
+                .send_request::<request::CallHierarchyOutgoingCalls>(params)
+                .await,
+        )
+    }
+
+    fn logged<T>(&self, method: &str, result: anyhow::Result<T>) -> anyhow::Result<T> {
+        if let Err(e) = &result {
+            self.service
+                .log_to_server_log(LspServerLogLevel::Error, format!("{method} failed: {e}"));
+        }
+        result
+    }
 }

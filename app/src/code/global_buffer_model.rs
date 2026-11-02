@@ -2084,6 +2084,21 @@ impl GlobalBufferModel {
         state.buffer.upgrade(ctx)
     }
 
+    /// Path and text of every loaded local buffer.
+    pub fn loaded_local_texts(&self, ctx: &warpui::AppContext) -> Vec<(PathBuf, String)> {
+        self.location_to_id
+            .iter()
+            .filter_map(|(location, id)| {
+                let LocalOrRemotePath::Local(path) = location else {
+                    return None;
+                };
+                let state = self.buffers.get(id).filter(|state| state.is_loaded())?;
+                let buffer = state.buffer.upgrade(ctx)?;
+                Some((path.clone(), buffer.as_ref(ctx).text().into_string()))
+            })
+            .collect()
+    }
+
     /// Text of loaded local buffers whose content differs from the last load or save.
     pub fn unsaved_local_buffers(&self, ctx: &warpui::AppContext) -> HashMap<PathBuf, String> {
         self.location_to_id

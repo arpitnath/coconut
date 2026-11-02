@@ -11,6 +11,8 @@ pub mod render_util;
 pub mod repos;
 mod selected_items;
 pub mod separator_search_item;
+#[cfg(not(target_family = "wasm"))]
+pub mod symbols;
 pub mod tabs;
 pub mod view;
 mod zero_state;

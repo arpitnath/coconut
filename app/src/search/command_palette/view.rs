@@ -376,6 +376,7 @@ impl View {
                 | (PaletteMode::LaunchConfig, QueryFilter::LaunchConfigurations)
                 | (PaletteMode::Files, QueryFilter::Files)
                 | (PaletteMode::Conversations, QueryFilter::Conversations)
+                | (PaletteMode::Symbols, QueryFilter::Code)
         )
     }
 
@@ -741,6 +742,14 @@ impl View {
                 }) => {
                     self.reset(ctx);
                     self.set_active_query_filter(QueryFilter::Conversations, ctx);
+                    return;
+                }
+                Some(WorkspaceAction::TogglePalette {
+                    mode: PaletteMode::Symbols,
+                    source: _,
+                }) => {
+                    self.reset(ctx);
+                    self.set_active_query_filter(QueryFilter::Code, ctx);
                     return;
                 }
                 Some(WorkspaceAction::TogglePalette {

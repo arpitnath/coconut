@@ -1113,6 +1113,25 @@ pub fn init(app: &mut AppContext) {
         .with_context_predicate(id!("Workspace") & !id!("Workspace_ViewOnlySharedSession"))
         .with_custom_action(CustomAction::FilesPalette),
         EditableBinding::new(
+            "workspace:toggle_symbols_palette",
+            "Go to symbol in project",
+            WorkspaceAction::TogglePalette {
+                mode: PaletteMode::Symbols,
+                source: PaletteSource::Keybinding,
+            },
+        )
+        .with_context_predicate(id!("Workspace") & !id!("Workspace_ViewOnlySharedSession")),
+        EditableBinding::new(
+            "code_view:go_to_symbol",
+            "Go to symbol in project",
+            WorkspaceAction::TogglePalette {
+                mode: PaletteMode::Symbols,
+                source: PaletteSource::Keybinding,
+            },
+        )
+        .with_context_predicate(id!("CodeView"))
+        .with_key_binding("cmd-t"),
+        EditableBinding::new(
             "workspace:open_launch_config_save_modal",
             "Save new launch configuration",
             WorkspaceAction::OpenLaunchConfigSaveModal,

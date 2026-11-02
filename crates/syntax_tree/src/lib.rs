@@ -1,3 +1,4 @@
+pub mod outline;
 mod queries;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};

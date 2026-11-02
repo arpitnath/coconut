@@ -13374,6 +13374,17 @@ impl Workspace {
             view.set_active_query_filter(QueryFilter::Files, ctx);
         });
     }
+    fn open_symbols_palette(&mut self, ctx: &mut ViewContext<Self>) {
+        self.palette.update(ctx, |view, ctx| {
+            view.reset(ctx);
+            let mixer = view.search_bar.as_ref(ctx).mixer().clone();
+            view.data_source_store.update(ctx, |store, ctx| {
+                store.reset_search_mixer(mixer, self.is_shared_session_viewer_focused(ctx), ctx);
+            });
+            view.set_active_query_filter(QueryFilter::Code, ctx);
+        });
+    }
+
     fn set_command_palette_binding_source(
         &mut self,
         source: PaletteSource,
@@ -13640,6 +13651,7 @@ impl Workspace {
             PaletteMode::LaunchConfig => self.open_launch_config_palette(ctx),
             PaletteMode::Files => self.open_files_palette(ctx),
             PaletteMode::Conversations => self.open_conversations_palette(ctx),
+            PaletteMode::Symbols => self.open_symbols_palette(ctx),
         }
 
         ctx.focus(&self.palette);
