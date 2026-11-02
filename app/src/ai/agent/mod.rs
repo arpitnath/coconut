@@ -51,9 +51,6 @@ use crate::ai::blocklist::block::view_impl::output::are_all_text_sections_empty;
 use crate::ai::skills::SkillDescriptor;
 use crate::ai_assistant::execution_context::WarpAiExecutionContext;
 use crate::code::editor_management::CodeSource;
-use crate::code_review::comments::{
-    AttachedReviewComment as CodeReviewComment, ReviewCommentBatch,
-};
 use crate::search::slash_command_menu::static_commands::commands;
 use crate::server::server_api::{AIApiError, DeserializationError};
 use crate::terminal::model::block::BlockId;
@@ -2743,23 +2740,9 @@ impl<'de> Deserialize<'de> for AIAgentAttachment {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CurrentHead {
-    BranchName(String),
-    HeadlessCommitSha(String),
-}
-
-impl CurrentHead {
-    pub fn title(&self) -> String {
-        match self {
-            CurrentHead::BranchName(name) => name.clone(),
-            CurrentHead::HeadlessCommitSha(sha) => {
-                let short = sha.chars().take(7).collect::<String>();
-                format!("Commit {short}")
-            }
-        }
-    }
-}
+pub use crate::code_review::diff_types::{
+    AgentReviewCommentBatch, CurrentHead, DiffBase, DiffSetHunk,
+};
 
 impl From<CurrentHead> for warp_multi_agent_api::CurrentRef {
     fn from(value: CurrentHead) -> Self {
@@ -2785,13 +2768,6 @@ impl From<CurrentHead> for diff_hunk_api::Current {
             }
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DiffBase {
-    BranchName(String),
-    HeadlessCommitSha(String),
-    UncommittedChanges,
 }
 
 impl From<DiffBase> for warp_multi_agent_api::BaseRef {
@@ -2822,15 +2798,6 @@ impl From<DiffBase> for diff_hunk_api::Base {
             }
         }
     }
-}
-
-/// A simplified diff hunk for use in DiffSet attachments
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiffSetHunk {
-    pub line_range: Range<LineCount>,
-    pub diff_content: String,
-    pub lines_added: u32,
-    pub lines_removed: u32,
 }
 
 impl DiffSetHunk {
@@ -3125,21 +3092,6 @@ pub struct ReceivedMessageInput {
     pub addresses: Vec<String>,
     pub subject: String,
     pub message_body: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AgentReviewCommentBatch {
-    /// The review comments in this batch. Uses `code_review::comments::ReviewComment`
-    /// because it contains full target information needed for API conversion and UI rendering.
-    pub comments: Vec<CodeReviewComment>,
-    /// All diff hunks that have comments in this batch attached to them, grouped by file name.
-    pub diff_set: HashMap<String, Vec<DiffSetHunk>>,
-}
-
-impl AgentReviewCommentBatch {
-    pub fn review_comments(&self) -> ReviewCommentBatch {
-        ReviewCommentBatch::from_comments(self.comments.clone())
-    }
 }
 
 /// A simple struct that holds a URL to be used for the CloneRepository input.

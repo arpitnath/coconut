@@ -43,11 +43,6 @@ fn claude_session() -> CLIAgentSession {
         session_context: CLIAgentSessionContext::default(),
         input_state: CLIAgentInputState::Open {
             entrypoint: CLIAgentInputEntrypoint::FooterButton,
-            previous_input_config: InputConfig {
-                input_type: InputType::AI,
-                is_locked: true,
-            },
-            previous_was_lock_set_with_empty_buffer: true,
         },
         listener: None,
         plugin_version: None,

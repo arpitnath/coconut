@@ -51,11 +51,6 @@ pub fn open_cli_agent_rich_input(tab_index: usize) -> TestStep {
                     sessions.open_input(
                         view_id,
                         CLIAgentInputEntrypoint::CtrlG,
-                        InputConfig {
-                            input_type: InputType::AI,
-                            is_locked: true,
-                        },
-                        false,
                         false,
                         ctx,
                     );

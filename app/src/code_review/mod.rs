@@ -2,6 +2,7 @@ pub mod code_review_view;
 pub mod comment_list_view;
 pub mod context;
 pub mod diff_size_limits;
+pub mod diff_types;
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub mod diff_state;
 pub mod editor_state;
