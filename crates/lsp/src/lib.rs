@@ -12,6 +12,8 @@ pub mod install;
 mod manager;
 mod model;
 pub mod registry;
+mod requests;
+pub use requests::merge_completions;
 
 #[cfg_attr(not(target_family = "wasm"), path = "server_repo_watcher.rs")]
 #[cfg_attr(target_family = "wasm", path = "server_repo_watcher_wasm.rs")]
@@ -34,7 +36,8 @@ pub use lsp_types::notification::{self};
 pub use lsp_types::{Position, Range};
 pub use manager::{LspManagerModel, LspManagerModelEvent};
 pub use model::{
-    BackgroundTaskInfo, DocumentDiagnostics, LanguageServerId, LspEvent, LspServerModel, LspState,
+    BackgroundTaskInfo, DocumentDiagnostics, LanguageServerId, LspCapability, LspEvent,
+    LspServerModel, LspState,
 };
 pub use registry::{
     Install, Origin, ServerId, ServerManifest, ServerRegistry, registry, reload_registry,

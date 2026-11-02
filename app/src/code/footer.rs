@@ -734,19 +734,23 @@ impl CodeFooterView {
         }
     }
 
-    /// Subscribes to a single server's events and adds it. Used in SingleFile mode.
+    /// Subscribes to one of the file's servers and adds it. Used in SingleFile mode.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn subscribe_to_server_events(
         &mut self,
         lsp_server: &ModelHandle<LspServerModel>,
         ctx: &mut ViewContext<Self>,
     ) {
+        let server_id = lsp_server.as_ref(ctx).id();
+        if self.subscribed_server_ids.contains(&server_id) {
+            return;
+        }
         ctx.subscribe_to_model(lsp_server, |_, _, _, ctx| {
             ctx.notify();
         });
 
-        self.lsp_servers = vec![lsp_server.downgrade()];
-        self.subscribed_server_ids = vec![lsp_server.as_ref(ctx).id()];
+        self.lsp_servers.push(lsp_server.downgrade());
+        self.subscribed_server_ids.push(server_id);
         if let FooterMode::SingleFile {
             lsp_repo_status, ..
         } = &mut self.mode
@@ -760,14 +764,29 @@ impl CodeFooterView {
         ctx.notify();
     }
 
-    /// Clears the server subscription when a server is removed from the manager.
-    /// This resets the footer to the "no server" state and kicks off installation detection.
-    /// Used in SingleFile mode.
+    /// Drops a server removed from the manager. Once none is left, the footer returns to the
+    /// "no server" state and kicks off installation detection. Used in SingleFile mode.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub fn clear_server_subscription(&mut self, ctx: &mut ViewContext<Self>) {
-        self.lsp_servers.clear();
-        self.subscribed_server_ids.clear();
+    pub fn clear_server_subscription(
+        &mut self,
+        server_id: LanguageServerId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(index) = self
+            .subscribed_server_ids
+            .iter()
+            .position(|id| *id == server_id)
+        {
+            self.subscribed_server_ids.remove(index);
+            if index < self.lsp_servers.len() {
+                self.lsp_servers.remove(index);
+            }
+        }
         self.is_lsp_menu_open = false;
+        if !self.subscribed_server_ids.is_empty() {
+            ctx.notify();
+            return;
+        }
 
         self.lsp_status_button.update(ctx, |button, ctx| {
             button.set_disabled(true, ctx);

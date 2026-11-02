@@ -26,3 +26,18 @@ fn crash_after_window_resets_count() {
         (1, Some(Duration::from_secs(1)))
     );
 }
+
+#[test]
+fn capabilities_follow_the_advertised_providers() {
+    let capabilities = lsp_types::ServerCapabilities {
+        hover_provider: Some(lsp_types::HoverProviderCapability::Simple(false)),
+        rename_provider: Some(lsp_types::OneOf::Left(true)),
+        code_action_provider: Some(lsp_types::CodeActionProviderCapability::Simple(true)),
+        ..Default::default()
+    };
+    assert!(!advertises(&capabilities, LspCapability::Hover));
+    assert!(advertises(&capabilities, LspCapability::Rename));
+    assert!(advertises(&capabilities, LspCapability::CodeAction));
+    assert!(!advertises(&capabilities, LspCapability::Completion));
+    assert!(!advertises(&capabilities, LspCapability::Formatting));
+}

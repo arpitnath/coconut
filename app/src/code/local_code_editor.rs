@@ -3,6 +3,7 @@
 /// It also handles applying an optional diff to the file content that will be applied
 /// when the file is loaded.
 use std::{
+    collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -14,8 +15,8 @@ use ai::diff_validation::DiffType;
 use futures::stream::AbortHandle;
 use lsp::types::FileLocation;
 use lsp::{
-    LanguageId, LanguageServerId, LspEvent, LspManagerModel, LspManagerModelEvent, LspServerModel,
-    ReferenceLocation,
+    LanguageId, LanguageServerId, LspCapability, LspEvent, LspManagerModel, LspManagerModelEvent,
+    LspServerModel, ReferenceLocation,
 };
 use lsp_types::FormattingOptions;
 use markdown_parser::FormattedText;
@@ -331,7 +332,10 @@ pub struct LocalCodeEditorView {
     conflict_banner_mouse_states: ConflictResolutionBannerMouseStates,
     /// Default directory to use for save dialogs when creating new files
     default_directory: Option<PathBuf>,
-    pub(super) lsp_server: Option<ModelHandle<LspServerModel>>,
+    /// Servers for the file's language, highest priority first.
+    pub(super) lsp_servers: Vec<ModelHandle<LspServerModel>>,
+    /// Server that produced each completion item on show, by label, so resolve goes back to it.
+    completion_item_servers: HashMap<String, ModelHandle<LspServerModel>>,
     /// Footer for displaying LSP status. Only created for normal editing contexts, not for diff/review views.
     footer: Option<ViewHandle<CodeFooterView>>,
     /// Context menu for right-click actions.
@@ -615,7 +619,8 @@ impl LocalCodeEditorView {
             has_remote_conflict: false,
             conflict_banner_mouse_states: Default::default(),
             default_directory: None,
-            lsp_server: None,
+            lsp_servers: Vec::new(),
+            completion_item_servers: HashMap::new(),
             footer: None,
             context_menu,
             context_menu_state: Default::default(),
@@ -672,7 +677,7 @@ impl LocalCodeEditorView {
             return false;
         };
 
-        let Some(lsp_server) = &self.lsp_server else {
+        let Some(lsp_server) = self.lsp_server_with(LspCapability::Definition, ctx) else {
             return false;
         };
 
@@ -710,7 +715,8 @@ impl LocalCodeEditorView {
             .offset_to_lsp_position(offset, ctx);
 
         if cfg!(debug_assertions)
-            && let (Some(file_path), Some(lsp_server)) = (self.file_path(), &self.lsp_server)
+            && let (Some(file_path), Some(lsp_server)) =
+                (self.file_path(), self.primary_lsp_server())
         {
             let buffer_version = self.editor().as_ref(ctx).buffer_version(ctx).as_usize();
             lsp_server.as_ref(ctx).log_to_server_log(
@@ -850,7 +856,7 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let Some(lsp_server) = &self.lsp_server else {
+        let Some(lsp_server) = self.lsp_server_with(LspCapability::References, ctx) else {
             return;
         };
 
@@ -887,8 +893,7 @@ impl LocalCodeEditorView {
     ) {
         // Get workspace root for relative path display from the LSP server
         let workspace_root = self
-            .lsp_server
-            .as_ref()
+            .primary_lsp_server()
             .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf());
 
         // Create the view with editor views as a TypedActionView
@@ -902,7 +907,7 @@ impl LocalCodeEditorView {
         // Subscribe to view events
         ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
             FindReferencesViewEvent::GotoReference(index) => {
-                let Some(source_server_id) = me.lsp_server.as_ref().map(|s| s.as_ref(ctx).id())
+                let Some(source_server_id) = me.primary_lsp_server().map(|s| s.as_ref(ctx).id())
                 else {
                     log::debug!("No LSP server available for navigate to reference");
                     return;
@@ -941,7 +946,36 @@ impl LocalCodeEditorView {
 
     /// Whether the local editor has a corresponding enabled LSP.
     pub fn language_server_enabled(&self) -> bool {
-        self.lsp_server.is_some()
+        !self.lsp_servers.is_empty()
+    }
+
+    pub(super) fn primary_lsp_server(&self) -> Option<&ModelHandle<LspServerModel>> {
+        self.lsp_servers.first()
+    }
+
+    /// Ready servers advertising `capability`, highest priority first.
+    pub(super) fn lsp_servers_with(
+        &self,
+        capability: LspCapability,
+        app: &AppContext,
+    ) -> Vec<ModelHandle<LspServerModel>> {
+        self.lsp_servers
+            .iter()
+            .filter(|server| {
+                let server = server.as_ref(app);
+                server.is_ready_for_requests() && server.supports(capability)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The highest-priority ready server advertising `capability`.
+    pub(super) fn lsp_server_with(
+        &self,
+        capability: LspCapability,
+        app: &AppContext,
+    ) -> Option<ModelHandle<LspServerModel>> {
+        self.lsp_servers_with(capability, app).into_iter().next()
     }
 
     /// Sends the editor's completion request to the language server, cancelling any request still
@@ -962,16 +996,17 @@ impl LocalCodeEditorView {
         request: CompletionRequest,
         ctx: &mut ViewContext<Self>,
     ) -> Option<warpui::r#async::SpawnedFutureHandle> {
-        let (Some(lsp_server), Some(file_path)) = (
-            self.lsp_server.clone(),
-            self.file_path().map(Path::to_path_buf),
-        ) else {
-            return None;
-        };
-        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+        let file_path = self.file_path().map(Path::to_path_buf)?;
+        let servers = self.lsp_servers_with(LspCapability::Completion, ctx);
+        if servers.is_empty() {
             return None;
         }
-        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        let mut triggers: Vec<String> = servers
+            .iter()
+            .flat_map(|server| server.as_ref(ctx).completion_trigger_characters())
+            .collect();
+        triggers.sort();
+        triggers.dedup();
         self.editor
             .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
 
@@ -979,33 +1014,57 @@ impl LocalCodeEditorView {
             .editor
             .as_ref(ctx)
             .offset_to_lsp_position(request.cursor, ctx);
-        let future = match lsp_server.as_ref(ctx).completion(
-            file_path,
-            position,
-            request.trigger_character.clone(),
-        ) {
-            Ok(future) => future,
-            Err(error) => {
-                log::debug!("Completion not requested: {error}");
-                return None;
+        let mut requested = Vec::new();
+        let mut futures = Vec::new();
+        for server in servers {
+            match server.as_ref(ctx).completion(
+                file_path.clone(),
+                position.clone(),
+                request.trigger_character.clone(),
+            ) {
+                Ok(future) => {
+                    requested.push(server);
+                    futures.push(future);
+                }
+                Err(error) => log::debug!("Completion not requested: {error}"),
             }
-        };
+        }
+        if futures.is_empty() {
+            return None;
+        }
 
         let id = request.id;
-        let handle = ctx.spawn(future, move |me, result, ctx| {
-            me.completion_request = None;
-            let (items, is_incomplete) = match result {
-                Ok(Some(list)) => (list.items, list.is_incomplete),
-                Ok(None) => (Vec::new(), false),
-                Err(error) => {
-                    log::warn!("textDocument/completion failed: {error}");
-                    (Vec::new(), false)
-                }
-            };
-            me.editor.update(ctx, |editor, ctx| {
-                editor.show_completions(id, items, is_incomplete, ctx)
-            });
-        });
+        let handle = ctx.spawn(
+            futures::future::join_all(futures),
+            move |me, results, ctx| {
+                me.completion_request = None;
+                let answers = results
+                    .into_iter()
+                    .map(|result| {
+                        result
+                            .inspect_err(|error| {
+                                log::warn!("textDocument/completion failed: {error}")
+                            })
+                            .ok()
+                            .flatten()
+                    })
+                    .collect();
+                let (items, is_incomplete) = lsp::merge_completions(answers);
+                me.completion_item_servers.clear();
+                let items = items
+                    .into_iter()
+                    .map(|(source, item)| {
+                        me.completion_item_servers
+                            .entry(item.label.clone())
+                            .or_insert_with(|| requested[source].clone());
+                        item
+                    })
+                    .collect();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.show_completions(id, items, is_incomplete, ctx)
+                });
+            },
+        );
         Some(handle)
     }
 
@@ -1025,7 +1084,15 @@ impl LocalCodeEditorView {
         if let Some((_, handle)) = self.completion_resolve.take() {
             handle.abort();
         }
-        let (Some((key, item)), Some(lsp_server)) = (target, self.lsp_server.clone()) else {
+        let Some((key, item)) = target else {
+            return;
+        };
+        let Some(lsp_server) = self
+            .completion_item_servers
+            .get(&item.label)
+            .or(self.primary_lsp_server())
+            .cloned()
+        else {
             return;
         };
         let server = lsp_server.as_ref(ctx);
@@ -1075,14 +1142,11 @@ impl LocalCodeEditorView {
         ctx: &mut ViewContext<Self>,
     ) -> Option<warpui::r#async::SpawnedFutureHandle> {
         let (Some(lsp_server), Some(file_path)) = (
-            self.lsp_server.clone(),
+            self.lsp_server_with(LspCapability::SignatureHelp, ctx),
             self.file_path().map(Path::to_path_buf),
         ) else {
             return None;
         };
-        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
-            return None;
-        }
         let triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
         self.editor.update(ctx, |editor, _| {
             editor.set_signature_help_triggers(triggers)
@@ -1222,59 +1286,63 @@ impl LocalCodeEditorView {
         request: CodeActionsRequest,
         ctx: &mut ViewContext<Self>,
     ) -> Option<warpui::r#async::SpawnedFutureHandle> {
-        let (Some(lsp_server), Some(file_path)) = (
-            self.lsp_server.clone(),
-            self.file_path().map(Path::to_path_buf),
-        ) else {
-            return None;
-        };
-        let server = lsp_server.as_ref(ctx);
-        if !server.is_ready_for_requests() {
-            return None;
-        }
+        let file_path = self.file_path().map(Path::to_path_buf)?;
         let position = self
             .editor
             .as_ref(ctx)
             .offset_to_lsp_position(request.cursor, ctx);
         let lsp_position = position.clone().into_lsp();
-        let diagnostics = server
-            .diagnostics_for_path(&file_path)
-            .ok()
-            .flatten()
-            .map(|document| {
-                document
-                    .diagnostics
-                    .iter()
-                    .filter(|diagnostic| {
-                        diagnostic.range.start <= lsp_position
-                            && lsp_position <= diagnostic.range.end
+        let futures: Vec<_> = self
+            .lsp_servers_with(LspCapability::CodeAction, ctx)
+            .iter()
+            .filter_map(|server| {
+                let server = server.as_ref(ctx);
+                let diagnostics = server
+                    .diagnostics_for_path(&file_path)
+                    .ok()
+                    .flatten()
+                    .map(|document| {
+                        document
+                            .diagnostics
+                            .iter()
+                            .filter(|diagnostic| {
+                                diagnostic.range.start <= lsp_position
+                                    && lsp_position <= diagnostic.range.end
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
                     })
-                    .cloned()
-                    .collect::<Vec<_>>()
+                    .unwrap_or_default();
+                server
+                    .code_actions(file_path.clone(), position.clone(), diagnostics)
+                    .inspect_err(|error| log::debug!("Code actions not requested: {error}"))
+                    .ok()
             })
-            .unwrap_or_default();
-        let future = match server.code_actions(file_path, position, diagnostics) {
-            Ok(future) => future,
-            Err(error) => {
-                log::debug!("Code actions not requested: {error}");
-                return None;
-            }
-        };
+            .collect();
+        if futures.is_empty() {
+            return None;
+        }
 
         let id = request.id;
-        let handle = ctx.spawn(future, move |me, result, ctx| {
-            me.code_actions_request = None;
-            let actions = match result {
-                Ok(actions) => actions,
-                Err(error) => {
-                    log::warn!("textDocument/codeAction failed: {error}");
-                    Vec::new()
-                }
-            };
-            me.editor.update(ctx, |editor, ctx| {
-                editor.show_code_actions(id, actions, ctx)
-            });
-        });
+        let handle = ctx.spawn(
+            futures::future::join_all(futures),
+            move |me, results, ctx| {
+                me.code_actions_request = None;
+                let actions = results
+                    .into_iter()
+                    .flat_map(|result| {
+                        result
+                            .inspect_err(|error| {
+                                log::warn!("textDocument/codeAction failed: {error}")
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.show_code_actions(id, actions, ctx)
+                });
+            },
+        );
         Some(handle)
     }
 
@@ -1323,15 +1391,12 @@ impl LocalCodeEditorView {
         ctx: &mut ViewContext<Self>,
     ) {
         let (Some(lsp_server), Some(file_path)) = (
-            self.lsp_server.clone(),
+            self.lsp_server_with(LspCapability::Rename, ctx),
             self.file_path().map(Path::to_path_buf),
         ) else {
             return;
         };
         let server = lsp_server.as_ref(ctx);
-        if !server.is_ready_for_requests() {
-            return;
-        }
         let position = self.editor.as_ref(ctx).offset_to_lsp_position(offset, ctx);
         let future = match server.rename(file_path, position, new_name.clone()) {
             Ok(future) => future,
@@ -1714,52 +1779,76 @@ impl LocalCodeEditorView {
         ))
     }
 
+    /// Connects every registered server for the file's language that is not connected yet, and
+    /// asks for the rest to be started.
     fn try_connect_lsp_server(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.lsp_server.is_some() {
-            return;
-        }
-        let lsp_manager = LspManagerModel::handle(ctx);
         let Some(path) = self.file_path().map(|p| p.to_path_buf()) else {
             return;
         };
-
-        let Some(lsp_server) = lsp_manager.as_ref(ctx).server_for_path(&path, ctx) else {
+        let servers = LspManagerModel::as_ref(ctx).servers_for_path(&path, ctx);
+        let wanted = LanguageId::from_path(&path)
+            .map(|language| lsp::registry().servers_for(language).len())
+            .unwrap_or_default();
+        if servers.len() < wanted {
             #[cfg(feature = "local_fs")]
-            Self::start_lsp_for_path(path, ctx);
-            return;
-        };
-
-        // Connect footer and subscribe to server events BEFORE attempting to open the document.
-        // This ensures the footer shows the correct state (including Failed) regardless of
-        // whether document opening succeeds.
-        if let Some(footer) = &self.footer {
-            footer.update(ctx, |footer, ctx| {
-                footer.subscribe_to_server_events(&lsp_server, ctx)
-            });
+            Self::start_lsp_for_path(path.clone(), ctx);
         }
 
-        // Subscribe to LSP server events for diagnostics updates.
-        ctx.subscribe_to_model(&lsp_server, |me, _, event, ctx| {
-            if let LspEvent::DiagnosticsUpdated { path: updated_path } = event
-                && let Some(file_path) = me.file_path()
-                && file_path == updated_path
-            {
-                me.refresh_diagnostics(ctx);
+        let connected: Vec<_> = self
+            .lsp_servers
+            .iter()
+            .map(|server| server.as_ref(ctx).id())
+            .collect();
+        let new_servers: Vec<_> = servers
+            .iter()
+            .filter(|server| !connected.contains(&server.as_ref(ctx).id()))
+            .cloned()
+            .collect();
+        if new_servers.is_empty() {
+            return;
+        }
+
+        for lsp_server in &new_servers {
+            // Connect the footer before any document opens so it shows Failed too.
+            if let Some(footer) = &self.footer {
+                footer.update(ctx, |footer, ctx| {
+                    footer.subscribe_to_server_events(lsp_server, ctx)
+                });
             }
+            ctx.subscribe_to_model(lsp_server, |me, _, event, ctx| {
+                if let LspEvent::DiagnosticsUpdated { path: updated_path } = event
+                    && let Some(file_path) = me.file_path()
+                    && file_path == updated_path
+                {
+                    me.refresh_diagnostics(ctx);
+                }
+            });
+        }
+        let order: Vec<_> = servers
+            .iter()
+            .map(|server| server.as_ref(ctx).id())
+            .collect();
+        self.lsp_servers.extend(new_servers);
+        self.lsp_servers.sort_by_key(|server| {
+            let id = server.as_ref(ctx).id();
+            order.iter().position(|candidate| *candidate == id)
         });
 
-        // Store the server reference.
-        self.lsp_server = Some(lsp_server.clone());
-        let signature_triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
-        self.editor.update(ctx, |editor, _| {
-            editor.set_signature_help_triggers(signature_triggers)
-        });
-        let triggers = lsp_server.as_ref(ctx).completion_trigger_characters();
+        if let Some(server) = self.lsp_server_with(LspCapability::SignatureHelp, ctx) {
+            let triggers = server.as_ref(ctx).signature_help_trigger_characters();
+            self.editor.update(ctx, |editor, _| {
+                editor.set_signature_help_triggers(triggers)
+            });
+        }
+        let triggers: Vec<String> = self
+            .lsp_servers
+            .iter()
+            .flat_map(|server| server.as_ref(ctx).completion_trigger_characters())
+            .collect();
         self.editor
             .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
 
-        // Load initial diagnostics. The document open (didOpen) is handled by
-        // GlobalBufferModel, which owns the full LSP document lifecycle.
+        // didOpen is handled by GlobalBufferModel, which owns the document lifecycle.
         self.refresh_diagnostics(ctx);
     }
 
@@ -1773,7 +1862,7 @@ impl LocalCodeEditorView {
             match event {
                 LspManagerModelEvent::ServerStarted(path) if file_path.starts_with(path) => {
                     // Make sure we don't connect lsp server when the file content hasn't been loaded yet.
-                    if me.lsp_server.is_none() && me.base_content_version.is_some() {
+                    if me.base_content_version.is_some() {
                         me.try_connect_lsp_server(ctx);
                     }
                     ctx.notify();
@@ -1782,21 +1871,16 @@ impl LocalCodeEditorView {
                     ctx.notify();
                 }
                 LspManagerModelEvent::ServerRemoved { server_id, .. } => {
-                    // Check if the removed server matches our current server by unique ID
-                    let matches = me
-                        .lsp_server
-                        .as_ref()
-                        .map(|s| s.as_ref(ctx).id() == *server_id)
-                        .unwrap_or(false);
-                    if matches {
-                        // Clear our reference to the removed server
-                        me.lsp_server = None;
-                        // Tell footer to clear its server subscription
+                    let before = me.lsp_servers.len();
+                    me.lsp_servers
+                        .retain(|server| server.as_ref(ctx).id() != *server_id);
+                    if me.lsp_servers.len() != before {
                         if let Some(footer) = &me.footer {
                             footer.update(ctx, |footer, ctx| {
-                                footer.clear_server_subscription(ctx);
+                                footer.clear_server_subscription(*server_id, ctx);
                             });
                         }
+                        me.refresh_diagnostics(ctx);
                         ctx.notify();
                     }
                 }
@@ -1806,10 +1890,9 @@ impl LocalCodeEditorView {
     }
 
     fn is_lsp_server_available(&self, ctx: &mut ViewContext<Self>) -> bool {
-        self.lsp_server
-            .as_ref()
-            .map(|server| server.as_ref(ctx).is_ready_for_requests())
-            .unwrap_or(false)
+        self.lsp_servers
+            .iter()
+            .any(|server| server.as_ref(ctx).is_ready_for_requests())
     }
 
     /// Formats with the project's own tools when it has any, otherwise with the language server,
@@ -1951,28 +2034,14 @@ impl LocalCodeEditorView {
     }
 
     fn format_with_lsp_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
-        let Some(lsp_server) = &self.lsp_server else {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server_with(LspCapability::Formatting, ctx),
+            self.file_path(),
+        ) else {
             self.perform_save(file_id, ctx);
             return;
         };
-
-        let Some(file_path) = self.file_path() else {
-            self.perform_save(file_id, ctx);
-            return;
-        };
-
-        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
-            self.perform_save(file_id, ctx);
-            return;
-        };
-
         let file_path_for_format = file_path.to_path_buf();
-
-        // Now proceed with formatting
-        let Some(lsp_server) = &self.lsp_server else {
-            self.perform_save(file_id, ctx);
-            return;
-        };
 
         let (tab_size, insert_spaces) = match self.editor.as_ref(ctx).indent_unit(ctx) {
             IndentUnit::Tab => (1, false),
@@ -2476,7 +2545,7 @@ impl LocalCodeEditorView {
                 status: LSPInstallationStatus::Installed,
                 ..
             } => {
-                if me.lsp_server.is_none() && me.base_content_version.is_some() {
+                if me.base_content_version.is_some() {
                     me.try_connect_lsp_server(ctx);
                 }
             }
@@ -2500,18 +2569,21 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let Some(lsp_server_type) = lsp::server_for(language_id) else {
+        let server_types = server_types_for(language_id);
+        if server_types.is_empty() {
             return;
-        };
+        }
 
         let Some(repo_root) = format_service::project_root_for(path, ctx) else {
             return;
         };
 
-        // Enable and start the LSP server via PersistedWorkspace
+        // Enable and start the LSP servers via PersistedWorkspace
         let path = path.to_path_buf();
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
-            workspace.enable_lsp_server_for_path(&repo_root, lsp_server_type);
+            for server_type in server_types {
+                workspace.enable_lsp_server_for_path(&repo_root, server_type);
+            }
             workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
         });
     }
@@ -2526,22 +2598,25 @@ impl LocalCodeEditorView {
         let Some(language_id) = LanguageId::from_path(&path) else {
             return;
         };
-        let Some(server_type) = lsp::server_for(language_id) else {
+        let server_types = server_types_for(language_id);
+        if server_types.is_empty() {
             return;
-        };
+        }
         let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
         let project_root = format_service::project_root_for(&path, ctx);
 
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
             if auto_start && let Some(root) = project_root {
-                let disabled_by_user = workspace.lsp_server_enablement(&root, server_type)
-                    == Some(EnablementState::No);
-                if !disabled_by_user
-                    && let LspRepoStatus::DisabledAndInstalled { .. } =
-                        workspace.detect_lsp_workspace_status(root.clone(), server_type, ctx)
-                {
-                    log::info!("Starting {server_type:?} for {}", root.display());
-                    workspace.enable_lsp_server_for_path(&root, server_type);
+                for server_type in server_types {
+                    let disabled_by_user = workspace.lsp_server_enablement(&root, server_type)
+                        == Some(EnablementState::No);
+                    if !disabled_by_user
+                        && let LspRepoStatus::DisabledAndInstalled { .. } =
+                            workspace.detect_lsp_workspace_status(root.clone(), server_type, ctx)
+                    {
+                        log::info!("Starting {server_type:?} for {}", root.display());
+                        workspace.enable_lsp_server_for_path(&root, server_type);
+                    }
                 }
             }
             workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
@@ -2586,25 +2661,19 @@ impl LocalCodeEditorView {
     /// Emits an event that bubbles up to Workspace which handles opening the terminal.
     #[cfg(feature = "local_fs")]
     fn open_lsp_logs_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        // Get the language ID from the file path
-        let Some(language_id) = LanguageId::from_path(path) else {
-            log::warn!(
-                "Could not determine language ID for path: {}",
-                path.display()
-            );
-            return;
-        };
-
         // Get the workspace root from LspManagerModel (canonical source for running servers)
         let lsp_manager = LspManagerModel::handle(ctx);
         let lsp_manager_ref = lsp_manager.as_ref(ctx);
 
-        // Find the LSP server for this path and get its workspace root
-        let repo_root = lsp_manager_ref
-            .server_for_path(path, ctx)
-            .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf());
-
-        let Some(repo_root) = repo_root else {
+        let Some((repo_root, lsp_server_type)) =
+            lsp_manager_ref.server_for_path(path, ctx).map(|server| {
+                let server = server.as_ref(ctx);
+                (
+                    server.initial_workspace().to_path_buf(),
+                    server.server_type(),
+                )
+            })
+        else {
             log::warn!(
                 "Could not determine workspace root for path: {}",
                 path.display()
@@ -2612,10 +2681,6 @@ impl LocalCodeEditorView {
             return;
         };
 
-        // Compute the log file path (the log file is created by LspLogger when the server starts)
-        let Some(lsp_server_type) = lsp::server_for(language_id) else {
-            return;
-        };
         let log_path = crate::code::lsp_logs::log_file_path(lsp_server_type, &repo_root);
 
         // Emit event to bubble up to Workspace
@@ -2681,15 +2746,21 @@ impl LocalCodeEditorView {
                     if me.git_repo_status.is_none() {
                         me.refresh_git_base(ctx);
                     }
-                    if let (Some(lsp_server), Some(path)) =
-                        (&me.lsp_server, me.file_path().map(Path::to_path_buf))
-                        && let Ok(future) = lsp_server.as_ref(ctx).did_save_document(path)
-                    {
-                        ctx.spawn(future, |_, result, _| {
-                            if let Err(error) = result {
-                                log::debug!("textDocument/didSave failed: {error}");
-                            }
-                        });
+                    if let Some(path) = me.file_path().map(Path::to_path_buf) {
+                        let futures: Vec<_> = me
+                            .lsp_servers
+                            .iter()
+                            .filter_map(|server| {
+                                server.as_ref(ctx).did_save_document(path.clone()).ok()
+                            })
+                            .collect();
+                        for future in futures {
+                            ctx.spawn(future, |_, result, _| {
+                                if let Err(error) = result {
+                                    log::debug!("textDocument/didSave failed: {error}");
+                                }
+                            });
+                        }
                     }
                     ctx.emit(LocalCodeEditorEvent::FileSaved { auto_saved });
                 }
@@ -3150,7 +3221,10 @@ impl LocalCodeEditorView {
             return;
         }
         let lsp_position = self.editor().as_ref(ctx).cursor_lsp_position(ctx);
-        let Some(source_server_id) = self.lsp_server.as_ref().map(|s| s.as_ref(ctx).id()) else {
+        let Some(source_server_id) = self
+            .lsp_server_with(LspCapability::Definition, ctx)
+            .map(|s| s.as_ref(ctx).id())
+        else {
             log::debug!("No LSP server available for goto definition");
             return;
         };
@@ -3423,7 +3497,9 @@ impl TypedActionView for LocalCodeEditorView {
                 }
             }
             LocalCodeEditorAction::NavigateToTarget(location) => {
-                let Some(source_server_id) = self.lsp_server.as_ref().map(|s| s.as_ref(ctx).id())
+                let Some(source_server_id) = self
+                    .lsp_server_with(LspCapability::Definition, ctx)
+                    .map(|s| s.as_ref(ctx).id())
                 else {
                     log::debug!("No LSP server available for navigate to target");
                     return;
@@ -3469,6 +3545,16 @@ impl TypedActionView for LocalCodeEditorView {
 }
 
 /// Renders a banner warning that the file has saved changes not reflected in the diff
+/// Every server registered for `language`, highest priority first.
+#[cfg(feature = "local_fs")]
+fn server_types_for(language: LanguageId) -> Vec<lsp::ServerId> {
+    lsp::registry()
+        .servers_for(language)
+        .into_iter()
+        .map(|manifest| lsp::ServerId::new(&manifest.id))
+        .collect()
+}
+
 pub fn render_unsaved_changes_banner(
     appearance: &Appearance,
     discard_mouse_state: MouseStateHandle,

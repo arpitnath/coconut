@@ -159,6 +159,48 @@ pub enum LspEvent {
     DiagnosticsUpdated { path: PathBuf },
 }
 
+/// A request kind a server may or may not advertise in its `ServerCapabilities`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LspCapability {
+    Completion,
+    Hover,
+    SignatureHelp,
+    Definition,
+    References,
+    Rename,
+    CodeAction,
+    Formatting,
+}
+
+fn advertises(capabilities: &lsp_types::ServerCapabilities, capability: LspCapability) -> bool {
+    use lsp_types::{CodeActionProviderCapability, HoverProviderCapability, OneOf};
+    fn one_of<T>(provider: &Option<OneOf<bool, T>>) -> bool {
+        match provider {
+            Some(OneOf::Left(enabled)) => *enabled,
+            Some(OneOf::Right(_)) => true,
+            None => false,
+        }
+    }
+    match capability {
+        LspCapability::Completion => capabilities.completion_provider.is_some(),
+        LspCapability::Hover => match &capabilities.hover_provider {
+            Some(HoverProviderCapability::Simple(enabled)) => *enabled,
+            Some(HoverProviderCapability::Options(_)) => true,
+            None => false,
+        },
+        LspCapability::SignatureHelp => capabilities.signature_help_provider.is_some(),
+        LspCapability::Definition => one_of(&capabilities.definition_provider),
+        LspCapability::References => one_of(&capabilities.references_provider),
+        LspCapability::Rename => one_of(&capabilities.rename_provider),
+        LspCapability::CodeAction => match &capabilities.code_action_provider {
+            Some(CodeActionProviderCapability::Simple(enabled)) => *enabled,
+            Some(CodeActionProviderCapability::Options(_)) => true,
+            None => false,
+        },
+        LspCapability::Formatting => one_of(&capabilities.document_formatting_provider),
+    }
+}
+
 /// Returns the consecutive crash count after a crash `since_last_crash` after the previous one,
 /// and the delay before the next automatic restart, or `None` once the limit is reached.
 fn next_crash(previous_count: u32, since_last_crash: Option<Duration>) -> (u32, Option<Duration>) {
@@ -220,6 +262,21 @@ impl LspServerModel {
 
     pub fn server_name(&self) -> String {
         self.config.server_name()
+    }
+
+    /// The manifest's display name, such as "Pyright".
+    pub fn display_name(&self) -> String {
+        self.config.manifest_name().to_string()
+    }
+
+    /// Whether the running server advertises `capability`; false until it is available.
+    pub fn supports(&self, capability: LspCapability) -> bool {
+        self.service().ok().is_some_and(|service| {
+            service
+                .server_capabilities()
+                .as_ref()
+                .is_some_and(|capabilities| advertises(capabilities, capability))
+        })
     }
 
     pub fn state(&self) -> &LspState {

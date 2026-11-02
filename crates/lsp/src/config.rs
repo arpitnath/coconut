@@ -109,6 +109,10 @@ impl LspServerConfig {
         self.server_id.to_string()
     }
 
+    pub(crate) fn manifest_name(&self) -> &str {
+        &self.manifest.name
+    }
+
     pub(crate) fn languages(&self) -> &[LanguageId] {
         &self.manifest.languages
     }

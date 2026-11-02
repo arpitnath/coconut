@@ -1,6 +1,7 @@
 use std::ops::Range;
 
-use lsp::{HoverContents, LspServerLogLevel, MarkupKind};
+use lsp::{HoverContents, LspCapability, LspServerLogLevel, LspServerModel, MarkupKind};
+use lsp_types::NumberOrString;
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use num_traits::SaturatingSub;
 use string_offset::CharOffset;
@@ -16,7 +17,7 @@ use warpui::elements::{
     CornerRadius, CrossAxisAlignment, Flex, FormattedTextElement, HighlightedHyperlink, Hoverable,
     MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth,
 };
-use warpui::{AppContext, Element, SingletonEntity, ViewContext};
+use warpui::{AppContext, Element, ModelHandle, SingletonEntity, ViewContext};
 
 use super::editor::view::{CodeEditorRenderOptions, CodeEditorView};
 use crate::code::local_code_editor::{
@@ -247,12 +248,25 @@ impl LocalCodeEditorView {
     /// Compute processed diagnostics (errors and warnings) with their converted offset ranges.
     /// Returns an empty vec if LSP server is not available or there are no diagnostics.
     fn compute_processed_diagnostics(&self, ctx: &ViewContext<Self>) -> Vec<ProcessedDiagnostic> {
-        let Some(lsp_server) = self.lsp_server.as_ref() else {
-            return Vec::new();
-        };
+        let labelled = self.lsp_servers.len() > 1;
+        self.lsp_servers
+            .iter()
+            .flat_map(|server| self.processed_diagnostics_from(server, labelled, ctx))
+            .collect()
+    }
+
+    /// One server's diagnostics for the file; with `labelled`, each message ends with the
+    /// server's name and the diagnostic's code.
+    fn processed_diagnostics_from(
+        &self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        labelled: bool,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<ProcessedDiagnostic> {
         let Some(file_path) = self.file_path() else {
             return Vec::new();
         };
+        let label = lsp_server.as_ref(ctx).display_name();
         let Some(doc_diagnostics) = lsp_server
             .as_ref(ctx)
             .diagnostics_for_path(file_path)
@@ -348,8 +362,18 @@ impl LocalCodeEditorView {
                 let start = start_offset.saturating_sub(&CharOffset::from(1));
                 let end = end_offset.saturating_sub(&CharOffset::from(1));
 
+                let message = match (labelled, &diagnostic.code) {
+                    (false, _) => diagnostic.message.clone(),
+                    (true, Some(NumberOrString::String(code))) => {
+                        format!("{} ({label}/{code})", diagnostic.message)
+                    }
+                    (true, Some(NumberOrString::Number(code))) => {
+                        format!("{} ({label}/{code})", diagnostic.message)
+                    }
+                    (true, None) => format!("{} ({label})", diagnostic.message),
+                };
                 Some(ProcessedDiagnostic {
-                    message: diagnostic.message.clone(),
+                    message,
                     severity,
                     start,
                     end,
@@ -384,23 +408,26 @@ impl LocalCodeEditorView {
             return;
         };
 
-        if self.lsp_server.is_none() {
-            log::warn!("No LSP server available for hover");
+        let futures: Vec<_> = self
+            .lsp_servers_with(LspCapability::Hover, ctx)
+            .iter()
+            .filter_map(|server| {
+                server
+                    .as_ref(ctx)
+                    .hover(file_path.to_path_buf(), lsp_position.clone())
+                    .inspect_err(|e| log::warn!("Failed to call lsp.hover: {e}"))
+                    .ok()
+            })
+            .collect();
+        if futures.is_empty() {
+            log::debug!("No LSP server available for hover");
             return;
         }
-
-        let future = match self
-            .lsp_server
-            .as_ref()
-            .unwrap()
-            .as_ref(ctx)
-            .hover(file_path.to_path_buf(), lsp_position)
-        {
-            Ok(future) => future,
-            Err(e) => {
-                log::warn!("Failed to call lsp.hover: {e}");
-                return;
-            }
+        let future = async move {
+            futures::future::join_all(futures)
+                .await
+                .into_iter()
+                .find_map(|result| result.ok().flatten().filter(|h| !h.contents.is_empty()))
         };
 
         let abort_handle = ctx
@@ -411,8 +438,8 @@ impl LocalCodeEditorView {
 
                 // Extract hover range and contents from the LSP result (if available).
                 let (hover_range, hover_contents) = match result {
-                    Ok(Some(hover_result)) => (hover_result.range, Some(hover_result.contents)),
-                    _ => (None, None),
+                    Some(hover_result) => (hover_result.range, Some(hover_result.contents)),
+                    None => (None, None),
                 };
 
                 // Create hover segments if we have non-empty contents.
