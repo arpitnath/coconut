@@ -339,6 +339,7 @@ use crate::terminal::available_shells::AvailableShells;
 use crate::terminal::block_list_viewport::InputMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugin_manager_for};
+use crate::terminal::cli_agent_sessions::registry::agent_sessions;
 use crate::terminal::cli_agent_sessions::{CLIAgentSessionsModel, CLIAgentSessionsModelEvent};
 use crate::terminal::enable_auto_reload_modal::{
     EnableAutoReloadModal, EnableAutoReloadModalEvent,
@@ -8701,12 +8702,41 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         self.set_is_agents_panel_open(false, ctx);
+        self.focus_active_tab(ctx);
         match event {
-            AgentsPanelViewEvent::Jump { .. } | AgentsPanelViewEvent::Close => {
-                self.focus_active_tab(ctx);
+            AgentsPanelViewEvent::Jump { terminal_view_id } => {
+                self.jump_to_agent_session(*terminal_view_id, ctx);
             }
+            AgentsPanelViewEvent::Close => {}
         }
         ctx.notify();
+    }
+
+    /// Brings the window holding the session's terminal to front, expands the tab's group and
+    /// focuses the terminal. A session whose tab is gone has no location and is skipped; the
+    /// panel drops its row on the next refresh.
+    fn jump_to_agent_session(&mut self, terminal_view_id: EntityId, ctx: &mut ViewContext<Self>) {
+        let Some(location) = agent_sessions(ctx)
+            .into_iter()
+            .find(|entry| entry.terminal_view_id == terminal_view_id)
+            .map(|entry| entry.location)
+        else {
+            return;
+        };
+        let tab_index = location.tab_index;
+        let expand_group = move |workspace: &mut Self, ctx: &mut ViewContext<Self>| {
+            if let Some(group_id) = workspace.tabs.get(tab_index).and_then(|tab| tab.group_id) {
+                workspace.expand_tab_group(group_id, ctx);
+            }
+        };
+        if location.window_id == ctx.window_id() {
+            expand_group(self, ctx);
+            self.focus_terminal_view_locally(terminal_view_id, ctx);
+        } else if let Some(workspace) = WorkspaceRegistry::as_ref(ctx).get(location.window_id, ctx)
+        {
+            workspace.update(ctx, expand_group);
+            self.focus_terminal_view_in_other_window(terminal_view_id, ctx);
+        }
     }
 
     fn toggle_left_panel(&mut self, ctx: &mut ViewContext<Self>) {
