@@ -148,7 +148,6 @@ impl Slide for OzLaunchSlide {
                         intention: OnboardingIntention::AgentDrivenDevelopment,
                     },
                 ));
-                ctx.dispatch_typed_action(&WorkspaceAction::AddAmbientAgentTab);
             }),
         }
     }
