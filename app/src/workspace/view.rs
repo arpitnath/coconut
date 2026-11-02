@@ -6288,6 +6288,10 @@ impl Workspace {
                     ctx,
                 );
             }
+            #[cfg(not(target_family = "wasm"))]
+            LeftPanelEvent::ShowSearchResults(results) => {
+                self.show_multi_buffer(results.clone(), false, ctx);
+            }
             LeftPanelEvent::SignInRequested => {
                 self.open_require_login_modal(AuthViewVariant::RequireLoginCloseable, ctx);
                 self.require_login_modal.update(ctx, |modal, ctx| {
@@ -8171,6 +8175,48 @@ impl Workspace {
     }
 
     #[cfg(feature = "local_fs")]
+    /// Shows `results` as the results tab of the Editor view's code pane: the active tab's when
+    /// it is an Editor view or outside a project, else the project's Editor view, which is not
+    /// activated. Creates the code pane when there is none.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn show_multi_buffer(
+        &mut self,
+        results: ViewHandle<crate::code::multi_buffer::MultiBufferView>,
+        focus: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let active = &self.tabs[self.active_tab_index];
+        let pane_group = match active.group_id {
+            Some(group_id) if active.kind != ViewKind::Editor => self
+                .view_index_in_group(group_id, ViewKind::Editor)
+                .map(|index| self.tabs[index].pane_group.clone())
+                .unwrap_or_else(|| active.pane_group.clone()),
+            _ => active.pane_group.clone(),
+        };
+        let existing = {
+            let group = pane_group.as_ref(ctx);
+            group
+                .code_panes(ctx)
+                .find(|(pane_id, _)| !group.is_pane_hidden_for_close(*pane_id))
+        };
+        if let Some((pane_id, code_view)) = existing {
+            code_view.update(ctx, |code_view, ctx| {
+                code_view.show_results(results, focus, ctx)
+            });
+            if focus {
+                pane_group.update(ctx, |group, ctx| group.focus_pane(pane_id, true, ctx));
+            }
+            return;
+        }
+        let code_view = ctx.add_typed_action_view(|ctx| {
+            crate::code::view::CodeView::new_for_results(results, ctx)
+        });
+        let pane = CodePane::from_view(code_view, ctx);
+        pane_group.update(ctx, |group, ctx| {
+            group.add_pane_with_direction(Direction::Right, pane, focus, ctx);
+        });
+    }
+
     fn open_code(
         &mut self,
         source: CodeSource,

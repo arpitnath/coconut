@@ -127,6 +127,9 @@ pub enum LeftPanelEvent {
         terminal_view_id: Option<warpui::EntityId>,
     },
     SignInRequested,
+    /// Show global search results in the Editor view.
+    #[cfg(not(target_family = "wasm"))]
+    ShowSearchResults(ViewHandle<crate::code::multi_buffer::MultiBufferView>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -886,6 +889,10 @@ impl LeftPanelView {
                     target,
                     line_col: Some(line_col),
                 });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            GlobalSearchViewEvent::ShowResults(results) => {
+                ctx.emit(LeftPanelEvent::ShowSearchResults(results.clone()));
             }
         }
     }
