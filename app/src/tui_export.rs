@@ -162,8 +162,6 @@ pub use crate::ai::orchestration::{
 };
 pub use crate::ai::request_usage_model::{AIRequestUsageModel, BonusGrantType};
 pub use crate::ai::skills::{SkillManager, SkillManagerEvent, SkillReference};
-#[cfg(not(target_family = "wasm"))]
-pub use crate::ai::tui_api_keys::notify_tui_api_keys_changed;
 pub use crate::appearance::Appearance;
 pub use crate::auth::AuthStateProvider;
 pub use crate::banner::BannerState;
