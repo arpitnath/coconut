@@ -377,3 +377,82 @@ fn surface_token_overrides_derivation() {
         Some(Fill::Solid(ColorU::from_u32(0x0F1113FF)))
     );
 }
+
+#[test]
+fn deserialize_with_and_without_token_blocks() {
+    let base = r##"---
+background: "#090a0c"
+accent: "#0bd689"
+foreground: "#f1f0e9"
+details: darker
+terminal_colors:
+  normal:
+    black: "#292e30"
+    red: "#ef7770"
+    green: "#0bd689"
+    yellow: "#e9ae68"
+    blue: "#79b9e8"
+    magenta: "#b9a0f5"
+    cyan: "#8ddcc0"
+    white: "#f1f0e9"
+  bright:
+    black: "#626b69"
+    red: "#f59a94"
+    green: "#72ddb0"
+    yellow: "#e9b58d"
+    blue: "#9bcdf0"
+    magenta: "#c6a0f6"
+    cyan: "#a8e6d2"
+    white: "#ffffff"
+"##;
+    let plain = serde_yaml::from_str::<WarpTheme>(base).expect("plain theme should parse");
+    assert_eq!(plain.surfaces(), None);
+    assert_eq!(plain.syntax(), None);
+
+    let blocks = r##"surfaces:
+  sidebar: "#0f1113"
+  editor: "#111315"
+  panel: "#17191b"
+  elevated: "#1d2022"
+  hover: "#232729"
+  border: "#292e30"
+  selection: "#103b2d"
+text:
+  primary: "#f1f0e9"
+  secondary: "#9ba5a1"
+  muted: "#626b69"
+syntax:
+  keyword: "#c6a0f6"
+  function: "#72ddb0"
+  string: "#e9b58d"
+  number: "#e6a46a"
+  variable: "#eae6dc"
+  type: "#8ddcc0"
+  comment: "#626b69"
+  property: "#79b9e8"
+  tag: "#ef7770"
+  punctuation: "#626b69"
+semantic:
+  success: "#0bd689"
+  warning: "#e9ae68"
+  error: "#ef7770"
+  info: "#79b9e8"
+  modified: "#e6a46a"
+"##;
+    let yaml = format!("{base}{blocks}");
+    let tokens = serde_yaml::from_str::<WarpTheme>(&yaml).expect("token theme should parse");
+    assert_eq!(
+        tokens.surfaces().map(|s| s.sidebar),
+        Some(ColorU::from_u32(0x0F1113FF))
+    );
+    assert_eq!(
+        tokens.syntax().map(|s| s.type_),
+        Some(ColorU::from_u32(0x8DDCC0FF))
+    );
+    assert_eq!(tokens.ui_error_color(), ColorU::from_u32(0xEF7770FF));
+    let reparsed = serde_yaml::from_str::<WarpTheme>(
+        &serde_yaml::to_string(&tokens).expect("token theme should serialize"),
+    )
+    .expect("serialized token theme should parse");
+    assert_eq!(reparsed, tokens);
+}
