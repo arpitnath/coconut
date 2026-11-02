@@ -28,9 +28,13 @@ impl Workspace {
         }
         match kind {
             ViewKind::Editor => self.add_editor_view(group_id, ctx),
-            ViewKind::Terminal => self.new_tab_in_group(group_id, ctx),
+            ViewKind::Terminal => {
+                self.new_tab_in_group(group_id, ctx);
+                self.close_left_panel_of_active_tab(ctx);
+            }
             ViewKind::Review => {
                 self.new_tab_in_group(group_id, ctx);
+                self.close_left_panel_of_active_tab(ctx);
                 let index = self.active_tab_index;
                 self.tabs[index].kind = ViewKind::Review;
                 let pane_group = self.tabs[index].pane_group.clone();
@@ -39,6 +43,18 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// A new Terminal or Review view starts without the file tree, whatever the previous tab showed.
+    fn close_left_panel_of_active_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_index) else {
+            return;
+        };
+        let pane_group = tab.pane_group.clone();
+        pane_group.update(ctx, |pane_group, ctx| {
+            pane_group.set_left_panel_open(false, ctx)
+        });
+        ctx.notify();
     }
 
     fn group_views(&self, group_id: TabGroupId) -> Vec<(usize, ViewKind)> {
