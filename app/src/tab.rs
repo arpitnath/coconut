@@ -467,6 +467,11 @@ impl ViewKind {
     }
 }
 
+/// Default views close only with their project group.
+pub fn is_closable(default_view: bool, in_group: bool) -> bool {
+    !(default_view && in_group)
+}
+
 /// Indices of `members` (tab index, kind) in view order, stable within a kind.
 pub fn views_in_order(members: &[(usize, ViewKind)]) -> Vec<usize> {
     let mut sorted = members.to_vec();
@@ -505,6 +510,10 @@ impl TabData {
             kind: ViewKind::Terminal,
             default_view: false,
         }
+    }
+
+    pub fn is_closable(&self) -> bool {
+        is_closable(self.default_view, self.group_id.is_some())
     }
 
     /// The resolved tab color: manual selection takes priority over directory default.
@@ -1646,7 +1655,7 @@ impl<'a> TabComponent<'a> {
     ) -> Box<dyn Element> {
         let should_render = {
             let is_last_tab = self.tab_bar.tab_count == 1;
-            ContextFlag::CloseWindow.is_enabled() || !is_last_tab
+            (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && self.tab.is_closable()
         };
         let button = if is_hovered && should_render {
             let tab_index = self.tab_index;
@@ -2267,6 +2276,7 @@ impl UiComponent for TabComponent<'_> {
         let tab_index = self.tab_index;
         let is_tab_being_renamed = self.is_tab_being_renamed();
         let is_last_tab = self.tab_bar.tab_count == 1;
+        let is_closable = self.tab.is_closable();
         let hover_fixed_width = self.tab_bar.hover_fixed_width;
         let is_any_tab_dragging = self.tab_bar.is_any_tab_dragging;
         let draggable_state = self.tab.draggable_state.clone();
@@ -2459,7 +2469,7 @@ impl UiComponent for TabComponent<'_> {
                 });
             }
         });
-        if ContextFlag::CloseWindow.is_enabled() || !is_last_tab {
+        if (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && is_closable {
             tab = tab.on_middle_click(move |ctx, _app, _position| {
                 ctx.dispatch_typed_action(WorkspaceAction::CloseTab(tab_index));
             });

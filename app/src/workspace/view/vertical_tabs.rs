@@ -2450,6 +2450,7 @@ fn render_tab_group_internal(
                 action_buttons_mouse_state.clone(),
                 kebab_mouse_state.clone(),
                 close_mouse_state.clone(),
+                tab.is_closable(),
                 theme,
             )
         } else {
@@ -2544,7 +2545,7 @@ fn render_tab_group_internal(
 
     // Mirror the horizontal-tab behavior: middle-click closes the tab, except when it would
     // close the last tab in a context that doesn't allow closing the window.
-    if ContextFlag::CloseWindow.is_enabled() || !is_last_tab {
+    if (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && tab.is_closable() {
         group_element = group_element.on_middle_click(move |ctx, _, _| {
             ctx.dispatch_typed_action(WorkspaceAction::CloseTab(tab_index));
         });
@@ -2627,6 +2628,7 @@ fn render_group_action_buttons(
     action_buttons_mouse_state: MouseStateHandle,
     kebab_mouse_state: MouseStateHandle,
     close_mouse_state: MouseStateHandle,
+    closable: bool,
     theme: &WarpTheme,
 ) -> Box<dyn Element> {
     let meta_color = theme.sub_text_color(theme.background());
@@ -2674,13 +2676,15 @@ fn render_group_action_buttons(
     })
     .finish();
 
-    let button_row = Flex::row()
+    let mut button_row = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_spacing(GROUP_ACTION_BUTTON_GAP)
-        .with_child(kebab_button)
-        .with_child(close_button)
-        .finish();
+        .with_child(kebab_button);
+    if closable {
+        button_row.add_child(close_button);
+    }
+    let button_row = button_row.finish();
 
     let belt_border_color = internal_colors::neutral_4(theme);
     let belt = Hoverable::new(action_buttons_mouse_state, move |_| {

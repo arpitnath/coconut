@@ -11147,6 +11147,18 @@ impl Workspace {
         if !ContextFlag::CloseWindow.is_enabled() && is_last_tab {
             return;
         }
+        // Pane moves close their emptied tab without the undo stack and must still remove it.
+        if add_to_undo_stack && self.tabs.get(index).is_some_and(|tab| !tab.is_closable()) {
+            let window_id = ctx.window_id();
+            WorkspaceToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                toast_stack.add_ephemeral_toast(
+                    DismissibleToast::default("Default views close with the project".to_owned()),
+                    window_id,
+                    ctx,
+                );
+            });
+            return;
+        }
 
         let closed_tab_id = self.tabs.get(index).map(|tab| tab.pane_group.id());
 
@@ -11180,9 +11192,11 @@ impl Workspace {
         skip_confirmation: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        let indices_to_remove = (0..self.tabs.len()).filter(|i| *i != index);
+        let indices_to_remove: Vec<usize> = (0..self.tabs.len())
+            .filter(|i| *i != index && self.tabs[*i].is_closable())
+            .collect();
         self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseOtherTabs { tab_index: index },
             skip_confirmation,
             true,
@@ -11199,12 +11213,14 @@ impl Workspace {
         skip_confirmation: bool,
         ctx: &mut ViewContext<Self>,
     ) {
-        let indices_to_remove = match direction {
+        let indices_to_remove: Vec<usize> = match direction {
             TabMovement::Left => 0..index,
             TabMovement::Right => (index + 1)..self.tabs.len(),
-        };
+        }
+        .filter(|i| self.tabs[*i].is_closable())
+        .collect();
         self.close_tabs(
-            indices_to_remove,
+            indices_to_remove.into_iter(),
             OpenDialogSource::CloseTabsDirection {
                 tab_index: index,
                 direction,

@@ -4,7 +4,7 @@ use warpui::platform::keyboard::KeyCode;
 
 use super::{
     FileOpenRoute, PlusAction, SelectedTabColor, ShortcutModifierKind, TAB_ACTIVATE_BINDING_NAMES,
-    TAB_ACTIVATE_LAST_BINDING_NAME, TabShortcutModifierState, ViewKeyRoute, ViewKind,
+    TAB_ACTIVATE_LAST_BINDING_NAME, TabShortcutModifierState, ViewKeyRoute, ViewKind, is_closable,
     next_tab_color, route_focus_view, tab_activate_binding_name, tab_group_menu_entry_flags,
     views_in_order,
 };
@@ -252,4 +252,12 @@ fn focus_view_falls_back_to_tab_number_outside_a_group() {
     assert_eq!(route_focus_view(2, Some(&members)), ViewKeyRoute::Tab(3));
     assert_eq!(route_focus_view(3, Some(&members)), ViewKeyRoute::None);
     assert_eq!(route_focus_view(0, Some(&members)), ViewKeyRoute::None);
+}
+
+#[test]
+fn default_views_close_only_with_their_group() {
+    assert!(!is_closable(true, true));
+    assert!(is_closable(true, false));
+    assert!(is_closable(false, true));
+    assert!(is_closable(false, false));
 }
