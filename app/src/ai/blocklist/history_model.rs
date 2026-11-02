@@ -53,9 +53,10 @@ use crate::terminal::view::blocklist_filter;
 use crate::ui_components::icons::Icon;
 
 mod conversation_loader;
+#[cfg(test)]
+use conversation_loader::convert_persisted_conversation_to_ai_conversation_with_metadata;
 pub use conversation_loader::{
-    CLIAgentConversation, CloudConversationData,
-    convert_persisted_conversation_to_ai_conversation_with_metadata, load_conversation_from_server,
+    CLIAgentConversation, CloudConversationData, load_conversation_from_server,
 };
 use warp_errors::report_error;
 
