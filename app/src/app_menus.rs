@@ -19,7 +19,7 @@ use warpui::platform::menu::{
 use warpui::windowing::WindowManager;
 use warpui::{AppContext, SingletonEntity};
 
-use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::auth;
 use crate::auth::AuthStateProvider;
 use crate::default_terminal::DefaultTerminal;

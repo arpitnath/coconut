@@ -43,7 +43,6 @@ pub(crate) mod local_harness_setup;
 pub(crate) mod metadata_project_rules;
 pub mod onboarding;
 pub(crate) mod orchestration;
-pub(crate) mod persisted_workspace;
 pub(crate) mod predict;
 pub(crate) mod pricing_promotion;
 #[cfg(all(not(target_family = "wasm"), feature = "local_fs"))]

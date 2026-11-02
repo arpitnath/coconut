@@ -8,7 +8,7 @@ use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::keymap::Keystroke;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
-use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::palette::PaletteMode;
 use crate::search::command_palette::PaletteSource;
 use crate::settings::AISettings;

@@ -44,7 +44,7 @@ use super::{
     LocalOnlyIconState, SettingsAction, SettingsSection, ToggleSettingActionPair, ToggleState,
     flags,
 };
-use crate::ai::persisted_workspace::{
+use crate::code::lsp_workspace::{
     EnablementState, LspRepoStatus, PersistedWorkspace, PersistedWorkspaceEvent,
 };
 use crate::appearance::Appearance;
@@ -713,7 +713,7 @@ impl TypedActionView for CodeIndexingPageView {
                         workspace.enable_lsp_server_for_path(&workspace_path, *server_type);
                         #[cfg(feature = "local_fs")]
                         workspace.execute_lsp_task(
-                            crate::ai::persisted_workspace::LspTask::Spawn {
+                            crate::code::lsp_workspace::LspTask::Spawn {
                                 file_path: workspace_path,
                             },
                             _ctx,
@@ -747,7 +747,7 @@ impl TypedActionView for CodeIndexingPageView {
                     let server_type = *server_type;
                     PersistedWorkspace::handle(ctx).update(ctx, |workspace, _ctx| {
                         workspace.execute_lsp_task(
-                            crate::ai::persisted_workspace::LspTask::Install {
+                            crate::code::lsp_workspace::LspTask::Install {
                                 file_path: workspace_path.clone(),
                                 repo_root: workspace_path,
                                 server_type,
@@ -796,7 +796,7 @@ impl TypedActionView for CodeIndexingPageView {
                     workspace.enable_lsp_server_for_path(&workspace_path, server_type);
                     #[cfg(feature = "local_fs")]
                     workspace.execute_lsp_task(
-                        crate::ai::persisted_workspace::LspTask::Spawn {
+                        crate::code::lsp_workspace::LspTask::Spawn {
                             file_path: workspace_path,
                         },
                         _ctx,

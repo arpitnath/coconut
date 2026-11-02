@@ -63,7 +63,7 @@ use warpui::{
     ViewHandle, WindowId,
 };
 
-use crate::ai::persisted_workspace::{
+use crate::code::lsp_workspace::{
     LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
 };
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
@@ -2758,7 +2758,7 @@ impl LocalCodeEditorView {
     /// 5. Starting the LSP server via PersistedWorkspace
     #[cfg(feature = "local_fs")]
     fn enable_lsp_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        use crate::ai::persisted_workspace::LspTask;
+        use crate::code::lsp_workspace::LspTask;
 
         // Get the language ID from the file path
         let Some(language_id) = LanguageId::from_path(path) else {
@@ -2790,7 +2790,7 @@ impl LocalCodeEditorView {
     /// installation check is still running, are left to the footer; the check's completion retries.
     #[cfg(feature = "local_fs")]
     fn start_lsp_for_path(path: PathBuf, ctx: &mut ViewContext<Self>) {
-        use crate::ai::persisted_workspace::{EnablementState, LspRepoStatus, LspTask};
+        use crate::code::lsp_workspace::{EnablementState, LspRepoStatus, LspTask};
 
         let Some(language_id) = LanguageId::from_path(&path) else {
             return;
@@ -2825,7 +2825,7 @@ impl LocalCodeEditorView {
     /// and emits events that are handled by handle_persisted_workspace_event.
     #[cfg(feature = "local_fs")]
     fn install_and_enable_lsp_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        use crate::ai::persisted_workspace::LspTask;
+        use crate::code::lsp_workspace::LspTask;
 
         let Some(language_id) = LanguageId::from_path(path) else {
             log::warn!("Install and enable lsp for path should only work for supported file paths");

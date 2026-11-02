@@ -19,7 +19,7 @@ use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
 
-use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::projects::{ProjectsModel, root_for_path};
 use crate::terminal::local_shell::LocalShellState;
 
