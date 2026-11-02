@@ -1306,6 +1306,13 @@ pub fn init(app: &mut AppContext) {
         WorkspaceAction::OpenAgentsPanel,
     )
     .with_context_predicate(id!("Workspace"))]);
+    app.register_editable_bindings([EditableBinding::new(
+        "workspace:toggle_agents_monitor",
+        "Toggle agent sessions popover",
+        WorkspaceAction::ToggleAgentsMonitor,
+    )
+    .with_context_predicate(id!("Workspace"))
+    .with_mac_key_binding("cmd-alt-a")]);
 
     app.register_editable_bindings([EditableBinding::new(
         "workspace:toggle_agent_management_view",

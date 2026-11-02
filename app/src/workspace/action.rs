@@ -845,6 +845,8 @@ pub enum WorkspaceAction {
     ToggleProcessMonitor,
     /// Shows every CLI agent session, across windows, in place of the active tab's content.
     OpenAgentsPanel,
+    /// Shows or hides the agent sessions popover under the toolbar button.
+    ToggleAgentsMonitor,
     /// Opens or focuses a window scoped to the specified team.
     OpenNewWindowForTeam {
         team_uid: ServerId,
@@ -1142,6 +1144,7 @@ impl WorkspaceAction {
             | OpenProcessPanel
             | ToggleProcessMonitor
             | OpenAgentsPanel
+            | ToggleAgentsMonitor
             | OpenNewWindowForTeam { .. }
             | BrowseTeams
             | ShowTeamSwitcherMenu => false,

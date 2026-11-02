@@ -592,6 +592,7 @@ pub const TOGGLE_COMMAND_PALETTE_KEYBINDING_NAME: &str = "workspace:toggle_comma
 
 const USER_AVATAR_BUTTON_POSITION_ID: &str = "workspace:user_avatar_button";
 const NOTIFICATIONS_MAILBOX_POSITION_ID: &str = "workspace:notifications_mailbox";
+const AGENTS_BUTTON_POSITION_ID: &str = "workspace:agents_button";
 pub(crate) const JUMP_TO_LATEST_TOAST_BINDING_NAME: &str = "workspace:jump_to_latest_toast";
 pub(crate) const TOGGLE_NOTIFICATION_MAILBOX_BINDING_NAME: &str =
     "workspace:toggle_notification_mailbox";
@@ -1086,6 +1087,7 @@ pub struct Workspace {
     agent_management_view: ViewHandle<AgentManagementView>,
     process_monitor_view: ViewHandle<ProcessMonitorView>,
     agents_panel_view: ViewHandle<AgentsPanelView>,
+    agents_monitor_view: ViewHandle<AgentsPanelView>,
     notification_mailbox_view: Option<ViewHandle<NotificationMailboxView>>,
     notification_toast_stack: Option<ViewHandle<AgentNotificationToastStack>>,
     lightbox_view: Option<ViewHandle<LightboxView>>,
@@ -2849,9 +2851,12 @@ impl Workspace {
         });
         let process_monitor_view = ctx.add_typed_action_view(ProcessMonitorView::new);
         let agents_panel_view = ctx.add_typed_action_view(|ctx| AgentsPanelView::new(false, ctx));
-        ctx.subscribe_to_view(&agents_panel_view, |me, _, event, ctx| {
-            me.handle_agents_panel_event(event, ctx);
-        });
+        let agents_monitor_view = ctx.add_typed_action_view(|ctx| AgentsPanelView::new(true, ctx));
+        for view in [&agents_panel_view, &agents_monitor_view] {
+            ctx.subscribe_to_view(view, |me, _, event, ctx| {
+                me.handle_agents_panel_event(event, ctx);
+            });
+        }
 
         let notification_mailbox_view = if FeatureFlag::HOANotifications.is_enabled() {
             let view = ctx.add_typed_action_view(NotificationMailboxView::new);
@@ -3194,6 +3199,7 @@ impl Workspace {
             agent_management_view,
             process_monitor_view,
             agents_panel_view,
+            agents_monitor_view,
             notification_mailbox_view,
             notification_toast_stack,
             codex_modal,
@@ -3414,14 +3420,16 @@ impl Workspace {
         event: &CLIAgentSessionsModelEvent,
         ctx: &mut ViewContext<Self>,
     ) {
-        if matches!(
-            event,
+        let notify = match event {
             CLIAgentSessionsModelEvent::Started { .. }
-                | CLIAgentSessionsModelEvent::StatusChanged { .. }
-                | CLIAgentSessionsModelEvent::Ended { .. }
-                | CLIAgentSessionsModelEvent::SessionUpdated { .. }
-        ) && self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
-        {
+            | CLIAgentSessionsModelEvent::StatusChanged { .. }
+            | CLIAgentSessionsModelEvent::Ended { .. } => true,
+            CLIAgentSessionsModelEvent::SessionUpdated { .. } => {
+                self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
+            }
+            CLIAgentSessionsModelEvent::InputSessionChanged { .. } => false,
+        };
+        if notify {
             ctx.notify();
         }
     }
@@ -8696,12 +8704,22 @@ impl Workspace {
             .update(ctx, |view, ctx| view.set_open(is_open, ctx));
     }
 
+    fn set_is_agents_monitor_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
+        if self.current_workspace_state.is_agents_monitor_open == is_open {
+            return;
+        }
+        self.current_workspace_state.is_agents_monitor_open = is_open;
+        self.agents_monitor_view
+            .update(ctx, |view, ctx| view.set_open(is_open, ctx));
+    }
+
     fn handle_agents_panel_event(
         &mut self,
         event: &AgentsPanelViewEvent,
         ctx: &mut ViewContext<Self>,
     ) {
         self.set_is_agents_panel_open(false, ctx);
+        self.set_is_agents_monitor_open(false, ctx);
         self.focus_active_tab(ctx);
         match event {
             AgentsPanelViewEvent::Jump { terminal_view_id } => {
@@ -18797,6 +18815,7 @@ impl Workspace {
             HeaderToolbarItemKind::ProcessMonitor => {
                 self.render_process_monitor_button(appearance, ctx)
             }
+            HeaderToolbarItemKind::Agents => self.render_agents_button(appearance, ctx),
         };
         Some(
             Container::new(
@@ -18829,6 +18848,54 @@ impl Workspace {
             keybinding_name_to_display_string("workspace:toggle_process_monitor", ctx),
             is_active,
             false,
+        )
+        .finish()
+    }
+
+    /// The agents toolbar button, badged with the number of blocked sessions in any window.
+    fn render_agents_button(&self, appearance: &Appearance, ctx: &AppContext) -> Box<dyn Element> {
+        let button = self
+            .render_tab_bar_icon_button(
+                appearance,
+                icons::Icon::AgentMode,
+                &self.mouse_states.agents_button,
+                WorkspaceAction::ToggleAgentsMonitor,
+                "Agents".to_string(),
+                keybinding_name_to_display_string("workspace:toggle_agents_monitor", ctx),
+                self.current_workspace_state.is_agents_monitor_open,
+                false,
+            )
+            .finish();
+        let blocked = CLIAgentSessionsModel::as_ref(ctx).blocked_count();
+        let element = if blocked > 0 {
+            let theme = appearance.theme();
+            let badge = Container::new(
+                Text::new_inline(blocked.to_string(), appearance.ui_font_family(), 9.)
+                    .with_color(theme.background().into())
+                    .finish(),
+            )
+            .with_horizontal_padding(3.)
+            .with_background_color(theme.terminal_colors().normal.yellow.into())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+            .finish();
+            let mut stack = Stack::new();
+            stack.add_child(button);
+            stack.add_positioned_child(
+                badge,
+                OffsetPositioning::offset_from_parent(
+                    Vector2F::zero(),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+            stack.finish()
+        } else {
+            button
+        };
+        SavePosition::new(
+            Container::new(Align::new(element).finish()).finish(),
+            AGENTS_BUTTON_POSITION_ID,
         )
         .finish()
     }
@@ -20161,7 +20228,8 @@ impl Workspace {
             }
             HeaderToolbarItemKind::AgentManagement
             | HeaderToolbarItemKind::NotificationsMailbox
-            | HeaderToolbarItemKind::ProcessMonitor => None,
+            | HeaderToolbarItemKind::ProcessMonitor
+            | HeaderToolbarItemKind::Agents => None,
         }
     }
 
@@ -21639,10 +21707,24 @@ impl TypedActionView for Workspace {
                 self.open_process_panel(ctx);
             }
             OpenAgentsPanel => {
+                self.set_is_agents_monitor_open(false, ctx);
                 self.set_is_agent_management_view_open(false, ctx);
                 self.set_is_process_monitor_open(false, ctx);
                 self.set_is_agents_panel_open(true, ctx);
                 ctx.focus(&self.agents_panel_view);
+                ctx.notify();
+            }
+            ToggleAgentsMonitor => {
+                let is_open = !self.current_workspace_state.is_agents_monitor_open;
+                if is_open {
+                    self.set_is_agents_panel_open(false, ctx);
+                }
+                self.set_is_agents_monitor_open(is_open, ctx);
+                if is_open {
+                    ctx.focus(&self.agents_monitor_view);
+                } else {
+                    self.focus_active_tab(ctx);
+                }
                 ctx.notify();
             }
             ToggleProcessMonitor => {
@@ -24592,6 +24674,28 @@ impl View for Workspace {
                 ChildView::new(view).finish(),
                 OffsetPositioning::offset_from_save_position_element(
                     NOTIFICATIONS_MAILBOX_POSITION_ID,
+                    Vector2F::zero(),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    anchor,
+                    child_anchor,
+                ),
+            );
+        }
+
+        if self.current_workspace_state.is_agents_monitor_open {
+            let on_left = TabSettings::as_ref(app)
+                .header_toolbar_chip_selection
+                .left_items()
+                .contains(&HeaderToolbarItemKind::Agents);
+            let (anchor, child_anchor) = if on_left {
+                (PositionedElementAnchor::BottomLeft, ChildAnchor::TopLeft)
+            } else {
+                (PositionedElementAnchor::BottomRight, ChildAnchor::TopRight)
+            };
+            stack.add_positioned_overlay_child(
+                ChildView::new(&self.agents_monitor_view).finish(),
+                OffsetPositioning::offset_from_save_position_element(
+                    AGENTS_BUTTON_POSITION_ID,
                     Vector2F::zero(),
                     PositionedElementOffsetBounds::WindowByPosition,
                     anchor,

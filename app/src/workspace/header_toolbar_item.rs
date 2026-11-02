@@ -32,6 +32,7 @@ pub enum HeaderToolbarItemKind {
     CodeReview,
     NotificationsMailbox,
     ProcessMonitor,
+    Agents,
 }
 
 impl HeaderToolbarItemKind {
@@ -43,6 +44,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview => "Code Review",
             Self::NotificationsMailbox => "Notifications",
             Self::ProcessMonitor => "Processes",
+            Self::Agents => "Agents",
         }
     }
 
@@ -54,6 +56,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview => Icon::Diff,
             Self::NotificationsMailbox => Icon::Inbox,
             Self::ProcessMonitor => Icon::Dataflow,
+            Self::Agents => Icon::AgentMode,
         }
     }
 
@@ -78,7 +81,7 @@ impl HeaderToolbarItemKind {
             }
             Self::CodeReview => cfg!(feature = "local_fs"),
             Self::NotificationsMailbox => FeatureFlag::HOANotifications.is_enabled(),
-            Self::ProcessMonitor => true,
+            Self::ProcessMonitor | Self::Agents => true,
         }
     }
 
@@ -109,6 +112,7 @@ impl HeaderToolbarItemKind {
         vec![
             Self::CodeReview,
             Self::ProcessMonitor,
+            Self::Agents,
             Self::NotificationsMailbox,
         ]
     }
@@ -122,6 +126,7 @@ impl HeaderToolbarItemKind {
             Self::CodeReview,
             Self::NotificationsMailbox,
             Self::ProcessMonitor,
+            Self::Agents,
         ]
     }
 }
