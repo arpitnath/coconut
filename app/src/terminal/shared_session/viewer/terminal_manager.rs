@@ -1330,12 +1330,11 @@ impl TerminalManager {
                 block_id,
                 operations,
             } => {
-                let should_send_input_update = view.read(ctx, |view, ctx| {
+                let should_send_input_update = {
                     let model = model.lock();
                     model.block_list().active_block_id() == block_id
                         && model.shared_session_status().is_executor()
-                        && view.should_publish_shared_session_input_editor_update(&model, ctx)
-                });
+                };
                 if should_send_input_update {
                     Self::update_current_network(&current_network, ctx, |network, _| {
                         network.send_input_update(block_id, operations.iter());
