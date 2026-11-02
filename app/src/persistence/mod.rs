@@ -29,11 +29,6 @@ use instant::Instant;
 use lsp::ServerId;
 #[cfg(any(feature = "local_fs", feature = "integration_tests"))]
 pub use sqlite::database_file_path_for_current_scope;
-// Only re-exported for integration tests (via `integration_testing::persistence`);
-// in-crate code should resolve paths through `database_file_path_for_current_scope`.
-#[cfg(any(feature = "local_fs", feature = "integration_tests"))]
-#[cfg_attr(not(feature = "integration_tests"), expect(unused_imports))]
-pub use sqlite::database_file_path_for_scope;
 #[cfg(any(feature = "local_fs", feature = "integration_tests"))]
 pub use sqlite::establish_ro_connection;
 use uuid::Uuid;
