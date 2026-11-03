@@ -126,6 +126,10 @@ impl LspServerConfig {
         &self.manifest.languages
     }
 
+    pub(crate) fn formatting_allowed(&self) -> bool {
+        self.manifest.formatting
+    }
+
     /// Creates the command and init params for the LSP server.
     ///
     /// PATH takes precedence over custom installations. If the binary is available
