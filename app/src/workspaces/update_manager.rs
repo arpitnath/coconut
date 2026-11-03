@@ -132,7 +132,6 @@ impl TeamUpdateManager {
                     workspaces: vec![],
                     joinable_teams: vec![],
                     experiments: None,
-                    ai_credit_availability: None,
                     user_tier: Default::default(),
                 },
                 pricing_info: None,
