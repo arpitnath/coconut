@@ -9,7 +9,7 @@ cfg_if::cfg_if! {
         use parking_lot::FairMutex;
         use warpui::{ViewContext};
 
-        use crate::{ai::blocklist::SerializedBlockListItem, pane_group::TerminalViewResources};
+        use crate::{pane_group::TerminalViewResources, terminal::model::block::SerializedBlockListItem};
 
         use crate::terminal::model::session::Sessions;
         use crate::terminal::model_events::ModelEventDispatcher;
