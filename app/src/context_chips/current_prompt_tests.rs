@@ -42,7 +42,7 @@ use crate::terminal::model::session::{
     CommandExecutor, ExecuteCommandOptions, SessionId, SessionInfo, Sessions,
 };
 use crate::terminal::session_settings::{
-    AgentToolbarChipSelection, CLIAgentToolbarChipSelection, SessionSettings, ToolbarChipSelection,
+    CLIAgentToolbarChipSelection, SessionSettings, ToolbarChipSelection,
 };
 use crate::terminal::shell::Shell;
 use crate::terminal::view::PromptPosition;

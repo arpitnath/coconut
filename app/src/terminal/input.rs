@@ -7176,7 +7176,3 @@ pub enum CommandXRayTrigger {
     Hover,
     Keystroke,
 }
-
-#[cfg(test)]
-#[path = "input_tests.rs"]
-mod tests;

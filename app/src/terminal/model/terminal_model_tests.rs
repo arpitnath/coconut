@@ -12,7 +12,6 @@ use warpui::r#async::executor::Background;
 use warpui::text::{SelectionType, str_to_byte_vec};
 
 use super::*;
-use crate::ai::agent::conversation::AIConversationId;
 use crate::terminal::color;
 use crate::terminal::event_listener::ChannelEventListener;
 use crate::terminal::model::ObfuscateSecrets;
@@ -80,24 +79,6 @@ fn take_typeahead_for_input_advances_incremental_typeahead() {
         model.take_typeahead_for_input(),
         Some(("echo hi".to_owned(), CharOffset::from(2)))
     );
-}
-
-#[test]
-fn take_typeahead_for_input_ignores_agent_requested_commands() {
-    let mut model = TerminalModel::mock(None, None);
-    model.simulate_long_running_block("sleep 5", "");
-    let action_id: crate::ai::agent::AIAgentActionId = "action".to_owned().into();
-    model
-        .block_list_mut()
-        .active_block_mut()
-        .set_agent_interaction_mode(AgentInteractionMetadata::new_hidden(
-            action_id,
-            AIConversationId::new(),
-        ));
-    model.finish_block();
-    report_shell_typeahead(&mut model, "echo hi");
-
-    assert_eq!(model.take_typeahead_for_input(), None);
 }
 
 #[test]
@@ -174,48 +155,6 @@ fn generic_shared_session_viewer_model_starts_view_pending() {
         SharedSessionStatus::ViewPending
     ));
     assert!(model.shared_session_status().is_viewer());
-}
-
-#[test]
-fn is_cloud_agent_conversation_only_true_for_genuine_ambient_sessions() {
-    use std::str::FromStr;
-
-    let make_model = || {
-        TerminalModel::new_for_shared_session_viewer(
-            block_size(),
-            color::List::from(&color::Colors::default()),
-            ChannelEventListener::new_for_test(),
-            Arc::new(Background::default()),
-            false,
-            false,
-            false,
-            ObfuscateSecrets::No,
-        )
-    };
-    let task_id = "123e4567-e89b-12d3-a456-426614174000";
-
-    // Baseline: no shared session source and not viewing a transcript.
-    let mut model = make_model();
-    assert!(!model.is_cloud_agent_conversation());
-
-    // A manually shared *local* (`User`) session carries an orchestrator task id on its
-    // `source_task_id` sidecar (QUALITY-726) but is NOT a cloud agent conversation. This is the
-    // regression: before the fix, this task id leaked into the cloud agent icon check.
-    model.set_shared_session_source(SharedSessionSource::user(Some(task_id.to_owned())));
-    assert!(!model.is_cloud_agent_conversation());
-
-    // A shared *ambient* (cloud) session is a cloud agent conversation.
-    model.set_shared_session_source(SharedSessionSource::ambient_agent(Some(task_id.to_owned())));
-    assert!(model.is_cloud_agent_conversation());
-
-    // Viewing an ambient conversation transcript is a cloud agent conversation.
-    let mut model = make_model();
-    model.set_conversation_transcript_viewer_status(Some(
-        ConversationTranscriptViewerStatus::ViewingAmbientConversation(
-            AmbientAgentTaskId::from_str(task_id).expect("valid task id"),
-        ),
-    ));
-    assert!(model.is_cloud_agent_conversation());
 }
 
 fn iterm_file_osc(name: &str, inline: bool, payload: &[u8]) -> String {

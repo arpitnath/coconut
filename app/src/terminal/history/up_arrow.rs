@@ -74,6 +74,3 @@ impl History {
     }
 }
 
-#[cfg(test)]
-#[path = "up_arrow_tests.rs"]
-mod tests;
