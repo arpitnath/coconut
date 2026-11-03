@@ -187,9 +187,6 @@ impl EventLoop {
                         && let Some(view) = self.terminal_view.upgrade(ctx)
                     {
                         view.update(ctx, |view, ctx| {
-                            if view.has_queued_command_in_flight(ctx) {
-                                return;
-                            }
                             view.input().update(ctx, |input, ctx| {
                                 let editor = input.editor().clone();
                                 editor.update(ctx, |editor, ctx| {

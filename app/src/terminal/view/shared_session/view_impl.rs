@@ -55,8 +55,7 @@ use crate::terminal::shared_session::{
     SharedSessionStatus, join_link,
 };
 use crate::terminal::view::{
-    ContextMenuAction, Event, InlineBannerItem, InlineBannerType, PendingUserQueryKind,
-    RichContentInsertionPosition, SharedSessionBanners, SizeUpdateBuilder, TerminalAction,
+    ContextMenuAction, Event, InlineBannerItem, InlineBannerType, RichContentInsertionPosition, SharedSessionBanners, SizeUpdateBuilder, TerminalAction,
     TerminalView,
 };
 use crate::view_components::{DismissibleToast, ToastFlavor};
