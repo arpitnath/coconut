@@ -6,42 +6,21 @@ use std::sync::mpsc::SyncSender;
 
 use parking_lot::FairMutex;
 use session_sharing_protocol::common::{
-    ActivePrompt, AgentPromptFailureReason, AgentPromptRequest, CLIAgentSessionState,
-    CommandExecutionFailureReason, ControlAction, ControlActionFailureReason,
-    LongRunningCommandAgentInteraction, ParticipantId, SelectedAgentModel,
-    UniversalDeveloperInputContextUpdate, WriteToPtyFailureReason,
+    ActivePrompt, AgentPromptFailureReason, CLIAgentSessionState, CommandExecutionFailureReason,
+    ControlActionFailureReason, UniversalDeveloperInputContextUpdate, WriteToPtyFailureReason,
 };
 #[cfg(not(any(test, feature = "integration_tests")))]
-use session_sharing_protocol::common::{
-    LongRunningCommandAgentInteractionState, SelectedConversation, UniversalDeveloperInputContext,
-};
+use session_sharing_protocol::common::UniversalDeveloperInputContext;
 use session_sharing_protocol::sharer::{
     AddGuestsResponse, FailedToInitializeSessionReason, Lifetime, LinkAccessLevelUpdateResponse,
     QuotaType, RemoveGuestResponse, SessionEndedReason, SessionSourceType,
     TeamAccessLevelUpdateResponse, UpdatePendingUserRoleResponse,
 };
-use warp_core::execution_mode::AppExecutionMode;
 use warp_errors::report_error;
-use warpui::{
-    AppContext, ModelContext, ModelHandle, SingletonEntity, ViewContext, ViewHandle, WindowId,
-};
+use warpui::{AppContext, ModelContext, ModelHandle, SingletonEntity, ViewHandle, WindowId};
 
 use super::terminal_manager::{TerminalManager, TerminalSurfaceInit, TerminalSurfaceResult};
 use crate::NetworkStatus;
-use crate::ai::active_agent_views_model::ActiveAgentViewsModel;
-use crate::ai::agent::BaseUserQuery;
-use crate::ai::agent::conversation::AIConversation;
-use crate::ai::agent_conversations_model::AgentConversationsModel;
-use crate::ai::blocklist::agent_view::{AgentViewController, AgentViewControllerEvent};
-use crate::ai::blocklist::local_agent_task_sync_model::LocalAgentTaskSyncModel;
-use crate::ai::blocklist::pending_cli_harness_prompt_queue::{
-    PendingCliHarnessPromptQueue, QueuedCliHarnessPrompt,
-};
-use crate::ai::blocklist::{
-    BlocklistAIContextEvent, BlocklistAIContextModel, BlocklistAIControllerEvent,
-    BlocklistAIHistoryEvent, BlocklistAIHistoryModel, InputConfig, SerializedBlockListItem,
-};
-use crate::ai::llms::{LLMPreferences, LLMPreferencesEvent};
 use crate::context_chips::current_prompt::CurrentPrompt;
 use crate::context_chips::prompt_snapshot::PromptSnapshot;
 use crate::context_chips::prompt_type::PromptType;
@@ -50,7 +29,6 @@ use crate::features::FeatureFlag;
 use crate::network::{NetworkStatusEvent, NetworkStatusKind};
 use crate::pane_group::TerminalViewResources;
 use crate::persistence::ModelEvent;
-use crate::server::server_api::ServerApiProvider;
 use crate::terminal::cli_agent_sessions::{
     CLIAgentInputState, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
 };
@@ -59,12 +37,9 @@ use crate::terminal::session_settings::{SessionSettings, SessionSettingsChangedE
 use crate::terminal::shared_session::manager::Manager;
 use crate::terminal::shared_session::permissions_manager::SessionPermissionsManager;
 use crate::terminal::shared_session::presence_manager::PresenceManager;
-use crate::terminal::shared_session::replay_agent_conversations::reconstruct_response_events_from_conversations;
 use crate::terminal::shared_session::settings::SharedSessionSettings;
 use crate::terminal::shared_session::shared_handlers::{
-    RemoteUpdateGuard, apply_auto_approve_agent_actions_update, apply_cli_agent_state_update,
-    apply_input_mode_update, apply_selected_agent_model_update, apply_selected_conversation_update,
-    build_selected_conversation_update,
+    RemoteUpdateGuard, apply_cli_agent_state_update,
 };
 use crate::terminal::shared_session::sharer::network::{
     Network, NetworkEvent, failed_to_add_guests_user_error,
@@ -74,194 +49,21 @@ use crate::terminal::shared_session::{
     SharedSessionActionSource, SharedSessionScrollbackType, SharedSessionSource,
     SharedSessionStatus, max_session_size,
 };
-use crate::terminal::view::{ConversationRestorationInNewPaneType, Event as TerminalViewEvent};
+use crate::terminal::view::Event as TerminalViewEvent;
 use crate::terminal::writeable_pty::terminal_manager_util::wire_up_remote_server_controller_with_view;
 use crate::terminal::{TerminalManager as TerminalManagerTrait, TerminalModel, TerminalView};
 use crate::view_components::ToastFlavor;
 #[cfg(not(any(test, feature = "integration_tests")))]
-use crate::workspaces::user_workspaces::TeamScope;
-use crate::workspaces::user_workspaces::{ResolvedTeamScope, UserWorkspaces};
+use crate::workspaces::user_workspaces::{ResolvedTeamScope, TeamScope, UserWorkspaces};
 
 const ACL_UPDATE_FAILURE_RESPONSE: &str = "Something went wrong. Please try again.";
-
-/// Whether the given CRDT operation should be dropped when broadcasting
-/// sharer input to viewers. In ambient agent sessions the sharer is a
-/// headless worker — forwarding its selection ops would produce a phantom
-/// cursor on the viewer side. Content ops (Edit / Undo) are kept so the
-/// buffer stays in sync.
-fn should_skip_sharer_op(is_ambient_session: bool, op: &CrdtOperation) -> bool {
-    is_ambient_session && matches!(op, CrdtOperation::UpdateSelections(_))
-}
-
-/// Decides whether a no-token agent prompt should be honored against a retained
-/// environment-setup-failure debug session, via the REMOTE-2661
-/// `setupFailureDebugAuthorization` server callback. The sharer cannot authenticate the
-/// participant itself, so anything short of an explicit `Ok(true)` rejects the prompt —
-/// deliberately no local fallback.
-async fn is_setup_failure_debug_prompt_authorized(
-    ai_client: &Arc<dyn crate::server::server_api::ai::AIClient>,
-    task_id: crate::ai::ambient_agents::AmbientAgentTaskId,
-    participant_firebase_uid: Option<crate::auth::UserUid>,
-    workload_token: Option<String>,
-) -> bool {
-    let (Some(participant_firebase_uid), Some(workload_token)) =
-        (participant_firebase_uid, workload_token)
-    else {
-        return false;
-    };
-    ai_client
-        .setup_failure_debug_authorization(
-            task_id,
-            workload_token,
-            participant_firebase_uid.as_string(),
-        )
-        .await
-        .unwrap_or(false)
-}
-
-/// Honors an already-authorized agent prompt. Callers must have already checked that
-/// `participant_id` may submit this prompt. Routes to exactly one of three destinations:
-/// - A live CLI-harness PTY, when one is already running for this pane.
-/// - `PendingCliHarnessPromptQueue`, when this pane's task is configured for (registered
-///   against) a third-party CLI harness whose session hasn't started a live PTY yet. This must
-///   never fall through to the Oz path below: a 3rd-party-harness task has no local
-///   `AIConversation` representation, so doing so would spawn a wrong, native "canonical"
-///   conversation for the run (see `PendingCliHarnessPromptQueue`'s doc comment).
-/// - The Oz harness, via `BlocklistAIController`, for every other (genuinely native) case.
-fn accept_agent_prompt(
-    terminal_view: &ViewHandle<TerminalView>,
-    request: AgentPromptRequest,
-    participant_id: ParticipantId,
-    ctx: &mut AppContext,
-) {
-    let terminal_view_id = terminal_view.id();
-    let has_active_cli_agent = CLIAgentSessionsModel::as_ref(ctx)
-        .session(terminal_view_id)
-        .is_some();
-    if has_active_cli_agent {
-        log::info!(
-            "event=prompt_routed terminal_id={terminal_view_id:?} participant_id={participant_id} destination=live_cli",
-        );
-        // Reuse the rich input submit pipeline so agent-specific
-        // strategies are applied. Bypasses the rich-input-UI side effects
-        // (telemetry, draft clear, editor buffer clear, pending-image consumption).
-        terminal_view.update(ctx, |view, ctx| {
-            view.submit_text_to_cli_agent_pty(request.prompt.clone(), ctx);
-        });
-        return;
-    }
-
-    // `register_cli_session` runs at harness setup time, before the harness process is
-    // launched (see its call site in `AgentDriver::subscribe_to_cli_agent_session_events`), so
-    // this is true independent of whether the CLI-harness session above has actually started a
-    // live PTY yet.
-    if let Some(task_id) =
-        LocalAgentTaskSyncModel::as_ref(ctx).cli_harness_task_id_for_terminal_view(terminal_view_id)
-    {
-        log::info!(
-            "event=prompt_routed terminal_id={terminal_view_id:?} participant_id={participant_id} task_id={task_id} destination=pending_cli",
-        );
-        if !request.attachments.is_empty() {
-            log::warn!(
-                "accept_agent_prompt: dropping {} file attachment(s) from a shared-session \
-                 prompt queued for task {task_id}'s not-yet-started CLI-harness session; \
-                 attachment delivery to a CLI harness PTY is not supported",
-                request.attachments.len()
-            );
-        }
-        PendingCliHarnessPromptQueue::handle(ctx).update(ctx, |queue, _ctx| {
-            queue.queue(
-                task_id,
-                QueuedCliHarnessPrompt {
-                    prompt: request.prompt.clone(),
-                    participant_id: participant_id.clone(),
-                },
-            );
-        });
-        return;
-    }
-
-    // warp-server-injected follow-ups carry the query itself. Viewer-typed prompts and older
-    // relays leave it unset; those are attributed to the viewer from presence so the server
-    // never records them as the sharer's own input. A payload that does not decode is sent
-    // with an explicit unavailable origin and falls back to `prompt` + `attachments`.
-    let base = match request.user_query_b64.as_deref() {
-        Some(encoded) => BaseUserQuery::decode_b64(encoded)
-            .unwrap_or_else(|| BaseUserQuery::unattributed("user_query_unavailable")),
-        None => {
-            let presence = terminal_view
-                .as_ref(ctx)
-                .shared_session_presence_manager()
-                .map(|manager| manager.as_ref(ctx));
-            let profile =
-                presence.and_then(|presence| presence.participant_profile(&participant_id));
-            BaseUserQuery::for_viewer(profile)
-        }
-    };
-
-    // Execute the agent prompt in the Oz-harness case.
-    terminal_view.update(ctx, |view, ctx| {
-        // Restore the sharer's frozen visual state. The buffer is cleared by
-        // system_clear_buffer when SentRequest fires from
-        // execute_warp_agent_prompt_from_shared_session_injection.
-        view.input().update(ctx, |input, ctx| {
-            input.unfreeze_agent_input(false, ctx);
-        });
-
-        view.ai_controller().update(ctx, |ai_controller, ctx| {
-            log::info!(
-                "event=prompt_routed terminal_id={terminal_view_id:?} participant_id={participant_id} destination=native bound_conversation_id={:?}",
-                ai_controller.native_prompt_conversation_id(),
-            );
-            ai_controller.execute_warp_agent_prompt_from_shared_session_injection(
-                request.prompt.clone(),
-                request.server_conversation_token,
-                request.attachments.clone(),
-                participant_id.clone(),
-                Some(base),
-                ctx,
-            );
-        });
-    });
-}
 
 /// Configuration for constructing the GUI terminal surface.
 pub(crate) struct TerminalViewSurfaceConfig {
     pub(crate) resources: TerminalViewResources,
     pub(crate) model_event_sender: Option<SyncSender<ModelEvent>>,
     pub(crate) window_id: WindowId,
-    pub(crate) initial_input_config: Option<InputConfig>,
-    pub(crate) conversation_restoration: Option<ConversationRestorationInNewPaneType>,
-    pub(crate) has_conversation_restoration: bool,
-    pub(crate) is_historical: bool,
-    pub(crate) should_use_live_appearance: bool,
     pub(crate) has_restored_command_blocks: bool,
-}
-
-/// Resolves the block list used by the GUI `TerminalView` surface.
-pub(crate) fn terminal_view_restored_blocks(
-    restored_blocks: Option<&Vec<SerializedBlockListItem>>,
-    conversation_restoration: &Option<ConversationRestorationInNewPaneType>,
-) -> Option<Vec<SerializedBlockListItem>> {
-    restored_blocks
-        .filter(|blocks| !blocks.is_empty())
-        .cloned()
-        .or_else(|| match conversation_restoration {
-            Some(ConversationRestorationInNewPaneType::Historical { conversation, .. })
-            | Some(ConversationRestorationInNewPaneType::Forked { conversation, .. }) => {
-                Some(conversation.to_serialized_blocklist_items())
-            }
-            Some(ConversationRestorationInNewPaneType::Startup { conversations, .. }) => {
-                let mut items: Vec<_> = conversations
-                    .iter()
-                    .flat_map(|c| c.to_serialized_blocklist_items())
-                    .collect();
-                // Because there are multiple conversations that may have interleaved timestamps, we need to sort by start_ts
-                items.sort_by_key(|item| item.start_ts());
-                if items.is_empty() { None } else { Some(items) }
-            }
-            _ => None,
-        })
 }
 
 /// Creates the GUI terminal surface and its manager-owned post-wiring closure.
@@ -286,11 +88,6 @@ pub(crate) fn create_terminal_view_surface(
         resources,
         model_event_sender,
         window_id,
-        initial_input_config,
-        conversation_restoration,
-        has_conversation_restoration,
-        is_historical,
-        should_use_live_appearance,
         has_restored_command_blocks,
     } = config;
     let current_prompt = ctx.add_model(|ctx| {
@@ -312,10 +109,7 @@ pub(crate) fn create_terminal_view_surface(
             colors,
             model_event_sender,
             prompt_type.clone(),
-            initial_input_config,
-            conversation_restoration,
             Some(inactive_pty_reads_rx),
-            false,
             ctx,
         )
     });
@@ -326,17 +120,13 @@ pub(crate) fn create_terminal_view_surface(
                          view: &ViewHandle<TerminalView>,
                          ctx: &mut AppContext| {
             // Append the session restoration separator to the block list if there are any
-            // restored blocks (command blocks or AI conversations) to show.
-            let should_show_restoration_separator = (has_conversation_restoration
-                || has_restored_command_blocks)
-                && !should_use_live_appearance;
-
-            if should_show_restoration_separator {
+            // restored command blocks to show.
+            if has_restored_command_blocks {
                 terminal_manager
                     .model()
                     .lock()
                     .block_list_mut()
-                    .append_session_restoration_separator_to_block_list(is_historical);
+                    .append_session_restoration_separator_to_block_list(false);
             }
 
             // In unit tests, we know we aren't going to bootstrap a shell
@@ -438,308 +228,6 @@ fn wire_up_terminal_view_session_sharing(
 
     let sharer_remote_update_guard = RemoteUpdateGuard::new();
 
-    // Send model selection updates during session sharing
-    let session_sharer_for_models = session_sharer.clone();
-    let terminal_view_id = view.id();
-    let weak_view_for_models = view.downgrade();
-    let model_remote_update_guard = sharer_remote_update_guard.clone();
-    ctx.subscribe_to_model(&LLMPreferences::handle(ctx), move |_prefs, event, ctx| {
-        // Only react to agent mode LLM changes
-        if !matches!(event, LLMPreferencesEvent::UpdatedActiveAgentModeLLM) {
-            return;
-        }
-
-        if !model_remote_update_guard.should_broadcast() {
-            return;
-        }
-
-        if let Some(network) = session_sharer_for_models.borrow().as_ref() {
-            let Some(window_id) = weak_view_for_models.window_id(ctx) else {
-                return;
-            };
-            let scope = ResolvedTeamScope::from_scope(
-                &UserWorkspaces::as_ref(ctx).team_context_for_window(window_id),
-            );
-            let llm_prefs = LLMPreferences::as_ref(ctx);
-            let selected_model_id: String = llm_prefs
-                .get_active_base_model(&scope, ctx, Some(terminal_view_id))
-                .id
-                .clone()
-                .into();
-
-            // The send method will check if it actually changed and skip if not
-            network.update(ctx, |network, _| {
-                network.send_universal_developer_input_context_update(
-                    UniversalDeveloperInputContextUpdate {
-                        selected_model: Some(SelectedAgentModel::new(selected_model_id)),
-                        ..Default::default()
-                    },
-                )
-            });
-        }
-    });
-
-    // Send input mode updates during session sharing.
-    // When AgentView is enabled, we only send updates when in an active agent view.
-    // For ambient agent sessions, input mode is controlled locally, so we skip sending updates.
-    let session_sharer_for_input_mode = session_sharer.clone();
-    let ai_input_model = view.as_ref(ctx).ai_input_model().clone();
-    let agent_view_controller_for_input_mode = view.as_ref(ctx).agent_view_controller().clone();
-    let model_for_input_mode = model.clone();
-    let input_mode_remote_update_guard = sharer_remote_update_guard.clone();
-    ctx.subscribe_to_model(&ai_input_model, move |_, event, ctx| {
-        if !input_mode_remote_update_guard.should_broadcast() {
-            return;
-        }
-
-        // In ambient agent sessions, input mode is controlled locally.
-        if model_for_input_mode
-            .lock()
-            .is_shared_ambient_agent_session()
-        {
-            return;
-        }
-
-        // When AgentView is enabled, only send input mode updates when in an active agent view.
-        if FeatureFlag::AgentView.is_enabled()
-            && !agent_view_controller_for_input_mode.as_ref(ctx).is_active()
-        {
-            return;
-        }
-
-        let config = event.updated_config();
-        if let Some(network) = session_sharer_for_input_mode.borrow().as_ref() {
-            // The send method will check if it actually changed and skip if not
-            network.update(ctx, |network, _| {
-                network.send_universal_developer_input_context_update(
-                    UniversalDeveloperInputContextUpdate {
-                        input_mode: Some((*config).into()),
-                        ..Default::default()
-                    },
-                )
-            });
-        }
-    });
-
-    let agent_view_controller = view.as_ref(ctx).agent_view_controller().clone();
-    let active_session = view.as_ref(ctx).active_session().clone();
-    ActiveAgentViewsModel::handle(ctx).update(ctx, |model, ctx| {
-        model.register_agent_view_controller(
-            &agent_view_controller,
-            &active_session,
-            terminal_view_id,
-            ctx,
-        );
-    });
-
-    let ai_context_model = view.as_ref(ctx).ai_context_model().clone();
-
-    // Send selected conversation updates during session sharing.
-    if FeatureFlag::AgentView.is_enabled() {
-        // When agent view is enabled, we listen to the agent view controller
-        // as the authoritative source for which conversation is selected.
-        let session_sharer_for_conversation = session_sharer.clone();
-        let ai_context_model_for_conversation = ai_context_model.clone();
-        let conversation_remote_update_guard = sharer_remote_update_guard.clone();
-        ctx.subscribe_to_model(
-            &agent_view_controller,
-            move |agent_view_controller, event, ctx| match event {
-                AgentViewControllerEvent::EnteredAgentView { .. } => {
-                    if conversation_remote_update_guard.should_broadcast() {
-                        TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
-                            &session_sharer_for_conversation,
-                            &agent_view_controller,
-                            &ai_context_model_for_conversation,
-                            ctx,
-                        );
-                    }
-                }
-                AgentViewControllerEvent::ExitedAgentView {
-                    origin: _,
-                    final_exchange_count: _,
-                    ..
-                } => {
-                    if conversation_remote_update_guard.should_broadcast() {
-                        TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
-                            &session_sharer_for_conversation,
-                            &agent_view_controller,
-                            &ai_context_model_for_conversation,
-                            ctx,
-                        );
-                    }
-                }
-                AgentViewControllerEvent::ExitConfirmed { .. } => {}
-            },
-        );
-    } else {
-        // When agent view is disabled, we fallback to the legacy behavior
-        // of listening for pending query state changes to know which conversation is selected.
-        let session_sharer_for_conversation = session_sharer.clone();
-        let agent_view_controller_for_conversation = agent_view_controller.clone();
-        let conversation_remote_update_guard = sharer_remote_update_guard.clone();
-        ctx.subscribe_to_model(&ai_context_model, move |ai_context_model, event, ctx| {
-            if !matches!(event, BlocklistAIContextEvent::PendingQueryStateUpdated) {
-                return;
-            }
-
-            if !conversation_remote_update_guard.should_broadcast() {
-                return;
-            }
-
-            TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
-                &session_sharer_for_conversation,
-                &agent_view_controller_for_conversation,
-                &ai_context_model,
-                ctx,
-            );
-        });
-    }
-    // Also send after a request is submitted so viewers stay pinned to the intended conversation
-    let session_sharer_for_sent_request = session_sharer.clone();
-    let agent_view_controller_for_sent_request = agent_view_controller.clone();
-    let ai_context_model_for_sent_request = ai_context_model.clone();
-    let ai_controller_for_sent_request = view.as_ref(ctx).ai_controller().clone();
-    ctx.subscribe_to_model(&ai_controller_for_sent_request, move |_, event, ctx| {
-        if let BlocklistAIControllerEvent::SentRequest { .. } = event {
-            TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
-                &session_sharer_for_sent_request,
-                &agent_view_controller_for_sent_request,
-                &ai_context_model_for_sent_request,
-                ctx,
-            );
-        }
-    });
-    // Finally, when the server assigns a token, resend with the concrete token,
-    // & when the user toggles auto-approve, fan out an update.
-    let session_sharer_for_stream_init = session_sharer.clone();
-    let view_id_for_stream_init = view.id();
-    let weak_view_for_stream_init = view.downgrade();
-    let auto_approve_remote_update_guard = sharer_remote_update_guard.clone();
-    ctx.subscribe_to_model(
-        &BlocklistAIHistoryModel::handle(ctx),
-        move |_, event, ctx| {
-            match event {
-                BlocklistAIHistoryEvent::UpdatedStreamingExchange {
-                    terminal_surface_id,
-                    conversation_id,
-                    ..
-                } => {
-                    if *terminal_surface_id != view_id_for_stream_init {
-                        return;
-                    }
-
-                    let Some(view) = weak_view_for_stream_init.upgrade(ctx) else {
-                        return;
-                    };
-                    let ai_context_model = view.as_ref(ctx).ai_context_model().clone();
-                    let agent_view_controller = view.as_ref(ctx).agent_view_controller().clone();
-
-                    let history_model = BlocklistAIHistoryModel::handle(ctx);
-
-                    // if the conversation is not selected or does not have a token,
-                    // don't emit an update.
-                    if !ai_context_model
-                        .as_ref(ctx)
-                        .selected_conversation_id(ctx)
-                        .is_some_and(|sel| sel == *conversation_id)
-                    {
-                        return;
-                    }
-                    if history_model
-                        .as_ref(ctx)
-                        .conversation(conversation_id)
-                        .and_then(|c| c.server_conversation_token())
-                        .is_none()
-                    {
-                        return;
-                    }
-
-                    TerminalManager::<TerminalView>::send_selected_conversation_update_for_sharer(
-                        &session_sharer_for_stream_init,
-                        &agent_view_controller,
-                        &ai_context_model,
-                        ctx,
-                    );
-                }
-                BlocklistAIHistoryEvent::UpdatedAutoexecuteOverride {
-                    terminal_surface_id,
-                } => {
-                    if *terminal_surface_id != view_id_for_stream_init {
-                        return;
-                    }
-
-                    if !auto_approve_remote_update_guard.should_broadcast() {
-                        return;
-                    }
-
-                    let Some(view) = weak_view_for_stream_init.upgrade(ctx) else {
-                        return;
-                    };
-                    let ai_context_model = view.as_ref(ctx).ai_context_model().clone();
-
-                    if let Some(network) = session_sharer_for_stream_init.borrow().as_ref() {
-                        let auto_approve = ai_context_model
-                            .as_ref(ctx)
-                            .pending_query_autoexecute_override(ctx)
-                            .is_autoexecute_any_action();
-
-                        network.update(ctx, |network, _| {
-                            network.send_universal_developer_input_context_update(
-                                UniversalDeveloperInputContextUpdate {
-                                    auto_approve_agent_actions: Some(auto_approve),
-                                    ..Default::default()
-                                },
-                            );
-                        });
-                    }
-                }
-                // Upgrade a manual `User` share's sidecar `source_task_id`
-                // from `None` to `Some(_)` once the active conversation
-                // gets its `task_id`, so inherited child shares can
-                // discover the orchestrator task. Existing viewers stay
-                // on the old value (the protocol has no
-                // `UpdateSourceType` upstream message) until they
-                // reconnect.
-                BlocklistAIHistoryEvent::ConversationServerTokenAssigned {
-                    terminal_surface_id,
-                    conversation_id,
-                } => {
-                    if *terminal_surface_id != view_id_for_stream_init {
-                        return;
-                    }
-
-                    let Some(view) = weak_view_for_stream_init.upgrade(ctx) else {
-                        return;
-                    };
-
-                    let model = view.as_ref(ctx).model.clone();
-                    let needs_upgrade = {
-                        let model_lock = model.lock();
-                        model_lock.shared_session_source().is_some_and(|s| {
-                            matches!(s.source_type, SessionSourceType::User)
-                                && s.source_task_id.is_none()
-                        })
-                    };
-                    if !needs_upgrade {
-                        return;
-                    }
-
-                    let task_id = BlocklistAIHistoryModel::as_ref(ctx)
-                        .conversation(conversation_id)
-                        .and_then(|c| c.task_id());
-                    let Some(task_id) = task_id else {
-                        return;
-                    };
-
-                    model
-                        .lock()
-                        .set_shared_session_source_task_id(Some(task_id.to_string()));
-                }
-                _ => {}
-            }
-        },
-    );
-
     // Always wire up the model but check the flag when a share is attempted.
     TerminalManager::<TerminalView>::wire_up_session_sharer_with_view(
         view,
@@ -761,67 +249,6 @@ fn wire_up_terminal_view_session_sharing(
 }
 
 impl TerminalManager<TerminalView> {
-    /// Streams all historical agent conversations from this terminal to viewers.
-    /// This is called when starting a shared  session mid-conversation so that viewers
-    /// can see all conversation history and properly continue conversations.
-    fn stream_historical_agent_conversations(
-        terminal_view: &ViewHandle<TerminalView>,
-        model: &Arc<FairMutex<TerminalModel>>,
-        ctx: &mut AppContext,
-    ) {
-        // Get all conversations for this terminal view
-        // Any conversation could be continued during session sharing
-        let conversations: Vec<AIConversation> = BlocklistAIHistoryModel::as_ref(ctx)
-            .all_live_conversations_for_terminal_surface(terminal_view.id())
-            .filter(|conv| conv.exchange_count() > 0)
-            .cloned()
-            .collect();
-
-        if conversations.is_empty() {
-            return;
-        }
-
-        // Get the sharer's participant id to use for historical conversations
-        let sharer_id = terminal_view
-            .as_ref(ctx)
-            .shared_session_presence_manager()
-            .map(|manager| manager.as_ref(ctx).sharer_id());
-
-        model
-            .lock()
-            .send_agent_conversation_replay_started_for_shared_session();
-
-        // Reconstruct and send all conversations' messages as ResponseEvent objects
-        // Exchanges are sorted chronologically to handle interleaved conversations
-        // Historical events use the original conversation token, so no need to pass forked_from.
-        let events = reconstruct_response_events_from_conversations(&conversations);
-        for event in events {
-            model
-                .lock()
-                .send_agent_response_for_shared_session(&event, sharer_id.clone(), None);
-        }
-        model
-            .lock()
-            .send_agent_conversation_replay_ended_for_shared_session();
-    }
-
-    /// Send selected_conversation update to viewers based on current selection.
-    fn send_selected_conversation_update_for_sharer(
-        session_sharer: &Rc<RefCell<Option<ModelHandle<Network>>>>,
-        agent_view_controller: &ModelHandle<AgentViewController>,
-        ai_context_model: &ModelHandle<BlocklistAIContextModel>,
-        ctx: &mut AppContext,
-    ) {
-        if let Some(network) = session_sharer.borrow().as_ref()
-            && let Some(update) =
-                build_selected_conversation_update(agent_view_controller, ai_context_model, ctx)
-        {
-            network.update(ctx, |network, _| {
-                network.send_universal_developer_input_context_update(update)
-            });
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn start_sharing_session(
         terminal_view: ViewHandle<TerminalView>,
@@ -857,22 +284,6 @@ impl TerminalManager<TerminalView> {
             "trigger=terminal_view_start_sharing",
             ctx,
         );
-        if matches!(source.source_type, SessionSourceType::AmbientAgent { .. }) {
-            let terminal_view_id = terminal_view.id();
-            BlocklistAIHistoryModel::handle(ctx).update(ctx, |history, _ctx| {
-                history.mark_terminal_surface_as_ambient_agent_session_view(terminal_view_id);
-            });
-        }
-
-        // Snapshot the conversation the user has selected at click time so the
-        // share is linked to that run, even if selection drifts before the
-        // server confirms session creation.
-        let selected_conversation_id = terminal_view
-            .as_ref(ctx)
-            .ai_context_model()
-            .as_ref(ctx)
-            .selected_conversation_id(ctx);
-
         let active_prompt = if *SessionSettings::as_ref(ctx).honor_ps1 {
             ActivePrompt::PS1
         } else {
@@ -909,7 +320,6 @@ impl TerminalManager<TerminalView> {
                     ctx,
                 ));
             } else {
-                let input_config = terminal_view.as_ref(ctx).input_config(ctx);
                 let input_replica_id = terminal_view
                     .as_ref(ctx)
                     .input()
@@ -917,51 +327,6 @@ impl TerminalManager<TerminalView> {
                     .editor()
                     .as_ref(ctx)
                     .replica_id(ctx);
-                // Compute current auto-approve state from the AI context model
-                let auto_approve_agent_actions = terminal_view
-                    .as_ref(ctx)
-                    .ai_context_model()
-                    .as_ref(ctx)
-                    .pending_query_autoexecute_override(ctx)
-                    .is_autoexecute_any_action();
-
-                // Get selected conversation token to send in initial context
-                let agent_view_controller =
-                    terminal_view.as_ref(ctx).agent_view_controller().clone();
-                let context_model = terminal_view.as_ref(ctx).ai_context_model().clone();
-                let selected_conversation: Option<SelectedConversation> =
-                    build_selected_conversation_update(
-                        &agent_view_controller,
-                        &context_model,
-                        ctx,
-                    )
-                    .and_then(|update| update.selected_conversation);
-
-                let (
-                    long_running_command_agent_interaction_state,
-                    long_running_command_agent_interaction,
-                ) = {
-                    let model = model.lock();
-                    let active_block = model.block_list().active_block();
-                    if active_block.is_active_and_long_running() {
-                        let state = if active_block.is_agent_in_control() {
-                                LongRunningCommandAgentInteractionState::InControl
-                            } else if active_block.is_agent_tagged_in() {
-                                LongRunningCommandAgentInteractionState::TaggedIn
-                            } else {
-                                LongRunningCommandAgentInteractionState::NotInteracting
-                            };
-                        (
-                            Some(state),
-                            Some(LongRunningCommandAgentInteraction {
-                                block_id: active_block.id().clone().into(),
-                                state,
-                            }),
-                        )
-                    } else {
-                        (Some(LongRunningCommandAgentInteractionState::NotInteracting), None)
-                    }
-                };
 
                 // Include CLI agent session state in initial context so
                 // late-joining viewers see the footer immediately.
@@ -978,12 +343,12 @@ impl TerminalManager<TerminalView> {
                 };
 
                 let universal_developer_input_context = UniversalDeveloperInputContext {
-                    input_mode: Some(input_config.into()),
-                    selected_conversation,
-                    auto_approve_agent_actions: Some(auto_approve_agent_actions),
+                    input_mode: None,
+                    selected_conversation: None,
+                    auto_approve_agent_actions: None,
                     selected_model: None,
-                    long_running_command_agent_interaction_state,
-                    long_running_command_agent_interaction,
+                    long_running_command_agent_interaction_state: None,
+                    long_running_command_agent_interaction: None,
                     cli_agent_session,
                 };
 
@@ -1044,11 +409,6 @@ impl TerminalManager<TerminalView> {
                         source.source_type.clone(),
                         ctx,
                     );
-
-                    // Set the sharer's participant id on the AI controller for tracking query initiators
-                    view.ai_controller().update(ctx, |controller, _ctx| {
-                        controller.set_sharer_participant_id(sharer_id.clone());
-                    });
                 });
                 Self::log_shared_session_lifecycle(
                     &terminal_view,
@@ -1063,25 +423,13 @@ impl TerminalManager<TerminalView> {
                     manager.started_share(terminal_view.downgrade(), *session_id, window_id, ctx);
                 });
 
-                // Lifecycle event for downstream subscribers.
-                if let Some(conversation_id) = selected_conversation_id {
-                    BlocklistAIHistoryModel::handle(ctx).update(ctx, |_, ctx| {
-                        ctx.emit(BlocklistAIHistoryEvent::LocalSharedSessionEstablished {
-                            conversation_id,
-                            session_id: *session_id,
-                        });
-                    });
-                }
-
                 // Flush the initial input operations that the sharer performed
                 // in the latest buffer before the share was started.
-                let is_ambient = model.lock().is_shared_ambient_agent_session();
                 let init_input_ops: Vec<CrdtOperation> = terminal_view
                     .as_ref(ctx)
                     .input()
                     .as_ref(ctx)
                     .latest_buffer_operations()
-                    .filter(|op| !should_skip_sharer_op(is_ambient, op))
                     .cloned()
                     .collect();
                 if !init_input_ops.is_empty() {
@@ -1092,14 +440,6 @@ impl TerminalManager<TerminalView> {
                         );
                     });
                 }
-
-                // Stream historical agent conversations so viewers have conversation and task context.
-                if FeatureFlag::AgentSharedSessions.is_enabled() {
-                    Self::stream_historical_agent_conversations(&terminal_view, &model, ctx);
-                }
-
-                // `LocalAgentTaskSyncModel` fires the (task_id,
-                // session_id) link in response to the event emitted above.
             }
             NetworkEvent::FailedToCreateSharedSession {
                 reason,
@@ -1204,68 +544,15 @@ impl TerminalManager<TerminalView> {
             NetworkEvent::ControlActionRequested {
                 participant_id,
                 request_id,
-                action,
+                ..
             } => {
-                if !FeatureFlag::AgentSharedSessions.is_enabled() {
-                    return;
-                }
-
-                // Control actions injected via the server's conversation steering API are
-                // attributed to the sharer, who is never in its own viewer list, so they bypass
-                // the viewer role check just like injected agent prompts.
-                let mut is_sharer = false;
-                let viewer_role_opt = terminal_view
-                    .as_ref(ctx)
-                    .shared_session_presence_manager()
-                    .and_then(|manager| {
-                        let manager_ref = manager.as_ref(ctx);
-                        if manager_ref.sharer_id() == *participant_id {
-                            is_sharer = true;
-                            None
-                        } else {
-                            manager_ref.viewer_role(participant_id)
-                        }
-                    });
-
-                if !is_sharer {
-                    let viewer_is_executor = viewer_role_opt
-                        .map(|role| role.can_execute())
-                        .unwrap_or_else(|| {
-                            log::warn!(
-                                "Failed to get viewer's role during control action request for participant_id={participant_id} (not sharer)"
-                            );
-                            false
-                        });
-
-                    if !viewer_is_executor {
-                        network.update(ctx, |network, _ctx| {
-                            network.send_control_action_rejection(
-                                participant_id.clone(),
-                                request_id.clone(),
-                                ControlActionFailureReason::InsufficientPermissions,
-                            );
-                        });
-                        return;
-                    }
-                }
-
-                match action {
-                    ControlAction::CancelConversation {
-                        server_conversation_token,
-                    } => {
-                        let cancelled = terminal_view.update(ctx, |view, ctx| {
-                            view.handle_shared_session_cancel_action(
-                                *server_conversation_token,
-                                ctx,
-                            )
-                        });
-                        if !cancelled {
-                            log::info!(
-                                "event=control_action_ignored request_id={request_id:?} reason=no_turn_in_progress"
-                            );
-                        }
-                    }
-                }
+                network.update(ctx, |network, _ctx| {
+                    network.send_control_action_rejection(
+                        participant_id.clone(),
+                        request_id.clone(),
+                        ControlActionFailureReason::InsufficientPermissions,
+                    );
+                });
             }
             NetworkEvent::ParticipantListUpdated(participant_list) => {
                 let was_viewer_driven_sizing_eligible = terminal_view
@@ -1282,25 +569,17 @@ impl TerminalManager<TerminalView> {
                 // Check eligibility from the incoming participant list directly,
                 // since the presence manager processes new viewers asynchronously.
                 if was_viewer_driven_sizing_eligible {
-                    let is_ambient_agent = terminal_view
-                        .as_ref(ctx)
-                        .is_shared_session_for_ambient_agent();
-                    // We never want to reset back to the sharer size if we are a cloud agent,
-                    // since it was a default. Prefer to keep the viewer-set size for transcript
-                    // persistence.
-                    if !is_ambient_agent {
-                        let sharer_uid =
-                            participant_list.sharer.info.profile_data.firebase_uid.as_str();
-                        let still_eligible =
-                            PresenceManager::single_distinct_present_viewer_uid_from_viewers(
-                                participant_list.viewers.iter(),
-                            )
-                            .is_some_and(|viewer_uid| viewer_uid == sharer_uid);
-                        if !still_eligible {
-                            terminal_view.update(ctx, |view, ctx| {
-                                view.restore_pty_to_sharer_size(ctx);
-                            });
-                        }
+                    let sharer_uid =
+                        participant_list.sharer.info.profile_data.firebase_uid.as_str();
+                    let still_eligible =
+                        PresenceManager::single_distinct_present_viewer_uid_from_viewers(
+                            participant_list.viewers.iter(),
+                        )
+                        .is_some_and(|viewer_uid| viewer_uid == sharer_uid);
+                    if !still_eligible {
+                        terminal_view.update(ctx, |view, ctx| {
+                            view.restore_pty_to_sharer_size(ctx);
+                        });
                     }
                 }
 
@@ -1372,7 +651,6 @@ impl TerminalManager<TerminalView> {
                     view.input().update(ctx, |input, ctx| {
                         input.process_remote_edits(block_id, operations.clone(), ctx);
                     });
-                    emit_shared_session_viewer_input(view, ctx);
                 });
             }
             NetworkEvent::CommandExecutionRequested {
@@ -1432,7 +710,6 @@ impl TerminalManager<TerminalView> {
                             ctx,
                         );
                     });
-                    emit_shared_session_viewer_input(view, ctx);
                 });
             }
             NetworkEvent::WriteToPtyRequested { id, bytes } => {
@@ -1478,170 +755,18 @@ impl TerminalManager<TerminalView> {
 
                 terminal_view.update(ctx, |view, ctx| {
                     view.write_viewer_bytes_to_pty(bytes.clone(), ctx);
-                    emit_shared_session_viewer_input(view, ctx);
                 });
             }
             NetworkEvent::AgentPromptRequested {
-                id,
-                participant_id,
-                request,
+                id, participant_id, ..
             } => {
-                // Unconditional receipt log: recorded regardless of how this prompt is
-                // eventually routed or rejected below (feature-flag gate, permission checks,
-                // live PTY / PendingCliHarnessPromptQueue / Oz routing), so every received
-                // shared-session prompt is observable for diagnosing lost or misrouted prompts.
-                log::info!(
-                    "Received shared-session agent prompt request id={id:?} \
-                     participant_id={participant_id} terminal_id={:?} has_server_conversation_token={}",
-                    terminal_view.id(),
-                    request.server_conversation_token.is_some()
-                );
-
-                if !FeatureFlag::AgentSharedSessions.is_enabled() {
-                    log::info!(
-                        "event=prompt_rejected request_id={id:?} reason=agent_shared_sessions_disabled",
+                network.update(ctx, |network, _ctx| {
+                    network.send_agent_prompt_rejection(
+                        id.clone(),
+                        participant_id.clone(),
+                        AgentPromptFailureReason::InsufficientPermissions,
                     );
-                    return;
-                }
-
-                // Validate permissions for the participant that initiated the prompt.
-                // For viewers, we require Executor role. For the sharer, we allow the prompt
-                // even if they are not present in the viewer list.
-                let mut is_sharer = false;
-                let viewer_role_opt = terminal_view
-                    .as_ref(ctx)
-                    .shared_session_presence_manager()
-                    .and_then(|manager| {
-                        let manager_ref = manager.as_ref(ctx);
-                        if manager_ref.sharer_id() == *participant_id {
-                            is_sharer = true;
-                            None
-                        } else {
-                            manager_ref.viewer_role(participant_id)
-                        }
-                    });
-
-                if !is_sharer {
-                    let Some(viewer_role) = viewer_role_opt else {
-                        log::warn!(
-                            "Failed to get viewer's role during agent prompt request for participant_id={participant_id} (not sharer)"
-                        );
-                        network.update(ctx, |network, _ctx| {
-                            network.send_agent_prompt_rejection(
-                                id.clone(),
-                                participant_id.clone(),
-                                AgentPromptFailureReason::InsufficientPermissions,
-                            );
-                        });
-                        return;
-                    };
-
-                    if !viewer_role.can_execute() {
-                        network.update(ctx, |network, _ctx| {
-                            network.send_agent_prompt_rejection(
-                                id.clone(),
-                                participant_id.clone(),
-                                AgentPromptFailureReason::InsufficientPermissions,
-                            );
-                        });
-                        return;
-                    }
-
-                    // Reject the prompt if AI is disabled on the sharer's machine.
-                    // TODO(APP-2894): We should create a failure variant that better matches the error.
-                    if !crate::settings::ai::AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
-                        network.update(ctx, |network, _ctx| {
-                            network.send_agent_prompt_rejection(
-                                id.clone(),
-                                participant_id.clone(),
-                                AgentPromptFailureReason::InvalidConversation,
-                            );
-                        });
-                        return;
-                    }
-
-                    // REMOTE-2661: a no-token prompt is how a debug conversation bootstraps
-                    // into a retained setup-failure session. The sharer only knows the
-                    // participant's firebase_uid from presence, not a credential, so this must
-                    // be authorized by the server before being honored.
-                    if request.server_conversation_token.is_none() {
-                        let task_id = model.lock().ambient_agent_task_id().filter(|task_id| {
-                            AgentConversationsModel::as_ref(ctx)
-                                .get_task_data(task_id)
-                                .is_some_and(|task| task.is_setup_failure_debug_session_open())
-                        });
-                        if let Some(task_id) = task_id {
-                            let participant_firebase_uid = terminal_view
-                                .as_ref(ctx)
-                                .shared_session_presence_manager()
-                                .and_then(|manager| {
-                                    manager.as_ref(ctx).viewer_firebase_uid(participant_id)
-                                });
-                            let Some(participant_firebase_uid) = participant_firebase_uid else {
-                                log::warn!(
-                                    "Rejecting a no-token agent prompt (REMOTE-2661): participant_id={participant_id} has no resolvable firebase_uid to authorize"
-                                );
-                                network.update(ctx, |network, _ctx| {
-                                    network.send_agent_prompt_rejection(
-                                        id.clone(),
-                                        participant_id.clone(),
-                                        AgentPromptFailureReason::InsufficientPermissions,
-                                    );
-                                });
-                                return;
-                            };
-
-                            let ai_client = ServerApiProvider::as_ref(ctx).get_ai_client();
-                            let id = id.clone();
-                            let participant_id = participant_id.clone();
-                            let request = request.clone();
-                            let terminal_view = terminal_view.clone();
-
-                            network.update(ctx, move |_network, ctx| {
-                                ctx.spawn(
-                                    async move {
-                                        let workload_token =
-                                            warp_isolation_platform::issue_workload_token(Some(
-                                                std::time::Duration::from_secs(60),
-                                            ))
-                                            .await
-                                            .map(|issued| issued.token)
-                                            .ok();
-                                        is_setup_failure_debug_prompt_authorized(
-                                            &ai_client,
-                                            task_id,
-                                            Some(participant_firebase_uid),
-                                            workload_token,
-                                        )
-                                        .await
-                                    },
-                                    move |network, authorized, ctx| {
-                                        if authorized {
-                                            accept_agent_prompt(
-                                                &terminal_view,
-                                                request,
-                                                participant_id,
-                                                ctx,
-                                            );
-                                        } else {
-                                            log::warn!(
-                                                "Rejecting a no-token agent prompt while retaining a setup-failed run (REMOTE-2661): server denied authorization or the call failed"
-                                            );
-                                            network.send_agent_prompt_rejection(
-                                                id,
-                                                participant_id,
-                                                AgentPromptFailureReason::InsufficientPermissions,
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                            return;
-                        }
-                    }
-                }
-
-                accept_agent_prompt(&terminal_view, request.clone(), participant_id.clone(), ctx);
+                });
             }
             NetworkEvent::LinkAccessLevelUpdateResponse { response } => {
                 terminal_view.update(ctx, |view, ctx| match response {
@@ -1740,42 +865,6 @@ impl TerminalManager<TerminalView> {
             NetworkEvent::UniversalDeveloperInputContextUpdated(context_update) => {
                 let active_remote_update = sharer_remote_update_guard.start_remote_update();
 
-                if let Some(ref model) = context_update.selected_model {
-                    let terminal_view_id = terminal_view.id();
-                    let weak_view_handle = terminal_view.downgrade();
-
-                    // Update LLMPreferences to match the selected model received from the server.
-                    apply_selected_agent_model_update(
-                        &weak_view_handle,
-                        terminal_view_id,
-                        model,
-                        &active_remote_update,
-                        ctx,
-                    );
-                }
-                if let Some(ref input_mode) = context_update.input_mode {
-                    let weak_view_handle = terminal_view.downgrade();
-                    apply_input_mode_update(&weak_view_handle, input_mode, &active_remote_update, ctx);
-                }
-                if let Some(ref selected_conversation) = context_update.selected_conversation {
-                    let weak_view_handle = terminal_view.downgrade();
-                    apply_selected_conversation_update(
-                        &weak_view_handle,
-                        selected_conversation,
-                        &active_remote_update,
-                        ctx,
-                    );
-                }
-                if let Some(auto_approve) = context_update.auto_approve_agent_actions {
-                    let weak_view_handle = terminal_view.downgrade();
-                    apply_auto_approve_agent_actions_update(
-                        &weak_view_handle,
-                        auto_approve,
-                        &active_remote_update,
-                        ctx,
-                    );
-                }
-
                 // Apply CLI agent rich input state from the viewer.
                 if let Some(ref cli_agent_session) = context_update.cli_agent_session {
                     let weak_view_handle = terminal_view.downgrade();
@@ -1785,34 +874,6 @@ impl TerminalManager<TerminalView> {
                         &active_remote_update,
                         ctx,
                     );
-                }
-
-                // Only apply agent control / tagged-in updates if there is an active long-running command.
-                if model
-                    .lock()
-                    .block_list()
-                    .active_block()
-                    .is_active_and_long_running()
-                {
-                    if let Some(interaction) =
-                        context_update.long_running_command_agent_interaction.clone()
-                    {
-                        terminal_view.update(ctx, |view, ctx| {
-                            view.apply_long_running_command_agent_interaction(interaction, ctx);
-                        });
-                    } else if let Some(interaction_state) =
-                        context_update.long_running_command_agent_interaction_state
-                    {
-                        // TODO (roland): this is kept around for backward compatibility. Remove after 6 weeks (around Jul 23, 2026) 
-                        // once clients have updated to use context_update.long_running_command_agent_interaction above
-                        terminal_view.update(ctx, |view, ctx| {
-                            view.apply_long_running_command_agent_interaction_state(
-                                interaction_state,
-                                None,
-                                ctx,
-                            );
-                        });
-                    }
                 }
             }
         });
@@ -1930,14 +991,7 @@ impl TerminalManager<TerminalView> {
         let session_sharer = shared_session_model.clone();
         let model = model.clone();
 
-        let is_ambient_agent = FeatureFlag::AgentSharedSessions.is_enabled()
-            && AppExecutionMode::as_ref(ctx).is_autonomous();
-        // TODO(ben): This is a very suboptimal way of exposing this; lifetime should be a user-visible option.
-        let session_lifetime = if is_ambient_agent {
-            Lifetime::Lingering
-        } else {
-            Lifetime::Ephemeral
-        };
+        let session_lifetime = Lifetime::Ephemeral;
 
         // Clone before the subscribe_to_view closure moves the original.
         let sharer_remote_update_guard_for_cli = sharer_remote_update_guard.clone();
@@ -2062,17 +1116,12 @@ impl TerminalManager<TerminalView> {
                     return;
                 }
 
-                let is_ambient = model.lock().is_shared_ambient_agent_session();
-                let filtered: Vec<_> = operations
-                    .iter()
-                    .filter(|op| !should_skip_sharer_op(is_ambient, op))
-                    .collect();
-                if filtered.is_empty() {
+                if operations.is_empty() {
                     return;
                 }
                 if let Some(network) = session_sharer.borrow().as_ref() {
                     network.update(ctx, |network, _| {
-                        network.send_input_update(block_id, filtered.into_iter());
+                        network.send_input_update(block_id, operations.iter());
                     });
                 }
             }
@@ -2087,33 +1136,6 @@ impl TerminalManager<TerminalView> {
                 if let Some(network) = session_sharer.borrow().as_ref() {
                     network.update(ctx, |network, _| {
                         network.send_team_permission_update(*role, team_uid.clone());
-                    });
-                }
-            }
-            TerminalViewEvent::LongRunningCommandAgentInteractionStateChanged {
-                state,
-                block_id,
-            } => {
-                if !sharer_remote_update_guard.should_broadcast() {
-                    return;
-                }
-
-                if let Some(network) = session_sharer.borrow().as_ref() {
-                    let interaction =
-                        block_id
-                            .clone()
-                            .map(|block_id| LongRunningCommandAgentInteraction {
-                                block_id: block_id.into(),
-                                state: *state,
-                            });
-                    network.update(ctx, |network, _| {
-                        network.send_universal_developer_input_context_update(
-                            UniversalDeveloperInputContextUpdate {
-                                long_running_command_agent_interaction_state: Some(*state),
-                                long_running_command_agent_interaction: interaction,
-                                ..Default::default()
-                            },
-                        )
                     });
                 }
             }
@@ -2284,19 +1306,6 @@ impl TerminalManagerTrait for TerminalManager<TerminalView> {
     }
 }
 
-/// Reports viewer input on a cloud agent's shared session so the agent driver can treat someone
-/// debugging in the session as activity.
-///
-/// Scoped to those sessions because a cloud agent's sharer is a process that can hold the session
-/// open on the strength of this signal. Ordinary shared sessions have no consumer for it, and
-/// these fire at keystroke frequency.
-fn emit_shared_session_viewer_input(view: &TerminalView, ctx: &mut ViewContext<TerminalView>) {
-    if !view.model.lock().is_shared_ambient_agent_session() {
-        return;
-    }
-    ctx.emit(TerminalViewEvent::SharedSessionViewerInput);
-}
-
 /// Send a Shutdown event to each PTY's event loop and waits for the
 /// event loop to terminate.
 /// This is needed on Windows to ensure all OpenConsole processes are
@@ -2315,7 +1324,3 @@ pub fn shutdown_all_pty_event_loops(ctx: &mut AppContext) {
         })
     })
 }
-
-#[cfg(test)]
-#[path = "terminal_view_adaptor_tests.rs"]
-mod tests;
