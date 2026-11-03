@@ -2,7 +2,7 @@ pub mod docker_sandbox;
 pub mod terminal_manager;
 mod terminal_view_adaptor;
 
-pub use terminal_manager::{TerminalManager, get_shell_starter};
+pub use terminal_manager::TerminalManager;
 #[cfg(feature = "tui")]
 pub use terminal_manager::{TerminalManagerInit, TerminalSurfaceInit, TerminalSurfaceResult};
 #[cfg(windows)]
