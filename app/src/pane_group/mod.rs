@@ -2615,7 +2615,6 @@ impl PaneGroup {
                 session_id,
                 resources,
                 view_bounds.size(),
-                true, // enable_orchestration_polling (root orchestrator viewer)
                 ctx,
             );
 
@@ -4260,7 +4259,6 @@ impl PaneGroup {
         session_id: SessionId,
         resources: TerminalViewResources,
         initial_size: Vector2F,
-        enable_orchestration_polling: bool,
         ctx: &mut ViewContext<Self>,
     ) -> (
         ViewHandle<TerminalView>,
@@ -4272,7 +4270,6 @@ impl PaneGroup {
             resources,
             initial_size,
             window_id,
-            enable_orchestration_polling,
             ctx,
         );
         let viewer_manager = terminal_init.manager;
