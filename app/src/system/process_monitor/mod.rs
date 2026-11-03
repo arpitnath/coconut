@@ -5,6 +5,9 @@ mod details;
 mod format;
 mod history;
 mod network;
+mod ports;
+#[cfg(target_os = "macos")]
+mod ports_macos;
 mod rows;
 mod sample;
 #[cfg_attr(target_family = "wasm", path = "sampler_wasm.rs")]

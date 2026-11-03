@@ -11,8 +11,14 @@ fn finds_the_ports_this_process_listens_on() {
     let ipv6_port = ipv6.local_addr().unwrap().port();
 
     let ports = listening_ports(std::process::id());
-    assert!(ports.contains(&ListeningPort::new(IpAddr::V4(Ipv4Addr::LOCALHOST), ipv4_port)));
-    assert!(ports.contains(&ListeningPort::new(IpAddr::V6(Ipv6Addr::LOCALHOST), ipv6_port)));
+    assert!(ports.contains(&ListeningPort::new(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ipv4_port
+    )));
+    assert!(ports.contains(&ListeningPort::new(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ipv6_port
+    )));
 }
 
 #[test]

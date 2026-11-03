@@ -1,8 +1,7 @@
 //! Listening TCP ports, read from a process's open sockets through `libproc`.
 use std::ffi::{c_int, c_void};
-use std::mem;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::ptr;
+use std::{mem, ptr};
 
 use libc::{PROC_PIDLISTFDS, PROX_FDTYPE_SOCKET, proc_fdinfo, proc_pidfdinfo, proc_pidinfo};
 

@@ -7,6 +7,7 @@ use sysinfo::{Networks, Pid, Process, ProcessRefreshKind, ProcessesToUpdate, Sys
 
 use super::history::SystemTotals;
 use super::network::is_own_nettop;
+use super::ports::ListeningPort;
 use super::rows::{ProcessEntry, ProcessMetrics, describe_process};
 use super::sample::{MonitorSample, ProcessDetails, ThreadSample};
 
@@ -141,6 +142,7 @@ impl ProcessSampler {
                 .flatten(),
             name,
             subtitle,
+            ports: listening_ports(pid),
             metrics: ProcessMetrics {
                 cpu: process.cpu_usage(),
                 cpu_time_ms: process.accumulated_cpu_time(),
@@ -252,6 +254,16 @@ fn task_stats(_pid: Pid, process: &Process) -> TaskStats {
         threads: process.tasks().map_or(0, |tasks| tasks.len() as u32),
         footprint_bytes: None,
     }
+}
+
+#[cfg(target_os = "macos")]
+fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
+    super::ports_macos::listening_ports(pid.as_u32())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn listening_ports(_pid: Pid) -> Vec<ListeningPort> {
+    Vec::new()
 }
 
 #[cfg(test)]

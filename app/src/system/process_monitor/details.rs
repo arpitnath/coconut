@@ -136,6 +136,10 @@ fn add_process_section(
             appearance,
         ));
     }
+    for (index, port) in entry.ports.iter().enumerate() {
+        let label = if index == 0 { "Listening On" } else { "" };
+        column.add_child(render_spaced_field(label, port.to_string(), appearance));
+    }
 }
 
 fn add_resources_section(column: &mut Flex, entry: &ProcessEntry, appearance: &Appearance) {

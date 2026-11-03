@@ -4,9 +4,9 @@ use std::ops::Range;
 use warp_core::ui::color::blend::Blend;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warpui::elements::{
-    Align, Border, ConstrainedBox, Container, CrossAxisAlignment, Element, Empty, Expanded, Fill,
-    Flex, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Scrollable, ScrollableElement,
-    ScrollbarWidth, Shrinkable, Text, UniformList,
+    Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Element, Empty,
+    Expanded, Fill, Flex, Hoverable, MainAxisAlignment, MainAxisSize, ParentElement, Radius,
+    Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text, UniformList,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -14,6 +14,7 @@ use warpui::text_layout::ClipConfig;
 use warpui::{AppContext, SingletonEntity};
 
 use super::columns::ColumnId;
+use super::ports::port_badge;
 use super::rows::MonitorRow;
 use super::striped_rows::StripedRows;
 use super::{
@@ -26,6 +27,10 @@ const ROW_HEIGHT: f32 = 26.;
 const HEADER_HEIGHT: f32 = 28.;
 const CELL_PADDING: f32 = 12.;
 const INDENT_PER_LEVEL: f32 = 16.;
+const NAME_GAP: f32 = 8.;
+const BADGE_HORIZONTAL_PADDING: f32 = 6.;
+const BADGE_VERTICAL_PADDING: f32 = 1.;
+const BADGE_CORNER_RADIUS: f32 = 4.;
 
 impl ProcessMonitorView {
     pub(super) fn render_table(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -238,6 +243,24 @@ fn render_small_icon(icon: Icon, color: ThemeFill) -> Box<dyn Element> {
         .finish()
 }
 
+fn render_port_badge(text: String, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let label = Text::new_inline(
+        text,
+        appearance.monospace_font_family(),
+        value_font_size(appearance),
+    )
+    .with_color(theme.main_text_color(theme.background()).into())
+    .finish();
+    Container::new(label)
+        .with_horizontal_padding(BADGE_HORIZONTAL_PADDING)
+        .with_vertical_padding(BADGE_VERTICAL_PADDING)
+        .with_background(theme.accent_overlay())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(BADGE_CORNER_RADIUS)))
+        .with_margin_left(NAME_GAP)
+        .finish()
+}
+
 pub(super) fn value_font_size(appearance: &Appearance) -> f32 {
     appearance.ui_font_size() - 1.
 }
@@ -324,6 +347,9 @@ fn render_name_cell(
                 .with_clip(ClipConfig::end())
                 .finish(),
         );
+    if let Some(badge) = port_badge(&row.ports) {
+        name.add_child(render_port_badge(badge, appearance));
+    }
 
     let trailing = if row.is_collapsed {
         Some(format!("+{}", row.hidden_count))
@@ -340,7 +366,7 @@ fn render_name_cell(
                         .with_clip(ClipConfig::end())
                         .finish(),
                 )
-                .with_margin_left(8.)
+                .with_margin_left(NAME_GAP)
                 .finish(),
             )
             .finish(),

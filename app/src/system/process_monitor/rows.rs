@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::columns::{ColumnId, SortState};
 use super::format::{format_bytes, format_cpu_time, format_duration, format_rate};
 use super::network::HAS_PER_PROCESS_NETWORK;
+use super::ports::ListeningPort;
 
 const APP_NAME: &str = "Coconut";
 const TERMINAL_SERVER_NAME: &str = "Terminal Server";
@@ -81,6 +82,8 @@ pub struct ProcessEntry {
     pub name: String,
     /// A terminal tab, or the script an interpreter is running.
     pub subtitle: Option<String>,
+    /// Sorted, with no repeats.
+    pub ports: Vec<ListeningPort>,
     pub metrics: ProcessMetrics,
 }
 
@@ -98,6 +101,8 @@ pub struct MonitorRow {
     pub depth: usize,
     pub name: String,
     pub subtitle: Option<String>,
+    /// Listening port numbers, sorted, with no repeats.
+    pub ports: Vec<u16>,
     pub metrics: ProcessMetrics,
     pub has_children: bool,
     pub is_collapsed: bool,
@@ -192,6 +197,13 @@ impl<'a> Tree<'a> {
         (metrics, count)
     }
 
+    fn collect_ports(&self, entry: &ProcessEntry, ports: &mut Vec<u16>) {
+        ports.extend(entry.ports.iter().map(|listening| listening.port));
+        for child in self.children.get(&entry.pid).into_iter().flatten() {
+            self.collect_ports(child, ports);
+        }
+    }
+
     fn displayed_metrics(&self, entry: &ProcessEntry) -> ProcessMetrics {
         if self.collapsed.contains(&entry.pid) {
             self.subtree(entry).0
@@ -233,11 +245,20 @@ impl<'a> Tree<'a> {
             } else {
                 (entry.metrics, 0)
             };
+            let mut ports = Vec::new();
+            if is_collapsed {
+                self.collect_ports(entry, &mut ports);
+            } else {
+                ports.extend(entry.ports.iter().map(|listening| listening.port));
+            }
+            ports.sort_unstable();
+            ports.dedup();
             rows.push(MonitorRow {
                 pid: entry.pid,
                 depth,
                 name: entry.name.clone(),
                 subtitle: entry.subtitle.clone(),
+                ports,
                 metrics,
                 has_children,
                 is_collapsed,

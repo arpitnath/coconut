@@ -1,9 +1,11 @@
 use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 
 use super::{
     ProcessEntry, ProcessMetrics, adjacent_pid, build_rows, describe_process, total_metrics,
 };
 use crate::system::process_monitor::columns::{ColumnId, MonitorTab, SortState};
+use crate::system::process_monitor::ports::ListeningPort;
 
 const MB: u64 = 1024 * 1024;
 
@@ -13,6 +15,7 @@ fn entry(pid: u32, parent: Option<u32>, name: &str, cpu: f32, memory_mb: u64) ->
         parent,
         name: name.to_string(),
         subtitle: None,
+        ports: Vec::new(),
         metrics: ProcessMetrics {
             cpu,
             memory_bytes: memory_mb * MB,
@@ -122,6 +125,27 @@ fn a_collapsed_group_has_run_as_long_as_its_oldest_process() {
 
     let group = rows.iter().find(|row| row.pid == 2).unwrap();
     assert_eq!(group.metrics.run_time_secs, 900);
+}
+
+#[test]
+fn a_collapsed_group_shows_the_ports_of_everything_inside_it() {
+    let local = |port| ListeningPort::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    let mut entries = tree();
+    entries[2].ports = vec![local(5173)];
+    entries[3].ports = vec![local(3000), local(9229)];
+    entries[4].ports = vec![local(8080)];
+
+    let expanded = build_rows(&entries, &HashSet::new(), SortState::new(ColumnId::Memory));
+    let node = expanded.iter().find(|row| row.pid == 4).unwrap();
+    assert_eq!(node.ports, vec![3000, 9229]);
+
+    let collapsed = build_rows(
+        &entries,
+        &HashSet::from([2]),
+        SortState::new(ColumnId::Memory),
+    );
+    let group = collapsed.iter().find(|row| row.pid == 2).unwrap();
+    assert_eq!(group.ports, vec![3000, 5173, 9229]);
 }
 
 #[test]
