@@ -28,7 +28,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) banner_button: MouseStateHandle,
     pub(super) banner_secondary_button: MouseStateHandle,
     pub(super) more_info_banner_button: MouseStateHandle,
-    pub(super) agent_management_view_button: MouseStateHandle,
     pub(super) process_monitor_button: MouseStateHandle,
     pub(super) agents_button: MouseStateHandle,
     pub(super) left_panel_icon: MouseStateHandle,
@@ -39,7 +38,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) header_dimming: MouseStateHandle,
     pub(super) right_panel_icon: MouseStateHandle,
     pub(super) notifications_mailbox: MouseStateHandle,
-    pub(super) session_config_tab_config_chip_close: MouseStateHandle,
     pub(super) tools_panel_icon: MouseStateHandle,
     pub(super) title_bar_search_bar: MouseStateHandle,
     pub(super) team_switcher_pill: MouseStateHandle,
@@ -66,18 +64,11 @@ pub struct WorkspaceState {
     pub is_agent_toolbar_editor_open: bool,
     pub is_header_toolbar_editor_open: bool,
     pub is_close_session_confirmation_dialog_open: bool,
-    pub is_rewind_confirmation_dialog_open: bool,
-    pub is_delete_conversation_confirmation_dialog_open: bool,
     pub is_native_quit_modal_open: bool,
-    pub is_suggested_agent_mode_workflow_modal_open: bool,
-    pub is_suggested_rule_modal_open: bool,
-    pub is_enable_auto_reload_modal_open: bool,
     pub is_notification_mailbox_open: bool,
-    pub is_agent_management_view_open: bool,
     pub is_process_monitor_open: bool,
     pub is_agents_panel_open: bool,
     pub is_agents_monitor_open: bool,
-    pub is_prompt_suggestions_unavailable_modal_open: bool,
     pub is_tab_config_params_modal_open: bool,
     pub is_session_config_modal_open: bool,
     pub is_new_worktree_modal_open: bool,
@@ -110,10 +101,6 @@ impl WorkspaceState {
             || self.is_agent_toolbar_editor_open
             || self.is_header_toolbar_editor_open
             || self.is_agent_management_popup_open
-            || self.is_suggested_rule_modal_open
-            || self.is_suggested_agent_mode_workflow_modal_open
-            || self.is_enable_auto_reload_modal_open
-            || self.is_prompt_suggestions_unavailable_modal_open
             || self.is_tab_config_params_modal_open
             || self.is_session_config_modal_open
             || self.is_new_worktree_modal_open
@@ -145,10 +132,6 @@ impl WorkspaceState {
         self.is_header_toolbar_editor_open = false;
         self.is_auth_override_modal_open = false;
         self.is_require_login_modal_open = false;
-        self.is_suggested_rule_modal_open = false;
-        self.is_suggested_agent_mode_workflow_modal_open = false;
-        self.is_enable_auto_reload_modal_open = false;
-        self.is_prompt_suggestions_unavailable_modal_open = false;
         self.is_tab_config_params_modal_open = false;
         self.is_session_config_modal_open = false;
         self.is_new_worktree_modal_open = false;
