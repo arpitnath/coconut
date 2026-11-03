@@ -37,7 +37,6 @@ use crate::FeatureFlag;
 use crate::terminal::cli_agent_sessions::notifications::AgentNotificationsModel;
 use crate::ui_components::agent_status::{ConversationStatus, StatusColorStyle};
 use crate::appearance::Appearance;
-use crate::cloud_object::model::generic_string_model::StringModel;
 use crate::code::editor::{add_color, remove_color};
 use crate::code::icon_from_file_path;
 use crate::context_chips::display_chip::GitLineChanges;
