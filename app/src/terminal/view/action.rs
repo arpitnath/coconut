@@ -2,7 +2,6 @@ use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use ai::skills::SkillReference;
 use command_corrections::Correction;
 use pathfinder_geometry::vector::Vector2F;
 use session_sharing_protocol::common::Role;
@@ -254,27 +253,12 @@ pub enum TerminalAction {
     ClearMarkedText,
     ShowInitializationBlock,
     ShowWarpifySettings,
-    /// Removes a pending attachment (image or file) by index in the unified list.
-    DeleteAttachment {
-        index: usize,
-    },
-    /// Opens a pending input attachment image in the workspace lightbox before
-    /// the attachment has been submitted with a user query.
-    OpenAttachmentLightbox {
-        index: usize,
-    },
     AttachFile,
     ToggleCodeReviewPane {
         entrypoint: CodeReviewPaneEntrypoint,
     },
     AddProjectAtCurrentDirectory,
-    OpenAddRulePane,
-    OpenRulesPane,
-    OpenEditSkillPane {
-        skill_reference: SkillReference,
-    },
     OpenBillingAndUsagePane,
-    OpenConversationsPalette,
     PickRepoToOpen,
     OpenFilesPalette {
         source: PaletteSource,
@@ -282,7 +266,6 @@ pub enum TerminalAction {
     DismissCodeToolbeltTooltip,
     /// Start a Language Server for the current working directory (if supported)
     StartLspServer,
-    OpenInlineHistoryMenu,
     AwsBedrockLoginBanner(AwsBedrockLoginBannerAction),
     AwsCliNotInstalledBanner(AwsCliNotInstalledBannerAction),
     /// Toggle PTY recording for this session.
@@ -475,23 +458,14 @@ impl fmt::Debug for TerminalAction {
             ClearMarkedText => write!(f, "ClearMarkedText"),
             ShowInitializationBlock => write!(f, "ShowInitializationBlock"),
             ShowWarpifySettings => write!(f, "ShowWarpifySettings"),
-            DeleteAttachment { index } => write!(f, "DeleteAttachment({index:?})"),
-            OpenAttachmentLightbox { index } => {
-                write!(f, "OpenAttachmentLightbox({index:?})")
-            }
             AttachFile => write!(f, "AttachFile"),
             ToggleCodeReviewPane { .. } => write!(f, "ToggleCodeReviewPane"),
             AddProjectAtCurrentDirectory => write!(f, "AddProjectAtCurrentDirectory"),
-            OpenAddRulePane => write!(f, "OpenAddRulePane"),
-            OpenRulesPane => write!(f, "OpenRulesPane"),
-            OpenEditSkillPane { .. } => write!(f, "OpenEditSkillPane"),
             OpenBillingAndUsagePane => write!(f, "OpenBillingAndUsagePane"),
-            OpenConversationsPalette => write!(f, "OpenConversationsPalette"),
             PickRepoToOpen => write!(f, "PickRepoToOpen"),
             OpenFilesPalette { .. } => write!(f, "OpenFilesPalette"),
             DismissCodeToolbeltTooltip => write!(f, "DismissCodeToolbeltTooltip"),
             StartLspServer => write!(f, "StartLspServer"),
-            OpenInlineHistoryMenu => write!(f, "OpenInlineHistoryMenu"),
             AwsBedrockLoginBanner(action) => write!(f, "AwsBedrockLoginBanner({action:?})"),
             AwsCliNotInstalledBanner(action) => write!(f, "AwsCliNotInstalledBanner({action:?})"),
             ToggleSessionRecording => write!(f, "ToggleSessionRecording"),
