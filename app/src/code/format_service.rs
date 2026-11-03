@@ -27,21 +27,11 @@ use crate::terminal::local_shell::LocalShellState;
 /// failure so a save is never held hostage.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// The project root a file belongs to: the persisted workspace root, else the detected
-/// repository root, else the file's own directory.
+/// The root a file's project tools are resolved from: the deepest project root containing the
+/// file, else its repository root, else the persisted workspace root, else its own directory.
+/// Tool configs live at the repository root in a monorepo, so a package-level workspace must
+/// never cut the lookup short.
 pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
-    if let Some(root) = PersistedWorkspace::as_ref(ctx).root_for_workspace(path) {
-        return Some(root.to_path_buf());
-    }
-    DetectedRepositories::as_ref(ctx)
-        .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-        .and_then(|root| PathBuf::try_from(root).ok())
-        .or_else(|| path.parent().map(Path::to_path_buf))
-}
-
-/// Root a language server for `path` runs in: the deepest root of a project that contains the
-/// file, otherwise the file's repository, otherwise [`project_root_for`].
-pub fn lsp_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
     let project_roots: Vec<PathBuf> = ProjectsModel::as_ref(ctx)
         .projects_by_last_opened()
         .into_iter()
@@ -53,7 +43,17 @@ pub fn lsp_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
     DetectedRepositories::as_ref(ctx)
         .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
         .and_then(|root| PathBuf::try_from(root).ok())
-        .or_else(|| project_root_for(path, ctx))
+        .or_else(|| {
+            PersistedWorkspace::as_ref(ctx)
+                .root_for_workspace(path)
+                .map(Path::to_path_buf)
+        })
+        .or_else(|| path.parent().map(Path::to_path_buf))
+}
+
+/// Root a language server for `path` runs in; the same resolution as [`project_root_for`].
+pub fn lsp_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
+    project_root_for(path, ctx)
 }
 
 /// A file's tools, with the project root and PATH they were resolved against.
