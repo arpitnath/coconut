@@ -105,7 +105,32 @@ fn header_toolbar_chip_selection_custom_without_code_review_reports_absent() {
     assert!(config.contains_item(&HeaderToolbarItemKind::TabsPanel));
     assert!(config.contains_item(&HeaderToolbarItemKind::ToolsPanel));
     assert!(config.contains_item(&HeaderToolbarItemKind::NotificationsMailbox));
-    assert!(!config.contains_item(&HeaderToolbarItemKind::AgentManagement));
+}
+
+#[test]
+fn header_toolbar_chip_selection_drops_removed_items_on_load() {
+    use settings_value::SettingsValue as _;
+
+    let expected = HeaderToolbarChipSelection::Custom {
+        left: vec![HeaderToolbarItemKind::TabsPanel],
+        right: vec![HeaderToolbarItemKind::CodeReview],
+    };
+
+    let stored = r#"{"Custom":{"left":["TabsPanel","AgentManagement"],"right":["CodeReview"]}}"#;
+    let from_storage: HeaderToolbarChipSelection = serde_json::from_str(stored).unwrap();
+    assert_eq!(from_storage, expected);
+
+    let file_value = serde_json::json!({
+        "custom": { "left": ["tabs_panel", "agent_management"], "right": ["code_review"] }
+    });
+    assert_eq!(
+        HeaderToolbarChipSelection::from_file_value(&file_value),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        HeaderToolbarChipSelection::from_file_value(&expected.to_file_value()),
+        Some(expected)
+    );
 }
 
 #[test]
