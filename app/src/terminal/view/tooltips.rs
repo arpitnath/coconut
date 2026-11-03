@@ -256,7 +256,7 @@ impl TerminalView {
             self.open_secret_tool_tip.is_some(),
             secret_redaction.should_redact_secret(),
         ) {
-            (true, true) => TooltipRedaction::SecretWillNotBeSentToLLMMessaging { secret_level },
+            (true, true) => TooltipRedaction::Secret { secret_level },
             (_, _) => TooltipRedaction::NoRedaction,
         };
         stack.add_positioned_overlay_child(

@@ -2,7 +2,7 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::icons::Icon as WarpIcon;
 use warp_core::ui::theme::color::internal_colors;
-use warp_core::ui::theme::{ColorScheme, Fill as WarpThemeFill, WarpTheme};
+use warp_core::ui::theme::{Fill as WarpThemeFill, WarpTheme};
 use warpui::elements::{
     ChildAnchor, ConstrainedBox, Container, CornerRadius, Element, OffsetPositioning, ParentAnchor,
     ParentElement, ParentOffsetBounds, Radius, Stack,
@@ -11,15 +11,6 @@ use warpui::elements::{
 use crate::terminal::CLIAgent;
 use crate::themes::theme::Fill as ThemeFill;
 use crate::ui_components::agent_status::{ConversationStatus, StatusColorStyle};
-
-/// Background color used for the Oz agent's circle when it is running in an ambient (cloud)
-/// run. Matches the Oz brand purple used in the cloud-mode design spec.
-const OZ_AMBIENT_BACKGROUND_COLOR: ColorU = ColorU {
-    r: 203,
-    g: 176,
-    b: 247,
-    a: 255,
-};
 
 // Sub-component size ratios, expressed as fractions of `total_size`. The brand circle is
 // ~76% wide and the status badge is ~57% wide, with the badge's bottom-right anchored at
@@ -130,13 +121,6 @@ pub(crate) enum IconWithStatusVariant {
     },
     /// A pre-built icon element on an overlay background.
     NeutralElement { icon_element: Box<dyn Element> },
-    /// A Warp agent conversation: monochrome Warp glyph and circle. Local conversations
-    /// use a foreground/background pair that flips for light and dark themes; ambient
-    /// (cloud) conversations retain the purple brand background and cloud status badge.
-    OzAgent {
-        status: Option<ConversationStatus>,
-        is_ambient: bool,
-    },
     /// A CLI agent icon on the agent's brand color background.
     CLIAgent {
         agent: CLIAgent,
@@ -207,24 +191,6 @@ pub(crate) fn render_icon_with_status_with_badge_style(
             internal_colors::fg_overlay_2(theme),
             total_size,
         ),
-        IconWithStatusVariant::OzAgent { status, is_ambient } => {
-            let (circle_background, glyph_color) = warp_agent_circle_colors(theme, is_ambient);
-            let circle = render_circle(
-                WarpIcon::Agent.to_warpui_icon(glyph_color).finish(),
-                circle_background,
-                total_size,
-            );
-            attach_status_overlay(
-                circle,
-                status.as_ref(),
-                is_ambient,
-                total_size,
-                overlay_extra_overhang_ratio,
-                badge_style,
-                theme,
-                status_container_background,
-            )
-        }
         IconWithStatusVariant::CLIAgent {
             agent,
             status,
@@ -267,19 +233,6 @@ pub(crate) fn render_icon_with_status_with_badge_style(
             theme,
             status_container_background,
         ),
-    }
-}
-
-fn warp_agent_circle_colors(theme: &WarpTheme, is_ambient: bool) -> (WarpThemeFill, WarpThemeFill) {
-    if is_ambient {
-        return (
-            ThemeFill::Solid(OZ_AMBIENT_BACKGROUND_COLOR),
-            WarpThemeFill::Solid(ColorU::black()),
-        );
-    }
-    match theme.inferred_color_scheme() {
-        ColorScheme::LightOnDark => (WarpThemeFill::black(), WarpThemeFill::white()),
-        ColorScheme::DarkOnLight => (WarpThemeFill::white(), WarpThemeFill::black()),
     }
 }
 
@@ -497,7 +450,3 @@ fn render_with_optional_status_badge(
         .with_height(total_size)
         .finish()
 }
-
-#[cfg(test)]
-#[path = "icon_with_status_tests.rs"]
-mod tests;
