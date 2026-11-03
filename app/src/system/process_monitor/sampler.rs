@@ -144,6 +144,7 @@ impl ProcessSampler {
             metrics: ProcessMetrics {
                 cpu: process.cpu_usage(),
                 cpu_time_ms: process.accumulated_cpu_time(),
+                run_time_secs: process.run_time(),
                 threads: stats.threads,
                 memory_bytes: stats.footprint_bytes.unwrap_or(process.memory()),
                 real_memory_bytes: process.memory(),

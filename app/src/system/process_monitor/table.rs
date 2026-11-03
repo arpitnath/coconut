@@ -64,6 +64,14 @@ impl ProcessMonitorView {
         .finish()
     }
 
+    /// Wide enough for the column's longest value, with a cell's padding either side.
+    fn column_width(&self, column: ColumnId) -> Option<f32> {
+        let value_width = self.value_widths.get(&column).copied().unwrap_or_default();
+        column
+            .width()
+            .map(|narrowest| narrowest.max(value_width + 2. * CELL_PADDING))
+    }
+
     fn render_header_cell(&self, column: ColumnId, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
         let surface = theme.surface_1();
@@ -129,7 +137,7 @@ impl ProcessMonitorView {
         })
         .finish();
 
-        match column.width() {
+        match self.column_width(column) {
             Some(width) => ConstrainedBox::new(cell).with_width(width).finish(),
             None => Expanded::new(1., cell).finish(),
         }
@@ -188,7 +196,7 @@ impl ProcessMonitorView {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center);
         for column in self.tab.columns() {
-            cells.add_child(match column.width() {
+            cells.add_child(match self.column_width(*column) {
                 Some(width) => render_number_cell(row.cell(*column), width, appearance),
                 None => render_name_cell(row, &mouse_states, appearance),
             });
@@ -230,12 +238,16 @@ fn render_small_icon(icon: Icon, color: ThemeFill) -> Box<dyn Element> {
         .finish()
 }
 
+pub(super) fn value_font_size(appearance: &Appearance) -> f32 {
+    appearance.ui_font_size() - 1.
+}
+
 fn render_number_cell(text: String, width: f32, appearance: &Appearance) -> Box<dyn Element> {
     let theme = appearance.theme();
     let text = Text::new_inline(
         text,
         appearance.monospace_font_family(),
-        appearance.ui_font_size() - 1.,
+        value_font_size(appearance),
     )
     .with_color(theme.main_text_color(theme.background()).into())
     .finish();

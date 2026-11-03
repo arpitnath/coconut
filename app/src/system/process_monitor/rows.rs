@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use super::columns::{ColumnId, SortState};
-use super::format::{format_bytes, format_cpu_time, format_rate};
+use super::format::{format_bytes, format_cpu_time, format_duration, format_rate};
 use super::network::HAS_PER_PROCESS_NETWORK;
 
 const APP_NAME: &str = "Coconut";
@@ -15,6 +15,7 @@ pub struct ProcessMetrics {
     /// Percent of one core.
     pub cpu: f32,
     pub cpu_time_ms: u64,
+    pub run_time_secs: u64,
     /// Zero when the platform does not report it.
     pub threads: u32,
     /// Physical footprint where available, otherwise resident memory.
@@ -35,6 +36,8 @@ impl ProcessMetrics {
     fn add(&mut self, other: &Self) {
         self.cpu += other.cpu;
         self.cpu_time_ms += other.cpu_time_ms;
+        // A group has been running as long as its oldest process.
+        self.run_time_secs = self.run_time_secs.max(other.run_time_secs);
         self.threads += other.threads;
         self.memory_bytes += other.memory_bytes;
         self.real_memory_bytes += other.real_memory_bytes;
@@ -53,6 +56,7 @@ impl ProcessMetrics {
         match column {
             ColumnId::Cpu => self.cpu.total_cmp(&other.cpu),
             ColumnId::CpuTime => self.cpu_time_ms.cmp(&other.cpu_time_ms),
+            ColumnId::RunTime => self.run_time_secs.cmp(&other.run_time_secs),
             ColumnId::Threads => self.threads.cmp(&other.threads),
             ColumnId::Memory => self.memory_bytes.cmp(&other.memory_bytes),
             ColumnId::RealMemory => self.real_memory_bytes.cmp(&other.real_memory_bytes),
@@ -121,6 +125,7 @@ impl MonitorRow {
             ColumnId::ProcessName => self.name.clone(),
             ColumnId::Cpu => format!("{:.1}", metrics.cpu),
             ColumnId::CpuTime => format_cpu_time(metrics.cpu_time_ms),
+            ColumnId::RunTime => format_duration(metrics.run_time_secs),
             ColumnId::Threads if metrics.threads == 0 => UNAVAILABLE.to_string(),
             ColumnId::Threads => metrics.threads.to_string(),
             ColumnId::Pid => self.pid.to_string(),

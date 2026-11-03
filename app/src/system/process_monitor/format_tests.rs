@@ -1,4 +1,4 @@
-use super::{format_bytes, format_cpu_time, format_rate, format_run_time};
+use super::{format_bytes, format_cpu_time, format_duration, format_rate};
 
 const MB: u64 = 1024 * 1024;
 
@@ -12,15 +12,19 @@ fn formats_bytes_and_rates() {
 }
 
 #[test]
-fn formats_cpu_time() {
-    assert_eq!(format_cpu_time(0), "0:00.00");
-    assert_eq!(format_cpu_time(83_450), "1:23.45");
-    assert_eq!(format_cpu_time(3_725_000), "1:02:05.00");
+fn formats_durations_from_the_largest_unit() {
+    assert_eq!(format_duration(0), "0s");
+    assert_eq!(format_duration(45), "45s");
+    assert_eq!(format_duration(225), "3m 45s");
+    assert_eq!(format_duration(3_605), "1h 0m 5s");
+    assert_eq!(format_duration(93_825), "1d 2h 3m 45s");
+    assert_eq!(format_duration(31 * 86_400), "1mo 1d 0h 0m 0s");
+    assert_eq!(format_duration(365 * 86_400 + 61), "1y 0mo 0d 0h 1m 1s");
 }
 
 #[test]
-fn formats_run_time() {
-    assert_eq!(format_run_time(59), "0m 59s");
-    assert_eq!(format_run_time(3_900), "1h 5m");
-    assert_eq!(format_run_time(90_000), "1d 1h");
+fn cpu_time_under_a_second_is_not_shown_as_zero() {
+    assert_eq!(format_cpu_time(0), "0s");
+    assert_eq!(format_cpu_time(110), "<1s");
+    assert_eq!(format_cpu_time(63_930), "1m 3s");
 }

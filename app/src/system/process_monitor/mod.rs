@@ -44,6 +44,7 @@ use self::rows::{
 use self::sample::MonitorSample;
 use self::sampler::ProcessSampler;
 use self::stop::{StopMode, stop_process};
+use self::table::value_font_size;
 use crate::appearance::Appearance;
 use crate::system::process_table::shell_labels;
 
@@ -123,6 +124,8 @@ pub struct ProcessMonitorView {
     sample: MonitorSample,
     app_totals: ProcessMetrics,
     rows: Vec<MonitorRow>,
+    /// The widest value in each of the current tab's columns, in pixels.
+    value_widths: HashMap<ColumnId, f32>,
     history: MonitorHistory,
     network: NetworkState,
     tab: MonitorTab,
@@ -151,6 +154,7 @@ impl ProcessMonitorView {
             sample: MonitorSample::default(),
             app_totals: ProcessMetrics::default(),
             rows: Vec::new(),
+            value_widths: HashMap::new(),
             history: MonitorHistory::default(),
             network: NetworkState::default(),
             tab: MonitorTab::Cpu,
@@ -275,6 +279,7 @@ impl ProcessMonitorView {
 
     fn rebuild_rows(&mut self, ctx: &mut ViewContext<Self>) {
         self.rows = build_rows(&self.sample.entries, &self.collapsed, self.sort());
+        self.measure_values(ctx);
 
         let live: HashSet<u32> = self.sample.entries.iter().map(|entry| entry.pid).collect();
         self.collapsed.retain(|pid| live.contains(pid));
@@ -289,6 +294,30 @@ impl ProcessMonitorView {
             self.pending_stop = None;
         }
         ctx.notify();
+    }
+
+    fn measure_values(&mut self, ctx: &ViewContext<Self>) {
+        let appearance = Appearance::as_ref(ctx);
+        // Values are monospaced, so every character is as wide as an `m`.
+        let char_width = ctx.font_cache().em_width(
+            appearance.monospace_font_family(),
+            value_font_size(appearance),
+        );
+        self.value_widths = self
+            .tab
+            .columns()
+            .iter()
+            .filter(|column| column.width().is_some())
+            .map(|column| {
+                let longest = self
+                    .rows
+                    .iter()
+                    .map(|row| row.cell(*column).chars().count())
+                    .max()
+                    .unwrap_or_default();
+                (*column, longest as f32 * char_width)
+            })
+            .collect();
     }
 
     /// `nettop` is only worth running while its numbers are on screen.

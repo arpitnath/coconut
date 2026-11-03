@@ -109,6 +109,22 @@ fn a_collapsed_group_hides_children_and_shows_their_totals() {
 }
 
 #[test]
+fn a_collapsed_group_has_run_as_long_as_its_oldest_process() {
+    let mut entries = tree();
+    for (entry, run_time_secs) in entries.iter_mut().zip([500, 400, 900, 30, 60]) {
+        entry.metrics.run_time_secs = run_time_secs;
+    }
+    let rows = build_rows(
+        &entries,
+        &HashSet::from([2]),
+        SortState::new(ColumnId::Memory),
+    );
+
+    let group = rows.iter().find(|row| row.pid == 2).unwrap();
+    assert_eq!(group.metrics.run_time_secs, 900);
+}
+
+#[test]
 fn a_collapsed_group_sorts_by_the_totals_it_shows() {
     let sort = SortState::new(ColumnId::Cpu);
     let entries = vec![

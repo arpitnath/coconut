@@ -26,6 +26,7 @@ impl MonitorTab {
                 ColumnId::ProcessName,
                 ColumnId::Cpu,
                 ColumnId::CpuTime,
+                ColumnId::RunTime,
                 ColumnId::Threads,
                 ColumnId::Pid,
             ],
@@ -72,6 +73,7 @@ pub enum ColumnId {
     ProcessName,
     Cpu,
     CpuTime,
+    RunTime,
     Threads,
     Pid,
     Memory,
@@ -93,6 +95,7 @@ impl ColumnId {
             Self::ProcessName => "Process Name",
             Self::Cpu => "% CPU",
             Self::CpuTime => "CPU Time",
+            Self::RunTime => "Running For",
             Self::Threads => "Threads",
             Self::Pid => "PID",
             Self::Memory => "Memory",
@@ -109,12 +112,13 @@ impl ColumnId {
         }
     }
 
-    /// `None` means the column takes the remaining width.
+    /// The narrowest the column gets; it widens to fit its values. `None` means the column takes
+    /// the remaining width.
     pub fn width(self) -> Option<f32> {
         match self {
             Self::ProcessName => None,
             Self::Pid | Self::Threads | Self::Cpu => Some(76.),
-            Self::CpuTime => Some(104.),
+            Self::CpuTime | Self::RunTime => Some(104.),
             Self::Memory
             | Self::RealMemory
             | Self::VirtualMemory

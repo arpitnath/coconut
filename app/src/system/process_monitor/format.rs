@@ -20,31 +20,37 @@ pub fn format_rate(bytes_per_second: u64) -> String {
     format!("{}/s", format_bytes(bytes_per_second))
 }
 
-/// `m:ss.cc`, growing to `h:mm:ss.cc`.
+/// Like [`format_duration`], but a process that has used any CPU never reads as `0s`.
 pub fn format_cpu_time(milliseconds: u64) -> String {
-    let centiseconds = milliseconds / 10 % 100;
-    let total_seconds = milliseconds / 1000;
-    let seconds = total_seconds % 60;
-    let minutes = total_seconds / 60 % 60;
-    let hours = total_seconds / 3600;
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}.{centiseconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}.{centiseconds:02}")
+    if (1..1000).contains(&milliseconds) {
+        return "<1s".to_string();
     }
+    format_duration(milliseconds / 1000)
 }
 
-pub fn format_run_time(seconds: u64) -> String {
-    let days = seconds / 86_400;
-    let hours = seconds / 3600 % 24;
-    let minutes = seconds / 60 % 60;
-    if days > 0 {
-        format!("{days}d {hours}h")
-    } else if hours > 0 {
-        format!("{hours}h {minutes}m")
-    } else {
-        format!("{minutes}m {}s", seconds % 60)
-    }
+/// `1y 2mo 3d 4h 5m 6s`, starting from the largest unit that isn't zero. A year is 365 days and a
+/// month 30 days.
+pub fn format_duration(seconds: u64) -> String {
+    const DAY: u64 = 86_400;
+    const MONTH: u64 = 30 * DAY;
+    const YEAR: u64 = 365 * DAY;
+    let parts = [
+        (seconds / YEAR, "y"),
+        (seconds % YEAR / MONTH, "mo"),
+        (seconds % YEAR % MONTH / DAY, "d"),
+        (seconds / 3600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let first = parts
+        .iter()
+        .position(|(value, _)| *value > 0)
+        .unwrap_or(parts.len() - 1);
+    parts[first..]
+        .iter()
+        .map(|(value, unit)| format!("{value}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 
-use super::format::{format_bytes, format_cpu_time, format_run_time};
+use super::format::{format_bytes, format_cpu_time, format_duration};
 use super::rows::ProcessEntry;
 use super::sample::{ProcessDetails, ThreadSample};
 use super::{DISCLOSURE_SIZE, ProcessMonitorView, ProcessMonitorViewAction, SECTION_GAP};
@@ -132,7 +132,7 @@ fn add_process_section(
         ));
         column.add_child(render_spaced_field(
             "Running For",
-            format_run_time(details.run_time_secs),
+            format_duration(details.run_time_secs),
             appearance,
         ));
     }
