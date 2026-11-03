@@ -244,7 +244,6 @@ fn make_new_file_menu(ctx: &AppContext) -> Menu {
             vec![],
         )),
         MenuItem::Separator,
-        updateable_custom_item_without_checkmark(CustomAction::OpenTeamSettings, ctx),
         updateable_custom_item_without_checkmark(CustomAction::SharePaneContents, ctx),
     ]);
     if FeatureFlag::CreatingSharedSessions.is_enabled() {

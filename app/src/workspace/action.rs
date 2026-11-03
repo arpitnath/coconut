@@ -581,13 +581,6 @@ pub enum WorkspaceAction {
     OpenAgentsPanel,
     /// Shows or hides the agent sessions popover under the toolbar button.
     ToggleAgentsMonitor,
-    /// Opens or focuses a window scoped to the specified team.
-    OpenNewWindowForTeam {
-        team_uid: ServerId,
-    },
-    BrowseTeams,
-    /// Shows (toggles) the team-switcher dropdown menu in the title bar.
-    ShowTeamSwitcherMenu,
 }
 
 impl From<&WorkspaceAction> for LoginGatedFeature {
@@ -832,10 +825,7 @@ impl WorkspaceAction {
             | OpenProcessPanel
             | ToggleProcessMonitor
             | OpenAgentsPanel
-            | ToggleAgentsMonitor
-            | OpenNewWindowForTeam { .. }
-            | BrowseTeams
-            | ShowTeamSwitcherMenu => false,
+            | ToggleAgentsMonitor => false,
             #[cfg(debug_assertions)]
             ShowHoaOnboardingFlow => false,
             #[cfg(not(target_family = "wasm"))]
