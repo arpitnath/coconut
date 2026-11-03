@@ -35,7 +35,7 @@ use warpui::{
 use super::context_menu::{ContextMenuAction, ContextMenuState, show_rich_editor_context_menu};
 use super::editor::view::{EditorViewEvent, RichTextEditorConfig, RichTextEditorView};
 use super::link::{NotebookLinks, SessionSource};
-use super::{NotebookLocation, styles};
+use super::styles;
 use crate::appearance::Appearance;
 #[cfg(feature = "local_fs")]
 use crate::code::editor_management::CodeSource;
@@ -778,14 +778,9 @@ impl FileNotebookView {
                         .as_ref()
                         .map(|location| format!("Command from {}", location.name))
                 });
-                let source = workflow.source.unwrap_or(WorkflowSource::Notebook {
-                    notebook_id: None,
-                    team_uid: None,
-                    location: NotebookLocation::LocalFile,
-                });
                 ctx.emit(FileNotebookEvent::RunWorkflow {
                     workflow: workflow_type,
-                    source,
+                    source: WorkflowSource::Notebook,
                 });
             }
             EditorViewEvent::OpenedBlockInsertionMenu(_)
@@ -795,7 +790,6 @@ impl FileNotebookView {
             | EditorViewEvent::ChangedSelectionMode(_)
             | EditorViewEvent::Navigate(_)
             | EditorViewEvent::Edited
-            | EditorViewEvent::EditWorkflow(_)
             | EditorViewEvent::CmdEnter
             | EditorViewEvent::EscapePressed
             | EditorViewEvent::TextSelectionChanged => (),

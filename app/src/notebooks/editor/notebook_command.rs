@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use async_channel::Sender;
+use handlebars::parser::{ParsedArgumentResult, ParsedArgumentsIterator};
 use itertools::Itertools;
 use lazy_static::lazy_static;
 use markdown_parser::markdown_parser::CODE_BLOCK_DEFAULT_MARKDOWN_LANG;
@@ -48,7 +49,6 @@ use super::{NotebookWorkflow, rich_text_styles};
 use crate::ASSETS;
 use crate::appearance::Appearance;
 use crate::completer::SessionAgnosticContext;
-use crate::drive::workflows::arguments::ArgumentsState;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::menu::MenuItemFields;
@@ -68,7 +68,7 @@ use crate::util::color::{ContrastingColor, MinimumAllowedContrast};
 use crate::view_components::Dropdown;
 use crate::view_components::dropdown::DropdownAction;
 use crate::workflows::WorkflowType;
-use crate::workflows::workflow::Workflow;
+use crate::workflows::workflow::{Argument, Workflow};
 use crate::workspace::WorkspaceAction;
 
 lazy_static! {
@@ -610,12 +610,23 @@ impl NotebookCommand {
     /// containing `NotebookView` fills in its title.
     pub fn to_workflow(&self, ctx: &AppContext) -> Option<NotebookWorkflow> {
         let command = self.command(ctx)?;
-        let args_state = ArgumentsState::for_command_workflow(&Default::default(), command.clone());
+        let mut arguments: Vec<Argument> = Vec::new();
+        for parsed in ParsedArgumentsIterator::new(command.chars()) {
+            if let ParsedArgumentResult::Valid { .. } = parsed.result() {
+                let name: String = command
+                    .chars()
+                    .skip(parsed.chars_range().start)
+                    .take(parsed.chars_range().len())
+                    .collect();
+                if !arguments.iter().any(|argument| argument.name == name) {
+                    arguments.push(Argument::new(&name, Default::default()));
+                }
+            }
+        }
         // TODO: Once notebook workflows have their own metadata, we can populate the title here.
-        let workflow = Workflow::new(String::new(), command).with_arguments(args_state.arguments);
+        let workflow = Workflow::new(String::new(), command).with_arguments(arguments);
         Some(NotebookWorkflow {
             workflow: UserInput::new(Arc::new(WorkflowType::Notebook(workflow))),
-            source: None,
         })
     }
 }

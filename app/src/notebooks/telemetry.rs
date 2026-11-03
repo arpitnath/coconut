@@ -2,9 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::server::ids::ServerId;
-use crate::workflows::WorkflowId;
-
 /// Generic entrypoint information for actions that might be keyboard or mouse driven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionEntrypoint {
@@ -20,11 +17,6 @@ pub enum ActionEntrypoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "block_type")]
 pub enum BlockInfo {
-    /// A workflow embedded in the notebook.
-    EmbeddedWorkflow {
-        workflow_id: Option<WorkflowId>,
-        team_uid: Option<ServerId>,
-    },
     /// A code or command block within the notebook.
     CodeBlock,
 }
