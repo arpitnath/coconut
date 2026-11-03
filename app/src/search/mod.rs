@@ -18,3 +18,19 @@ pub use result_renderer::ItemHighlightState;
 // Re-export core search types.
 pub use warp_search_core::*;
 pub use workflows::fuzzy_match::FuzzyMatchWorkflowResult;
+
+use pathfinder_color::ColorU;
+use warp_core::ui::appearance::Appearance;
+use warp_core::ui::color::ContrastingColor;
+use warp_core::ui::color::contrast::MinimumAllowedContrast;
+use warp_core::ui::theme::Fill;
+
+/// Icon tint for a local object kind, contrast-adjusted against the palette surface.
+pub(crate) fn object_icon_color(appearance: &Appearance, color: ColorU) -> ColorU {
+    Fill::from(color)
+        .on_background(
+            appearance.theme().surface_1(),
+            MinimumAllowedContrast::NonText,
+        )
+        .into()
+}

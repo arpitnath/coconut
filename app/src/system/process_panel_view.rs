@@ -194,7 +194,7 @@ impl BackingView for ProcessPanelView {
 
     fn render_header_content(
         &self,
-        _ctx: &view::HeaderRenderContext<'_>,
+        _ctx: &view::HeaderRenderContext,
         _app: &AppContext,
     ) -> HeaderContent {
         HeaderContent::Standard(StandardHeader {

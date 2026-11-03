@@ -24,7 +24,7 @@ pub(crate) fn resolve_browser_url(
     // always take effect, not be held back by the viewer guard below.
     if !force_redirect
         && let Some(current) = current_url.clone()
-        && WebIntent::is_conversation_or_session_view(&current)
+        && WebIntent::is_conversation_view(&current)
     {
         return Some(current);
     }
