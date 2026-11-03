@@ -487,20 +487,16 @@ pub const VOICE_INPUT_LANGUAGES: &[(&str, &str)] = &[
     Clone,
     EnumIter,
     schemars::JsonSchema,
-    settings_value::SettingsValue,
 )]
 #[schemars(
     description = "Default mode for new sessions.",
     rename_all = "snake_case"
 )]
 pub enum DefaultSessionMode {
-    /// New sessions start in the terminal mode (default).
+    /// New sessions start in the terminal mode (default). Older builds' agent modes load as this.
     #[default]
+    #[serde(alias = "Agent", alias = "CloudAgent")]
     Terminal,
-    /// New sessions start in agent view.
-    Agent,
-    /// New sessions start in cloud (ambient) agent mode.
-    CloudAgent,
     /// New sessions open a user-defined tab config.
     /// The specific config is identified by the companion `default_tab_config_path` setting.
     TabConfig,
@@ -525,10 +521,30 @@ impl DefaultSessionMode {
     pub fn display_name(&self) -> &'static str {
         match self {
             DefaultSessionMode::Terminal => "Terminal",
-            DefaultSessionMode::Agent => "Agent",
-            DefaultSessionMode::CloudAgent => "Cloud agent",
             DefaultSessionMode::TabConfig => "Tab Config",
             DefaultSessionMode::DockerSandbox => "Local Docker Sandbox",
+        }
+    }
+}
+
+impl settings_value::SettingsValue for DefaultSessionMode {
+    fn to_file_value(&self) -> serde_json::Value {
+        serde_json::Value::String(
+            match self {
+                DefaultSessionMode::Terminal => "terminal",
+                DefaultSessionMode::TabConfig => "tab_config",
+                DefaultSessionMode::DockerSandbox => "docker_sandbox",
+            }
+            .to_owned(),
+        )
+    }
+
+    fn from_file_value(value: &serde_json::Value) -> Option<Self> {
+        match value.as_str()? {
+            "terminal" | "agent" | "cloud_agent" => Some(DefaultSessionMode::Terminal),
+            "tab_config" => Some(DefaultSessionMode::TabConfig),
+            "docker_sandbox" => Some(DefaultSessionMode::DockerSandbox),
+            _ => None,
         }
     }
 }
@@ -1960,19 +1976,10 @@ impl AISettings {
         *self.show_conversation_history && self.is_conversation_history_available(app)
     }
 
-    pub fn default_session_mode(&self, app: &AppContext) -> DefaultSessionMode {
+    pub fn default_session_mode(&self) -> DefaultSessionMode {
         let mode = *self.default_session_mode_internal.value();
         match mode {
-            // Terminal and TabConfig don't require AI.
             DefaultSessionMode::Terminal | DefaultSessionMode::TabConfig => mode,
-            // Agent and CloudAgent require AI to be enabled.
-            DefaultSessionMode::Agent | DefaultSessionMode::CloudAgent => {
-                if self.is_any_ai_enabled(app) {
-                    mode
-                } else {
-                    DefaultSessionMode::Terminal
-                }
-            }
             // DockerSandbox is gated on its feature flag; fall back to Terminal
             // when disabled so a stale stored value doesn't wedge the user.
             DefaultSessionMode::DockerSandbox => {
