@@ -788,7 +788,7 @@ impl ServerModel {
             Some(client_message::Message::SessionScoped(wrapper)) => {
                 let outcome = match wrapper.message {
                     Some(session_scoped_request::Message::Initialize(m)) => {
-                        self.handle_initialize(m, &request_id, conn_id, ctx)
+                        self.handle_initialize(m, &request_id)
                     }
                     Some(session_scoped_request::Message::NavigatedToDirectory(m)) => {
                         self.handle_navigated_to_directory(m, &request_id, conn_id, ctx)
@@ -1016,17 +1016,10 @@ impl ServerModel {
 
     /// Handles `Initialize` by returning the server version and host id.
     ///
-    /// Also configures Sentry crash reporting based on the user's identity and
-    /// preferences supplied by the connecting client, and sends the latest
-    /// remote Agent Mode context snapshot to the initializing connection.
+    /// Also configures Sentry crash reporting based on the preferences supplied by the connecting
+    /// client.
     #[cfg_attr(not(feature = "crash_reporting"), allow(unused_variables))]
-    fn handle_initialize(
-        &mut self,
-        msg: Initialize,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
+    fn handle_initialize(&mut self, msg: Initialize, request_id: &RequestId) -> HandlerOutcome {
         log::info!("Handling Initialize (request_id={request_id})");
 
         // Update crash reporting based on client-supplied preferences.
