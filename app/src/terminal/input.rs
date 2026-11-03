@@ -77,9 +77,7 @@ use super::alias::is_expandable_alias;
 use super::block_list_viewport::InputMode;
 use super::event::{BlockCompletedEvent, BlockType, UserBlockCompleted};
 use super::ligature_settings::LigatureSettings;
-use super::model::block::{
-    AgentInteractionMetadata, BlockId, BlockMetadata, BlocklistEnvVarMetadata,
-};
+use super::model::block::{BlockId, BlockMetadata, BlocklistEnvVarMetadata};
 use super::model::completions::ShellCompletion;
 use super::model::session::{Session, SessionId, Sessions};
 use super::prompt_render_helper::{
@@ -429,13 +427,6 @@ struct ViewerCommandExecutionRequest {
 /// Where a command execution request originates from.
 #[derive(Clone)]
 pub enum CommandExecutionSource {
-    /// A non-shared command execution request from Warp AI++.
-    /// Shared commands use the SharedSession variant instead.
-    AI {
-        /// Metadata associated with the execution.
-        metadata: AgentInteractionMetadata,
-    },
-
     /// A command execution request in a shared session (by a viewer or sharer).
     ///
     /// For a sharer, this will be processed similar to [`CommandExecutionSource::User`]
@@ -448,10 +439,6 @@ pub enum CommandExecutionSource {
         /// The block ID associated to the active block when
         /// the request was fired.
         block_id: BlockId,
-        /// Optional AI metadata if this command was requested by the AI agent
-        /// in a shared session. This is used to associate the resulting command block
-        /// with the original agent command.
-        ai_metadata: Option<AgentInteractionMetadata>,
         /// True when the command was dispatched by a queued command row rather than the current
         /// editor buffer, so input draft state should be preserved.
         preserve_input: bool,
@@ -469,20 +456,6 @@ pub enum CommandExecutionSource {
 }
 
 impl CommandExecutionSource {
-    /// Whether this command execution originates from an AI command.
-    pub fn is_ai_command(&self) -> bool {
-        // TODO: at some point we will want to couple both of these cases
-        // into one source variant, as they are both AI sources.
-        matches!(
-            self,
-            CommandExecutionSource::AI { .. }
-                | CommandExecutionSource::SharedSession {
-                    ai_metadata: Some(_),
-                    ..
-                }
-        )
-    }
-
     pub fn should_preserve_input(&self) -> bool {
         matches!(
             self,
@@ -2396,7 +2369,6 @@ impl Input {
             CommandExecutionSource::SharedSession {
                 participant_id,
                 block_id,
-                ai_metadata: None,
                 preserve_input,
             },
             true,
@@ -4828,7 +4800,6 @@ impl Input {
     ) -> Vec<HistoryInputSuggestion<'a>> {
         let config = UpArrowHistoryConfig {
             include_commands: true,
-            include_prompts: false,
         };
 
         History::as_ref(ctx).up_arrow_suggestions_for_terminal_surface(

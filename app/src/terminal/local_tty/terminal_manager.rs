@@ -1123,10 +1123,6 @@ impl<S> TerminalManager<S> {
             let settings = SessionSettings::as_ref(ctx);
             in_prompt
                 || settings
-                    .agent_footer_chip_selection
-                    .all_chips()
-                    .contains(&ContextChipKind::NodeVersion)
-                || settings
                     .cli_agent_footer_chip_selection
                     .all_chips()
                     .contains(&ContextChipKind::NodeVersion)

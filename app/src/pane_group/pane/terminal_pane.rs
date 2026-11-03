@@ -415,26 +415,6 @@ fn handle_terminal_view_event(
                     });
                 }
             }
-            Event::RecoverCloudShell(request) => {
-                let terminal_manager = group
-                    .terminal_session_by_id(pane_id)
-                    .and_then(|pane| pane.terminal_manager_for_view(terminal_view, ctx));
-                let accepted = terminal_manager.is_some_and(|manager| {
-                    manager.update(ctx, |manager, ctx| {
-                        manager.recover_cloud_shell(request.clone(), ctx)
-                    })
-                });
-                // The view is waiting on this event; it must always learn the outcome, or the
-                // deferred exit would never be finalized.
-                if !accepted && let Some(terminal_view) = terminal_view.upgrade(ctx) {
-                    terminal_view.update(ctx, |view, ctx| {
-                        view.fail_cloud_shell_recovery(
-                            anyhow::anyhow!("this shell cannot be respawned"),
-                            ctx,
-                        );
-                    });
-                }
-            }
             Event::Exited => {
                 // If the shell process exited before it successfully bootstrapped,
                 // keep the pane open.  There might be useful information visible
@@ -659,14 +639,6 @@ fn handle_terminal_view_event(
             }
             Event::RoleRequestCancelled(role_request_id) => {
                 group.remove_shared_session_role_request(role_request_id.clone(), ctx);
-            }
-            Event::SummarizationCancelDialogToggled { is_open } => {
-                group.terminal_with_open_summarization_dialog = is_open.then_some(terminal_pane_id);
-                ctx.notify();
-            }
-            Event::EnvironmentSetupModeSelectorToggled { is_open } => {
-                group.pane_with_open_environment_setup_mode_selector = is_open.then_some(pane_id);
-                ctx.notify();
             }
             Event::AnonymousUserSignup => ctx.emit(pane_group::Event::AnonymousUserSignup),
             #[cfg(feature = "local_fs")]

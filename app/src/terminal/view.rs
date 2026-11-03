@@ -69,11 +69,8 @@ pub use init::{
 };
 use init::{INPUT_BOX_VISIBLE_KEY, TOGGLE_BLOCK_FILTER_KEYBINDING};
 use inline_banner::{
-    AliasExpansionBanner, AliasExpansionBannerAction, AwsBedrockLoginBannerAction,
-    AwsBedrockLoginBannerState, AwsCliNotInstalledBannerAction, AwsCliNotInstalledBannerState,
-    ByoLlmAuthBannerSessionState, OpenInWarpBannerState, VimModeBannerAction,
-    render_alias_expansion_banner, render_aws_bedrock_login_banner,
-    render_aws_cli_not_installed_banner, render_inline_notifications_discovery_banner,
+    AliasExpansionBanner, AliasExpansionBannerAction, OpenInWarpBannerState, VimModeBannerAction,
+    render_alias_expansion_banner, render_inline_notifications_discovery_banner,
     render_inline_notifications_error_banner, render_inline_shared_session_ended_banner,
     render_inline_shared_session_started_banner, render_open_in_warp_banner,
     render_shell_process_terminated_banner, render_vim_mode_banner,
@@ -278,12 +275,10 @@ use crate::terminal::find::{BlockGridMatch, BlockListMatch, TerminalFindModel};
 use crate::terminal::general_settings::GeneralSettings;
 use crate::terminal::grid_size_util::grid_cell_dimensions;
 use crate::terminal::input::decorations::InputBackgroundJobOptions;
-use crate::terminal::input::inline_menu::InlineMenuPositioner;
 use crate::terminal::input::{
     CommandExecutionSource, InputAction, InputEmptyStateChangeReason, InputState, MenuPositioning,
     MenuPositioningProvider, ShellWidgetApplyMode,
 };
-use crate::terminal::keys::TerminalKeybindings;
 use crate::terminal::ligature_settings::{LigatureSettings, should_use_ligature_rendering};
 use crate::terminal::links::should_directly_open_link;
 #[cfg(feature = "local_tty")]
@@ -392,16 +387,11 @@ use crate::view_components::find::{Event as FindEvent, Find, FindDirection, Find
 use crate::view_components::{DismissibleToast, ToastFlavor};
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::{
-    CommandSearchOptions, ForkAIConversationParams, ForkFromExchange,
-    ForkedConversationDestination, OneTimeModalModel, ToastStack, WorkspaceAction,
-    WorkspaceRegistry,
+    CommandSearchOptions, OneTimeModalModel, ToastStack, WorkspaceAction, WorkspaceRegistry,
 };
 use crate::workspaces::user_workspaces::{UserWorkspaces, UserWorkspacesEvent};
 use crate::workspaces::workspace::{ChargeUnit, CustomerType};
-use crate::{
-    AIAgentActionResultType, AIRequestUsageModel, ActiveSession as WindowActiveSession, safe_error,
-    safe_warn,
-};
+use crate::{ActiveSession as WindowActiveSession, safe_error, safe_warn};
 
 lazy_static! {
     // A set of commands that perform minimal work that we use as a baseline to measure the latency of blocks.
@@ -841,37 +831,12 @@ pub type InlineBannerId = usize;
 pub enum InlineBannerType {
     NotificationsDiscovery,
     NotificationsError,
-    PromptSuggestions,
     AliasExpansion,
     SharedSessionStart,
     SharedSessionEnd,
     ShellProcessTerminated,
     OpenInWarp,
     VimMode,
-    AwsBedrockLogin,
-    AwsCliNotInstalled,
-}
-
-impl InlineBannerType {
-    /// Returns whether this banner type should be visible when agent view is active.
-    /// Exhaustive match ensures new banner types must define their visibility.
-    pub fn is_visible_in_agent_view(&self) -> bool {
-        match self {
-            // Agent-related banners: visible in agent view
-            Self::PromptSuggestions
-            | Self::AwsBedrockLogin
-            | Self::AwsCliNotInstalled => true,
-            // Terminal-context banners: hidden in agent view
-            Self::NotificationsDiscovery
-            | Self::NotificationsError
-            | Self::AliasExpansion
-            | Self::SharedSessionStart
-            | Self::SharedSessionEnd
-            | Self::ShellProcessTerminated
-            | Self::OpenInWarp
-            | Self::VimMode => false,
-        }
-    }
 }
 
 /// An inline banner with its unique ID and type metadata.
@@ -911,11 +876,6 @@ struct InlineBannersState {
     open_in_warp_banner: Option<OpenInWarpBannerState>,
 
     vim_banner_state: Option<VimModeBannerState>,
-
-
-    aws_bedrock_login_banner: Option<AwsBedrockLoginBannerState>,
-
-    aws_cli_not_installed_banner: Option<AwsCliNotInstalledBannerState>,
 }
 
 impl InlineBannersState {
@@ -1090,38 +1050,11 @@ impl SizeUpdateBuilder {
                     model.block_list().block_heights().summary().height - gap.height();
                 let max_scroll_top = viewport.max_scroll_top_in_lines();
                 let input_id = view.input.as_ref(ctx).save_position_id();
-                let mut input_height =
+                let input_height =
                     element_size_at_last_frame(input_id.as_str(), ctx.window_id(), ctx)
                         .map_or(0., |r| r.y())
                         .into_pixels()
                         .to_lines(new_size.cell_height_px());
-
-                // Here there be dragons!!!
-                //
-                // When the inline menu is open in waterfall mode, we apply a paint-time
-                // translation of the blocklist element to simulate the blocklist 'sliding'
-                // upwards, which allows the inline menu to be rendered beneath the blocklist,
-                // but preserves the input's vertical position.
-                //
-                // The fact that this is paint-time is important - it minimizes the surface area of
-                // logic that needs to even be aware of the inline menu visibility.
-                //
-                // However, it also means that the blocklist datamodel (heights in the sumtree)
-                // needs to be totally decoupled from inline menu visibility. This is the one place
-                // where the rendered positioning/size of the input element (which includes the
-                // inline menu) can actually affect sumtree heights -- when we recompute the 'gap'
-                // size in waterfall mode, which depends on the rendered input element size.
-                //
-                // Thus, when there is a gap and the inline menu is open, the gap should not
-                // account for the inline menu being open - it should remain the same size, and
-                // we explicitly subtract the height of the inline menu from the height of the input
-                // we use to determine the new gap height.
-                input_height -= view
-                    .inline_menu_positioner
-                    .as_ref(ctx)
-                    .blocklist_top_inset_when_in_waterfall_mode(ctx)
-                    .unwrap_or_default()
-                    .to_lines(new_size.cell_height_px());
 
                 let new_height = max_scroll_top
                     + new_size
@@ -1202,7 +1135,6 @@ pub enum InputContextMenuAction {
     SelectAll,
     Paste,
     ShowCommandSearch,
-    ShowAICommandSearch,
     ToggleInputHintText,
 }
 
@@ -1250,7 +1182,6 @@ impl fmt::Debug for InputContextMenuAction {
             SelectAll => f.write_str("SelectAll"),
             Paste => f.write_str("Paste"),
             ShowCommandSearch => f.write_str("CommandSearch"),
-            ShowAICommandSearch => f.write_str("AICommandSearch"),
             ToggleInputHintText => f.write_str("ToggleInputHintText"),
         }
     }
@@ -1389,7 +1320,6 @@ pub enum Event {
     // Tell the pane group to open the workflow modal with an unsaved workflow.
     OpenWarpDriveObjectInPane(ObjectUid),
     OpenPromptEditor,
-    OpenAgentToolbarEditor,
     OpenCLIAgentToolbarEditor,
     CtrlD,
     ShutdownPty,
@@ -1869,7 +1799,6 @@ pub struct TerminalView {
     /// The input area at the bottom of the viewport.
     input: ViewHandle<Input>,
 
-    inline_menu_positioner: ModelHandle<InlineMenuPositioner>,
 
     /// Colors used for rendering.
     colors: color::List,
@@ -2179,12 +2108,6 @@ pub struct TerminalView {
     /// Weak handle to the [`PaneStack`] this view is part of, allowing push/pop operations.
     pane_stack: Option<WeakModelHandle<crate::pane_group::pane::PaneStack<Self>>>,
 
-    /// Whether we're waiting for the result of an AWS CLI login command.
-    /// Used to detect "command not found" errors when AWS CLI isn't installed.
-    /// TODO: In the future, when we support GCP/Azure cloud CLIs, this should be
-    /// converted to `pending_cloud_cli_login: Option<CloudProvider>` where CloudProvider
-    /// is an enum with variants like Aws, Gcp, Azure.
-    is_pending_aws_login: bool,
     /// `true` if this view explicitly requested a PTY shutdown.
     ///
     /// Once set, this remains true for the rest of the view's lifecycle and
@@ -2519,10 +2442,6 @@ impl TerminalView {
             )
         });
 
-        let inline_menu_positioner = input.as_ref(ctx).inline_terminal_menu_positioner().clone();
-        ctx.subscribe_to_model(&inline_menu_positioner, |_, _, _, ctx| {
-            ctx.notify();
-        });
         let suggestions_mode_model = input.as_ref(ctx).suggestions_mode_model().clone();
         ctx.subscribe_to_model(&suggestions_mode_model, |_, _, _, ctx| {
             ctx.notify();
@@ -2858,16 +2777,6 @@ impl TerminalView {
             }
         });
 
-        ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, ai_settings_event, ctx| {
-            let user_workspaces = UserWorkspaces::as_ref(ctx);
-            let scope = user_workspaces.team_context_for_view(ctx);
-            if let AISettingsChangedEvent::AwsBedrockCredentialsEnabled { .. } = ai_settings_event
-                && !user_workspaces.is_aws_bedrock_credentials_enabled(&scope, ctx)
-            {
-                me.remove_aws_bedrock_login_banner(ctx);
-            }
-        });
-
         let terminal_view_id = ctx.view_id();
         let agent_input_footer = input.as_ref(ctx).agent_input_footer().clone();
         let use_agent_button_bar = ctx.add_typed_action_view(|ctx| {
@@ -2883,7 +2792,6 @@ impl TerminalView {
         let mut terminal_view = Self {
             model,
             input,
-            inline_menu_positioner,
             view_handle: ctx.handle(),
             size_info: size_info.into(),
             snackbar_header_state: Default::default(),
@@ -2986,7 +2894,6 @@ impl TerminalView {
             current_repo_path: None,
             terminal_title: Default::default(),
             use_agent_footer: use_agent_button_bar,
-            is_pending_aws_login: false,
             manual_pty_shutdown_requested: false,
             pending_shell_replacement: None,
             pane_stack: None,
@@ -4589,7 +4496,6 @@ impl TerminalView {
             content_element_size,
             self.input_size_at_last_frame(app).unwrap_or_default(),
             AutoscrollBehavior::Always,
-            self.inline_menu_positioner.clone(),
         )
     }
 
@@ -5222,143 +5128,6 @@ impl TerminalView {
                     .set_value(BannerState::Dismissed, model_ctx)
             );
         });
-    }
-
-    fn remove_aws_bedrock_login_banner(&mut self, ctx: &mut ViewContext<Self>) {
-        if let Some(banner_state) = self.inline_banners_state.aws_bedrock_login_banner.take() {
-            self.model
-                .lock()
-                .block_list_mut()
-                .remove_inline_banner(banner_state.id);
-        }
-        ctx.notify();
-    }
-
-    fn handle_aws_bedrock_login_banner_action(
-        &mut self,
-        action: AwsBedrockLoginBannerAction,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match action {
-            AwsBedrockLoginBannerAction::Login => {
-                self.run_aws_login_command(ctx);
-            }
-            AwsBedrockLoginBannerAction::DontShowAgain => {
-                AISettings::handle(ctx).update(ctx, |ai_settings, ctx| {
-                    report_if_error!(
-                        ai_settings
-                            .aws_bedrock_login_banner_dismissed
-                            .set_value(true, ctx)
-                    );
-                });
-            }
-            AwsBedrockLoginBannerAction::Dismiss => {
-                // Mark as dismissed for this session (won't reappear until app restart)
-                ByoLlmAuthBannerSessionState::handle(ctx).update(ctx, |state, ctx| {
-                    state.dismiss(ctx);
-                });
-            }
-        }
-        self.remove_aws_bedrock_login_banner(ctx);
-    }
-
-    /// Runs the AWS login command configured in settings to refresh Bedrock credentials.
-    /// Doing this in PTY vs just a subprocess allows the user to see any output/errors
-    /// from the command directly in the terminal. Also, `aws login` commands may require
-    /// user interaction (e.g. "do you want to override X profile? y/n" is common)
-    fn run_aws_login_command(&mut self, ctx: &mut ViewContext<Self>) {
-        let login_command = AISettings::as_ref(ctx)
-            .aws_bedrock_auth_refresh_command
-            .value()
-            .clone();
-
-        if login_command.is_empty() {
-            log::warn!("AWS login command is not configured");
-            return;
-        }
-
-        // Track that we're running an AWS login command so we can detect
-        // "command not found" if AWS CLI isn't installed
-        self.is_pending_aws_login = true;
-
-        // Write the command to the PTY and execute it
-        let command_bytes = login_command.into_bytes();
-        self.clear_line_editor_and_write_to_pty(command_bytes, ctx);
-        self.write_to_pty(vec![escape_sequences::C0::CR], ctx);
-    }
-
-    fn remove_aws_cli_not_installed_banner(&mut self, ctx: &mut ViewContext<Self>) {
-        if let Some(banner_state) = self
-            .inline_banners_state
-            .aws_cli_not_installed_banner
-            .take()
-        {
-            self.model
-                .lock()
-                .block_list_mut()
-                .remove_inline_banner(banner_state.id);
-        }
-        ctx.notify();
-    }
-
-    fn handle_aws_cli_not_installed_banner_action(
-        &mut self,
-        action: AwsCliNotInstalledBannerAction,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match action {
-            AwsCliNotInstalledBannerAction::LearnMore => {
-                ctx.open_url(AwsCliNotInstalledBannerAction::docs_url());
-            }
-            AwsCliNotInstalledBannerAction::Dismiss => {}
-        }
-        self.remove_aws_cli_not_installed_banner(ctx);
-    }
-
-    /// Checks if the user tried to run an AWS login command and the AWS CLI wasn't installed.
-    /// If so, shows a helpful banner explaining the issue.
-    fn maybe_show_aws_cli_not_installed_suggestion(
-        &mut self,
-        exit_code: ExitCode,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        // Check if we were waiting for an AWS login command result
-        let was_pending = self.is_pending_aws_login;
-        // Always reset the flag
-        self.is_pending_aws_login = false;
-
-        if !was_pending {
-            return;
-        }
-
-        // Check if the command failed with "command not found"
-        if !exit_code.was_command_not_found() {
-            return;
-        }
-
-        // Don't show if already displayed
-        if self
-            .inline_banners_state
-            .aws_cli_not_installed_banner
-            .is_some()
-        {
-            return;
-        }
-
-        // Show the banner
-        let banner_id = self.inline_banners_state.next_banner_id();
-        self.inline_banners_state.aws_cli_not_installed_banner =
-            Some(AwsCliNotInstalledBannerState::new(banner_id));
-
-        self.model
-            .lock()
-            .block_list_mut()
-            .append_inline_banner_with_custom_height(
-                InlineBannerItem::new(banner_id, InlineBannerType::AwsCliNotInstalled),
-                3.5,
-            );
-
-        ctx.notify();
     }
 
     /// Inserts a banner notifying the user that the shell process has terminated.
@@ -6321,14 +6090,6 @@ impl TerminalView {
 
                                     me.maybe_show_use_agent_footer_in_blocklist(ctx);
                                     me.maybe_auto_open_cli_agent_rich_input(ctx);
-                                    me.input.update(ctx, |input, ctx| {
-                                        input.universal_developer_input_button_bar().update(
-                                            ctx,
-                                            |bar, ctx| {
-                                                bar.update_segmented_control_disabled_state(ctx);
-                                            },
-                                        )
-                                    });
                                 },
                             );
                         }
@@ -6526,13 +6287,6 @@ impl TerminalView {
                     }
 
                     self.maybe_suggest_open_in_warp(block_completed, ctx);
-
-                    // Check if the user tried to run an AWS login command but AWS CLI wasn't installed.
-                    // This runs after other suggestion checks and may add its own banner alongside them.
-                    self.maybe_show_aws_cli_not_installed_suggestion(
-                        serialized_block.exit_code,
-                        ctx,
-                    );
 
                     let terminal_view_state = {
                         let model = self.model.lock();
@@ -8495,9 +8249,6 @@ impl TerminalView {
             view.set_size_info(size_update.new_size, ctx);
             view.notify_and_notify_children(ctx);
         });
-        self.inline_menu_positioner.update(ctx, |positioner, ctx| {
-            positioner.set_size_info(size_update.new_size, ctx);
-        });
         *self.size_info = size_update.new_size;
         self.update_scroll_position_locking(ScrollPositionUpdate::AfterResize, ctx);
 
@@ -9630,21 +9381,6 @@ impl TerminalView {
                 .into_item(),
         ]);
 
-        if AISettings::as_ref(ctx).is_any_ai_enabled(ctx) {
-            items.push(
-                MenuItemFields::new("AI command search")
-                    .with_on_select_action(TerminalAction::InputContextMenuItem(
-                        InputContextMenuAction::ShowAICommandSearch,
-                    ))
-                    .with_key_shortcut_label(keybinding_name_to_display_string(
-                        "input:toggle_natural_language_command_search",
-                        ctx,
-                    ))
-                    .with_disabled(is_editor_disabled)
-                    .into_item(),
-            );
-        }
-
         // Section 3: input hint text toggle
         if !is_editor_disabled {
             let input_settings = InputSettings::as_ref(ctx);
@@ -10680,12 +10416,6 @@ impl TerminalView {
         ctx.emit(Event::ShowCommandSearch(Default::default()))
     }
 
-    fn ai_command_search_from_input(&mut self, ctx: &mut ViewContext<Self>) {
-        self.input.update(ctx, |input, ctx| {
-            input.handle_action(&InputAction::ShowAiCommandSearch, ctx)
-        });
-    }
-
     fn toggle_input_hint_text(&mut self, ctx: &mut ViewContext<Self>) {
         InputSettings::handle(ctx).update(ctx, |input_settings, ctx| {
             report_if_error!(input_settings.show_hint_text.toggle_and_save_value(ctx));
@@ -11603,16 +11333,7 @@ impl TerminalView {
                 ctx.emit(Event::Escape)
             }
             InputEvent::InputStateChanged(_) => {}
-            InputEvent::InputEmptyStateChanged { is_empty, .. } => {
-                let universal_developer_input_button_bar = self
-                    .input
-                    .as_ref(ctx)
-                    .universal_developer_input_button_bar()
-                    .clone();
-                universal_developer_input_button_bar.update(ctx, |button_bar, ctx| {
-                    button_bar.update_input_empty_state(*is_empty, ctx);
-                });
-            }
+            InputEvent::InputEmptyStateChanged { .. } => {}
             InputEvent::SyncInput(input) => {
                 if !SyncedInputState::as_ref(ctx).is_syncing_any_inputs(ctx.window_id()) {
                     return;
@@ -12569,8 +12290,7 @@ impl TerminalView {
                 }
                 self.update_git_status_subscription(ctx);
             }
-            SessionSettingsChangedEvent::AgentToolbarChipSelectionSetting { .. }
-            | SessionSettingsChangedEvent::GithubPrChipDefaultValidation { .. } => {
+            SessionSettingsChangedEvent::GithubPrChipDefaultValidation { .. } => {
                 self.update_git_status_subscription(ctx);
             }
             _ => {}
@@ -13290,20 +13010,6 @@ impl TerminalView {
             );
         }
 
-        if let Some(banner_state) = &self.inline_banners_state.aws_bedrock_login_banner {
-            inline_banners.insert(
-                banner_state.id,
-                render_aws_bedrock_login_banner(banner_state, appearance),
-            );
-        }
-
-        if let Some(banner_state) = &self.inline_banners_state.aws_cli_not_installed_banner {
-            inline_banners.insert(
-                banner_state.id,
-                render_aws_cli_not_installed_banner(banner_state, appearance),
-            );
-        }
-
         inline_banners
     }
 
@@ -13602,7 +13308,6 @@ impl TerminalView {
             block_banner,
             self.inline_banners_state.shared_session_banner_state,
             self.input_size_at_last_frame(app).unwrap_or_default(),
-            self.inline_menu_positioner.clone(),
             None,
         );
 
@@ -13701,48 +13406,7 @@ impl TerminalView {
         } else {
             block_list
         };
-        let element =
-            SavePosition::new(element_to_save, &self.content_element_position_id).finish();
-
-        let is_waterfall_no_gap_mode =
-            matches!(input_mode, InputMode::Waterfall) && model.block_list().active_gap().is_none();
-
-        // If there is an 'inset' to be applied to the blocklist element because the inline menu is
-        // visible, we ensure that the blocklist element height constraint accounts for the inline
-        // menu, in particular when the total blocklist height is less than the total pane size -
-        // in this case, the input would still have room to render underneath the blocklist (since
-        // it doesn't take up the whole pane, and would try to render beneath it, rather than shrinking
-        // the visible blocklist height and 'sliding' it upwards.
-        //
-        // On the other hand, when the blocklist height exceeds the pane height and there is no gap,
-        // this necessarily means that the input is at the bottom of the viewport, so when the inline
-        // menu renders it will necessarily push the blocklist element up because the element is ultimatelyx
-        // wrapped in a Shrinkable.
-        if let Some(blocklist_inset_due_to_inline_menu) = is_waterfall_no_gap_mode
-            .then(|| {
-                self.inline_menu_positioner
-                    .as_ref(app)
-                    .blocklist_top_inset_when_in_waterfall_mode(app)
-            })
-            .flatten()
-        {
-            let total_blocklist_height = model
-                .block_list()
-                .block_heights()
-                .summary()
-                .height
-                .to_pixels(self.size_info.cell_height_px)
-                .as_f32();
-
-            let height = self.size_info.pane_height_px.min(
-                (total_blocklist_height - blocklist_inset_due_to_inline_menu.as_f32()).max(0.),
-            );
-            ConstrainedBox::new(element)
-                .with_max_height(height)
-                .finish()
-        } else {
-            element
-        }
+        SavePosition::new(element_to_save, &self.content_element_position_id).finish()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -13781,7 +13445,6 @@ impl TerminalView {
             self.size_info.cell_height_px(),
             viewport.scroll_top_in_pixels(),
             self.size_info.pane_height_px(),
-            self.inline_menu_positioner.clone(),
         );
 
         let theme = appearance.theme();
@@ -14108,7 +13771,6 @@ impl TerminalView {
             SelectAll => self.select_all_text_from_input(ctx),
             Paste => self.paste_in_input(ctx),
             ShowCommandSearch => self.command_search_from_input(ctx),
-            ShowAICommandSearch => self.ai_command_search_from_input(ctx),
             ToggleInputHintText => self.toggle_input_hint_text(ctx),
         }
         self.close_context_menu(ctx, false);
@@ -14387,23 +14049,6 @@ impl TerminalView {
         {
             self.paste_dropped_images_to_cli_agent(image_filepaths, ctx);
             return;
-        }
-
-        if !is_in_long_running_command {
-            // Check for image file paths to be auto-attached
-            let num_images = image_filepaths.len();
-
-            // If we have image file paths, try to process them for attachment
-            if num_images > 0 {
-                let num_attached = self.input.update(ctx, |input, ctx| {
-                    input.handle_pasted_or_dragdropped_image_filepaths(image_filepaths, ctx)
-                });
-
-                // If dropped only image file paths, we are done
-                if num_attached == paths.len() {
-                    return; // Return early, don't insert file paths
-                }
-            }
         }
 
         let Some(session) = self
@@ -15034,11 +14679,8 @@ impl TypedActionView for TerminalView {
             | OpenTeamSettingsPage
             | AttachFile
             | ToggleCodeReviewPane { .. }
-            | OpenBillingAndUsagePane
             | AddProjectAtCurrentDirectory
             | DismissCodeToolbeltTooltip
-            | AwsBedrockLoginBanner(_)
-            | AwsCliNotInstalledBanner(_)
             | ToggleCLIAgentRichInput
             | ToggleSessionRecording
             | Osc52AllowBlockedClipboardOperation => Empty,
@@ -15394,9 +15036,6 @@ impl TypedActionView for TerminalView {
                     });
                 }
             }
-            OpenBillingAndUsagePane => {
-                ctx.emit(Event::OpenSettings(SettingsSection::BillingAndUsage));
-            }
             PickRepoToOpen => {
                 ctx.dispatch_typed_action(&WorkspaceAction::OpenRepository { path: None });
             }
@@ -15417,12 +15056,6 @@ impl TypedActionView for TerminalView {
             StartLspServer => {
                 #[cfg(feature = "local_fs")]
                 self.start_lsp_server_in_active_pwd(ctx);
-            }
-            AwsBedrockLoginBanner(action) => {
-                self.handle_aws_bedrock_login_banner_action(*action, ctx);
-            }
-            AwsCliNotInstalledBanner(action) => {
-                self.handle_aws_cli_not_installed_banner_action(*action, ctx);
             }
             ToggleSessionRecording => {
                 self.pty_recorder.update(ctx, |recorder, ctx| {
