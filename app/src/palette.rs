@@ -6,7 +6,6 @@ pub enum PaletteMode {
     Navigation,
     LaunchConfig,
     Files,
-    Conversations,
     /// "Go to symbol in project".
     Symbols,
 }

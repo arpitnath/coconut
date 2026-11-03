@@ -8,7 +8,7 @@ use repo_metadata::repositories::{DetectedRepositories, RepoDetectionSource};
 use repo_metadata::{RepoMetadataEvent, RepoMetadataModel, RepositoryIdentifier};
 use warp_core::channel::ChannelState;
 use warp_core::{SessionId, safe_error};
-use warp_files::{FileModel, FileModelEvent};
+use warp_files::{FileModel, FileModelEvent, TextFileReadResult, TextFileSegment};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::FileId;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -24,26 +24,23 @@ use super::proto::{
     Abort, Authenticate, BranchInfo, BufferEdit, BufferUpdatedPush, ClientMessage, CloseBuffer,
     DeleteFile, DeleteFileResponse, DeleteFileSuccess, DiscardFilesError, DiscardFilesResponse,
     DiscardFilesSuccess, ErrorCode, ErrorResponse, FailedFileRead, FileContextProto,
-    FileOperationError, GetBranchesError, GetBranchesResponse, GetBranchesSuccess,
-    GetDiffStateResponse, GitCommitChainRequest,
+    FileOperationError, GetBranchesError,
+    GetBranchesResponse, GetBranchesSuccess, GetDiffStateResponse, GitCommitChainRequest,
     GitCommitChainResponse, GitCommitChainSuccess, GitCreatePrRequest, GitCreatePrResponse,
     GitGetCommittedBranchFilesRequest, GitGetCommittedBranchFilesResponse,
     GitGetCommittedBranchFilesSuccess, GitHubPrInfoPush, GitHubRepositoryInfoPush, GitOpDelta,
-    GitOpError, GitPushRequest, GitPushResponse, GitStatusPush, HomeSkillMetadata,
-    Initialize, InitializeResponse, NavigatedToDirectory,
-    NavigatedToDirectoryResponse, OpenBuffer, OpenBufferResponse, ReadFileContextResponse,
-    RemoteAgentContextSnapshot, RemoteSkillProto, RenameFile,
-    RenameFileResponse, RenameFileSuccess, ResolveConflict, ResolveConflictResponse,
-    ResolveConflictSuccess, RipgrepSearchRequest, RunCommandError,
-    RunCommandErrorCode, RunCommandRequest, RunCommandResponse, RunCommandSuccess, SaveBuffer,
-    SaveBufferResponse, SaveBufferSuccess, ServerMessage, SessionBootstrapped, TextEdit,
-    UpdateGitHubPrInfo, UpdateGitHubRepoInfo, UpdateGitStatus, UploadHandoffSnapshot, WriteFile,
-    WriteFileResponse, WriteFileSuccess, client_message, delete_file_response,
-    discard_files_response, get_diff_state_response,
-    git_commit_chain_response, git_create_pr_response, 
-    git_get_committed_branch_files_response, git_push_response, host_scoped_request, notification,
-    remote_skill_proto, rename_file_response, resolve_conflict_response, run_command_response,
-    save_buffer_response, server_message, session_scoped_request, write_file_response,
+    GitOpError, GitPushRequest, GitPushResponse, GitStatusPush, Initialize, InitializeResponse,
+    NavigatedToDirectory, NavigatedToDirectoryResponse, OpenBuffer, OpenBufferResponse,
+    ReadFileContextResponse, RenameFile, RenameFileResponse, RenameFileSuccess, ResolveConflict, ResolveConflictResponse,
+    ResolveConflictSuccess, RipgrepSearchRequest, RunCommandError, RunCommandErrorCode,
+    RunCommandRequest, RunCommandResponse, RunCommandSuccess, SaveBuffer, SaveBufferResponse,
+    SaveBufferSuccess, ServerMessage, SessionBootstrapped, TextEdit, UpdateGitHubPrInfo,
+    UpdateGitHubRepoInfo, UpdateGitStatus, WriteFile, WriteFileResponse, WriteFileSuccess,
+    client_message, delete_file_response, discard_files_response, get_diff_state_response,
+    git_commit_chain_response, git_create_pr_response, git_get_committed_branch_files_response,
+    git_push_response, host_scoped_request, notification, rename_file_response,
+    resolve_conflict_response, run_command_response, save_buffer_response, server_message,
+    session_scoped_request, write_file_response,
 };
 use super::server_buffer_tracker::{PendingBufferRequestKind, ServerBufferTracker};
 use super::{diff_state_proto, ripgrep_search};
@@ -63,63 +60,18 @@ pub const GRACE_PERIOD: std::time::Duration = std::time::Duration::from_secs(10 
 /// large ref list.
 const MAX_BRANCH_COUNT_CAP: usize = 500;
 
+/// Default per-file byte limit for `ReadFileContext` requests.
+const MAX_FILE_READ_BYTES: usize = 1_000_000;
+
 /// Unique identifier for a connected proxy session in daemon mode.
 pub type ConnectionId = uuid::Uuid;
 use super::protocol::RequestId;
-use crate::ai::agent::FileLocations;
-use crate::ai::blocklist::handoff::snapshot::upload_result_to_proto;
-use crate::ai::blocklist::{ReadFileContextResult, read_local_file_context};
-use crate::ai::skills::{
-    BundledSkill, SkillManager, SkillManagerEvent, bundled_skill_snapshot_protos,
-};
 use crate::auth::auth_state::{AuthState, AuthStateProvider};
 use crate::code_review::git_actions;
-use crate::server::server_api::ServerApiProvider;
 use crate::terminal::model::session::command_executor::{
     ExecuteCommandOptions, LocalCommandExecutor,
 };
 use crate::util::git;
-
-/// Resolves the global bundled resources directory populated by the install
-/// script (see [`remote_server::setup::remote_server_bundled_resources_dir`]),
-/// expanding the shell-form `~/` prefix against this process's home directory.
-///
-/// This deliberately does not use `warp_core::paths::bundled_resources_dir`,
-/// whose macOS behavior resolves resources inside an app bundle. The global
-/// location is version-independent: the last install wins, and slight skew
-/// against this daemon's version is accepted.
-fn daemon_bundled_resources_dir() -> Option<PathBuf> {
-    let dir = remote_server::setup::remote_server_bundled_resources_dir();
-    let suffix = dir.strip_prefix("~/")?;
-    let dir = dirs::home_dir()?.join(suffix);
-    dir.is_dir().then_some(dir)
-}
-fn remote_agent_context_snapshot(
-    revision: u64,
-    bundled_skills: &[RemoteSkillProto],
-    ctx: &warpui::AppContext,
-) -> RemoteAgentContextSnapshot {
-    let home_dir = dirs::home_dir()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut skills = bundled_skills.to_vec();
-    skills.extend(
-        SkillManager::as_ref(ctx)
-            .home_skills()
-            .map(|skill| RemoteSkillProto {
-                path: skill.path.display_path(),
-                content: skill.content.clone(),
-                source: Some(remote_skill_proto::Source::Home(HomeSkillMetadata {})),
-            }),
-    );
-    skills.sort_by(|a, b| a.path.cmp(&b.path));
-    RemoteAgentContextSnapshot {
-        revision,
-        home_dir,
-        skills,
-        global_rules: Vec::new(),
-    }
-}
 
 /// Outcome of dispatching a request-style `ClientMessage`.
 ///
@@ -245,12 +197,6 @@ pub struct ServerModel {
     /// Returned in every `InitializeResponse` so clients can deduplicate
     /// host-scoped models.
     host_id: String,
-    /// Bundled skill source entries detected and rendered on the daemon.
-    bundled_skills: Vec<RemoteSkillProto>,
-    /// Latest revisioned full replacement of all daemon-host Agent Mode context.
-    remote_agent_context_snapshot: RemoteAgentContextSnapshot,
-    /// Connections that have already received the current snapshot revision.
-    remote_agent_context_snapshot_sent: HashSet<ConnectionId>,
     /// Per-session command executors created from `SessionBootstrapped` notifications.
     executors: HashMap<SessionId, Arc<LocalCommandExecutor>>,
     /// Tracks in-flight file operations and handles cleanup.
@@ -301,17 +247,12 @@ impl ServerModel {
             std::process::id(),
             host_id
         );
-        let bundled_skills = Vec::new();
-        let remote_agent_context_snapshot = remote_agent_context_snapshot(1, &bundled_skills, ctx);
         let mut model = Self {
             connection_senders: HashMap::new(),
             snapshot_sent_roots_by_connection: HashMap::new(),
             grace_timer_cancel: None,
             in_progress: HashMap::new(),
             host_id,
-            bundled_skills,
-            remote_agent_context_snapshot,
-            remote_agent_context_snapshot_sent: HashSet::new(),
             executors: HashMap::new(),
             pending_file_ops: PendingFileOps::new(),
             auth_state: AuthStateProvider::as_ref(ctx).get().clone(),
@@ -650,19 +591,6 @@ impl ServerModel {
                 }
             });
         }
-        {
-            let skill_manager = SkillManager::handle(ctx);
-            ctx.subscribe_to_model(&skill_manager, |me, _, event, ctx| match event {
-                SkillManagerEvent::SkillsChanged {
-                    home_skills_changed: true,
-                } => {
-                    me.refresh_remote_agent_context_snapshot(ctx);
-                }
-                SkillManagerEvent::SkillsChanged {
-                    home_skills_changed: false,
-                } => {}
-            });
-        }
         // Subscribe to diff state manager events — convert domain dispatches
         // to proto messages and send them to connected clients.
         {
@@ -671,29 +599,6 @@ impl ServerModel {
                 me.handle_diff_state_update(dispatch);
             });
         }
-        // Parse the bundled skill catalog from the global install location.
-        // Parsing never blocks the initialize handshake: connections that
-        // initialize before parsing completes receive the catalog via the
-        // completion broadcast instead. Deliberately not feature-flag gated:
-        // the flag controls exposure on the client (catalog storage and
-        // skill selection), where the connecting user's flag state actually
-        // lives — a headless daemon only sees its own channel defaults.
-        if let Some(resources_dir) = daemon_bundled_resources_dir() {
-            ctx.spawn(
-                BundledSkill::detect_in_resources_dir(resources_dir),
-                |me, catalog, ctx| {
-                    let skills = bundled_skill_snapshot_protos(&catalog);
-                    log::info!("Daemon parsed {} bundled skills", skills.len());
-                    me.bundled_skills = skills;
-                    me.refresh_remote_agent_context_snapshot(ctx);
-                },
-            );
-        } else {
-            log::info!(
-                "Daemon found no global bundled resources directory; \
-                 bundled skills unavailable on this host"
-            );
-        }
         // Start the grace timer immediately so the daemon exits if no proxy
         // connects within GRACE_PERIOD. In practice the spawning proxy connects
         // within milliseconds, so the risk of premature shutdown is negligible;
@@ -701,42 +606,6 @@ impl ServerModel {
         // arrives.
         model.start_grace_timer(ctx);
         model
-    }
-
-    fn refresh_remote_agent_context_snapshot(&mut self, ctx: &warpui::AppContext) {
-        let revision = self
-            .remote_agent_context_snapshot
-            .revision
-            .saturating_add(1);
-        self.remote_agent_context_snapshot =
-            remote_agent_context_snapshot(revision, &self.bundled_skills, ctx);
-        self.broadcast_remote_agent_context_snapshot();
-    }
-
-    fn broadcast_remote_agent_context_snapshot(&mut self) {
-        self.send_server_message(
-            None,
-            None,
-            server_message::Message::RemoteAgentContextSnapshot(
-                self.remote_agent_context_snapshot.clone(),
-            ),
-        );
-        self.remote_agent_context_snapshot_sent
-            .extend(self.connection_senders.keys().copied());
-    }
-
-    fn send_remote_agent_context_snapshot_to_connection(&mut self, conn_id: ConnectionId) {
-        if self.remote_agent_context_snapshot_sent.contains(&conn_id) {
-            return;
-        }
-        self.send_server_message(
-            Some(conn_id),
-            None,
-            server_message::Message::RemoteAgentContextSnapshot(
-                self.remote_agent_context_snapshot.clone(),
-            ),
-        );
-        self.remote_agent_context_snapshot_sent.insert(conn_id);
     }
 
     /// Called when a proxy connects.  Inserts `conn_tx` into the connection
@@ -766,7 +635,6 @@ impl ServerModel {
     /// and starts the grace timer if no connections remain.
     pub fn deregister_connection(&mut self, conn_id: ConnectionId, ctx: &mut ModelContext<Self>) {
         self.snapshot_sent_roots_by_connection.remove(&conn_id);
-        self.remote_agent_context_snapshot_sent.remove(&conn_id);
         // Guard against double-deregister (reader and writer tasks both call
         // this on connection close; the second call must be a safe no-op).
         if self.connection_senders.remove(&conn_id).is_none() {
@@ -887,8 +755,11 @@ impl ServerModel {
                     Some(host_scoped_request::Message::GetBranches(m)) => {
                         self.handle_get_branches(m, &request_id, conn_id, ctx)
                     }
-                    Some(host_scoped_request::Message::UploadHandoffSnapshot(m)) => {
-                        self.handle_upload_handoff_snapshot(m, &request_id, conn_id, ctx)
+                    Some(host_scoped_request::Message::UploadHandoffSnapshot(_)) => {
+                        HandlerOutcome::Sync(server_message::Message::Error(ErrorResponse {
+                            code: ErrorCode::InvalidRequest.into(),
+                            message: "Handoff snapshots are not supported".to_string(),
+                        }))
                     }
                     Some(host_scoped_request::Message::GitCommitChain(m)) => {
                         self.handle_git_commit_chain(m, &request_id, conn_id, ctx)
@@ -1174,10 +1045,6 @@ impl ServerModel {
                 crate::crash_reporting::uninit_sentry();
             }
         }
-
-        // Enqueued on the same channel as the response below, so the client
-        // buffers it as a push event during the handshake.
-        self.send_remote_agent_context_snapshot_to_connection(conn_id);
 
         let server_version = ChannelState::app_version().unwrap_or("").to_string();
         HandlerOutcome::Sync(server_message::Message::InitializeResponse(
@@ -1838,47 +1705,63 @@ impl ServerModel {
             msg.files.len()
         );
 
-        let max_file_bytes = msg.max_file_bytes.map(|b| b as usize);
-        let max_batch_bytes = msg.max_batch_bytes.map(|b| b as usize);
-        let file_locations: Vec<FileLocations> = msg
-            .files
-            .into_iter()
-            .map(|f| FileLocations {
-                name: f.path,
-                lines: f
-                    .line_ranges
-                    .into_iter()
-                    .map(|r| r.start as usize..r.end as usize)
-                    .collect(),
-            })
-            .collect();
+        let max_file_bytes = msg
+            .max_file_bytes
+            .map_or(MAX_FILE_READ_BYTES, |b| b as usize);
+        let mut batch_bytes_remaining = msg.max_batch_bytes.map(|b| b as usize);
         let request_id_for_response = request_id.clone();
 
         let handle = self.spawn_request_handler(
             request_id.clone(),
             async move {
-                read_local_file_context(
-                    &file_locations,
-                    None,
-                    None,
-                    max_file_bytes,
-                    max_batch_bytes,
-                )
-                .await
-            },
-            move |me, result: anyhow::Result<ReadFileContextResult>, _ctx| {
-                let response = match result {
-                    Ok(result) => file_context_result_to_proto(result),
-                    Err(err) => ReadFileContextResponse {
-                        file_contexts: vec![],
-                        failed_files: vec![FailedFileRead {
-                            path: String::new(),
-                            error: Some(FileOperationError {
-                                message: format!("{err:#}"),
-                            }),
-                        }],
-                    },
+                let mut response = ReadFileContextResponse {
+                    file_contexts: vec![],
+                    failed_files: vec![],
                 };
+                for file in msg.files {
+                    let path = PathBuf::from(&file.path);
+                    let ranges: Vec<_> = file
+                        .line_ranges
+                        .iter()
+                        .map(|r| r.start as usize..r.end as usize)
+                        .collect();
+                    let last_modified = async_fs::metadata(&path)
+                        .await
+                        .ok()
+                        .and_then(|metadata| metadata.modified().ok());
+                    let max_bytes = batch_bytes_remaining
+                        .map_or(max_file_bytes, |remaining| remaining.min(max_file_bytes));
+                    let failure = match FileModel::read_text_file(
+                        &path,
+                        max_bytes,
+                        &ranges,
+                        last_modified,
+                    )
+                    .await
+                    {
+                        Ok(TextFileReadResult::Segments {
+                            segments,
+                            bytes_read,
+                        }) => {
+                            if let Some(remaining) = &mut batch_bytes_remaining {
+                                *remaining = remaining.saturating_sub(bytes_read);
+                            }
+                            response
+                                .file_contexts
+                                .extend(segments.into_iter().map(text_segment_to_proto));
+                            continue;
+                        }
+                        Ok(TextFileReadResult::NotText) => "File is not text".to_string(),
+                        Err(err) => format!("{err:#}"),
+                    };
+                    response.failed_files.push(FailedFileRead {
+                        path: file.path,
+                        error: Some(FileOperationError { message: failure }),
+                    });
+                }
+                response
+            },
+            move |me, response, _ctx| {
                 me.send_server_message(
                     Some(conn_id),
                     Some(&request_id_for_response),
@@ -2328,62 +2211,6 @@ impl ServerModel {
                 }
             }
         }
-    }
-
-    /// Handles `UploadHandoffSnapshot` by gathering the workspace snapshot
-    /// from the daemon's local filesystem and uploading it to GCS.
-    ///
-    /// Extracts the `AIClient` and HTTP client from `ServerApiProvider`, then
-    /// spawns the async gather+upload pipeline. Returns an
-    /// `UploadHandoffSnapshotResponse` with the token on success.
-    fn handle_upload_handoff_snapshot(
-        &mut self,
-        msg: UploadHandoffSnapshot,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        log::info!(
-            "Handling UploadHandoffSnapshot ({} paths, request_id={request_id})",
-            msg.paths.len(),
-        );
-
-        let server_api = ServerApiProvider::handle(ctx);
-        let ai_client = server_api.as_ref(ctx).get_ai_client();
-        let http = server_api.as_ref(ctx).get_http_client();
-
-        // Convert proto strings → StandardizedPath at the boundary; invalid
-        // entries are logged and dropped.
-        let paths: Vec<StandardizedPath> = msg
-            .paths
-            .into_iter()
-            .filter_map(|raw| match StandardizedPath::try_new(&raw) {
-                Ok(sp) => Some(sp),
-                Err(e) => {
-                    log::warn!("UploadHandoffSnapshot: skipping invalid path: {e}");
-                    None
-                }
-            })
-            .collect();
-        let request_id_for_response = request_id.clone();
-
-        let handle = self.spawn_request_handler(
-            request_id.clone(),
-            async move {
-                super::handoff_snapshot::gather_and_upload_handoff_snapshot(paths, ai_client, &http)
-                    .await
-            },
-            move |me, result, _ctx| {
-                let response = upload_result_to_proto(result);
-                me.send_server_message(
-                    Some(conn_id),
-                    Some(&request_id_for_response),
-                    server_message::Message::UploadHandoffSnapshotResponse(response),
-                );
-            },
-            ctx,
-        );
-        HandlerOutcome::Async(Some(handle))
     }
 
     /// Handles `GetBranches` — request/response.
@@ -3147,51 +2974,19 @@ fn requested_repo_path(repo_path: &str) -> Result<PathBuf, String> {
         .map_err(|error| format!("Invalid repo_path {repo_path}: {error}"))
 }
 
-/// Converts a [`ReadFileContextResult`] into its protobuf equivalent.
-fn file_context_result_to_proto(result: ReadFileContextResult) -> ReadFileContextResponse {
-    use crate::ai::agent::AnyFileContent;
-
-    let file_contexts = result
-        .file_contexts
-        .into_iter()
-        .map(|fc| {
-            let content = match fc.content {
-                AnyFileContent::StringContent(text) => {
-                    super::proto::file_context_proto::Content::TextContent(text)
-                }
-                AnyFileContent::BinaryContent(bytes) => {
-                    super::proto::file_context_proto::Content::BinaryContent(bytes)
-                }
-            };
-            let last_modified_epoch_millis = fc
-                .last_modified
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64);
-            FileContextProto {
-                file_name: fc.file_name,
-                content: Some(content),
-                line_range_start: fc.line_range.as_ref().map(|r| r.start as u32),
-                line_range_end: fc.line_range.as_ref().map(|r| r.end as u32),
-                last_modified_epoch_millis,
-                line_count: fc.line_count as u32,
-            }
-        })
-        .collect();
-
-    let failed_files = result
-        .failed_files
-        .into_iter()
-        .map(|failed_file| FailedFileRead {
-            path: failed_file.path,
-            error: Some(FileOperationError {
-                message: failed_file.message,
-            }),
-        })
-        .collect();
-
-    ReadFileContextResponse {
-        file_contexts,
-        failed_files,
+fn text_segment_to_proto(segment: TextFileSegment) -> FileContextProto {
+    FileContextProto {
+        file_name: segment.file_name,
+        content: Some(super::proto::file_context_proto::Content::TextContent(
+            segment.content,
+        )),
+        line_range_start: segment.line_range.as_ref().map(|r| r.start as u32),
+        line_range_end: segment.line_range.as_ref().map(|r| r.end as u32),
+        last_modified_epoch_millis: segment
+            .last_modified
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64),
+        line_count: segment.line_count as u32,
     }
 }
 

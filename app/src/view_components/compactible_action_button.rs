@@ -7,7 +7,6 @@ use warpui::elements::{
 };
 use warpui::{Action, AppContext, Element, TypedActionView, View, ViewContext, ViewHandle};
 
-use crate::ai::blocklist::inline_action::inline_action_icons::icon_size;
 use crate::ui_components::icons::Icon;
 use crate::view_components::action_button::{
     ActionButton, ActionButtonTheme, AdjoinedSide, ButtonSize, KeystrokeSource,
@@ -229,6 +228,10 @@ pub fn render_expansion_icon(
     appearance: &Appearance,
     app: &AppContext,
 ) -> Box<dyn Element> {
+    let icon_size = app.font_cache().line_height(
+        appearance.monospace_font_size(),
+        appearance.line_height_ratio(),
+    );
     ConstrainedBox::new(
         warpui::elements::Icon::new(
             if expanded {
@@ -244,7 +247,7 @@ pub fn render_expansion_icon(
         )
         .finish(),
     )
-    .with_width(icon_size(app))
-    .with_height(icon_size(app))
+    .with_width(icon_size)
+    .with_height(icon_size)
     .finish()
 }

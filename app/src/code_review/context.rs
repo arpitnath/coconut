@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use warp_editor::render::model::LineCount;
 
-use crate::ai::agent::DiffSetHunk;
 use crate::code_review::diff_state::{DiffLineType, FileDiff};
+use crate::code_review::diff_types::DiffSetHunk;
 
 /// Converts file diffs into a map keyed by repo-relative path strings.
 pub fn convert_file_diffs_to_diffset_hunks<'a, I>(files: I) -> HashMap<String, Vec<DiffSetHunk>>

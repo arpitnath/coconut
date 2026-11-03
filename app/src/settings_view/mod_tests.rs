@@ -93,7 +93,6 @@ fn match_data_countable_zero_is_not_truthy() {
 
 #[test]
 fn subpage_display_names_are_correct() {
-    assert_eq!(SettingsSection::WarpAgent.to_string(), "Warp Agent");
     assert_eq!(
         SettingsSection::ThirdPartyCLIAgents.to_string(),
         "Third party CLI agents"
@@ -117,7 +116,6 @@ fn subpage_display_names_are_correct() {
 const ALL_SECTIONS: &[SettingsSection] = &[
     SettingsSection::About,
     SettingsSection::Account,
-    SettingsSection::BillingAndUsage,
     SettingsSection::Appearance,
     SettingsSection::Features,
     SettingsSection::Keybindings,
@@ -126,7 +124,6 @@ const ALL_SECTIONS: &[SettingsSection] = &[
     SettingsSection::SharedBlocks,
     SettingsSection::Teams,
     SettingsSection::Warpify,
-    SettingsSection::WarpAgent,
     SettingsSection::ThirdPartyCLIAgents,
     SettingsSection::CodeIndexing,
     SettingsSection::EditorAndCodeReview,
@@ -139,7 +136,6 @@ fn all_sections_list_is_exhaustive() {
         let known = match section {
             SettingsSection::About
             | SettingsSection::Account
-            | SettingsSection::BillingAndUsage
             | SettingsSection::Appearance
             | SettingsSection::Features
             | SettingsSection::Keybindings
@@ -148,7 +144,6 @@ fn all_sections_list_is_exhaustive() {
             | SettingsSection::SharedBlocks
             | SettingsSection::Teams
             | SettingsSection::Warpify
-            | SettingsSection::WarpAgent
             | SettingsSection::ThirdPartyCLIAgents
             | SettingsSection::CodeIndexing
             | SettingsSection::EditorAndCodeReview
@@ -197,14 +192,6 @@ fn slugs_were_seeded_from_the_display_labels_they_replaced() {
 
 #[test]
 fn from_slug_accepts_legacy_spellings() {
-    // Both the legacy "Oz" name and the current "Warp Agent" slug must resolve
-    // to SettingsSection::WarpAgent so existing deep links, persisted sessions
-    // and external callers keep working after the user-facing rename (see
-    // specs/GH1063/product.md, Behavior #8).
-    assert_eq!(
-        SettingsSection::from_slug("Oz"),
-        Some(SettingsSection::WarpAgent)
-    );
     assert_eq!(
         SettingsSection::from_slug("ThirdPartyCLIAgents"),
         Some(SettingsSection::ThirdPartyCLIAgents)
@@ -221,14 +208,8 @@ fn from_slug_accepts_legacy_spellings() {
 
 #[test]
 fn from_slug_maps_superseded_page_names_to_the_page_that_replaced_them() {
-    // `AI`, `Code` and `MCP Servers` named pages that have since been split or
-    // moved. Persisted sessions and warpctrl callers still use them, so they
-    // resolve here, at the boundary, rather than existing as sections of their
-    // own that every caller would have to remember to normalize.
-    assert_eq!(
-        SettingsSection::from_slug("AI"),
-        Some(SettingsSection::WarpAgent)
-    );
+    // `Code` named a page that has since been split. Persisted sessions and warpctrl callers
+    // still use it, so it resolves here, at the boundary.
     assert_eq!(
         SettingsSection::from_slug("Code"),
         Some(SettingsSection::CodeIndexing)
@@ -252,7 +233,7 @@ use nav::{SettingsNavItem, SettingsUmbrella};
 /// declares. Duplicated here rather than shared so these tests can assert
 /// fixed nav-stop indices against a deliberately trimmed sidebar.
 const AGENT_SUBPAGES: &[SettingsSection] = &[
-    SettingsSection::WarpAgent,
+    SettingsSection::Features,
     SettingsSection::Privacy,
     SettingsSection::Scripting,
     SettingsSection::ThirdPartyCLIAgents,
@@ -264,7 +245,7 @@ fn realistic_nav_items() -> Vec<SettingsNavItem> {
     vec![
         SettingsNavItem::Page(SettingsSection::Account),
         SettingsNavItem::Umbrella(SettingsUmbrella::new("Agents", AGENT_SUBPAGES.to_vec())),
-        SettingsNavItem::Page(SettingsSection::BillingAndUsage),
+        SettingsNavItem::Page(SettingsSection::Appearance),
         SettingsNavItem::Umbrella(SettingsUmbrella::new(
             "Code",
             vec![
@@ -295,7 +276,7 @@ fn collapsed_umbrella_is_a_single_nav_stop() {
     // All umbrellas default to collapsed.
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    // Expect: Account, <Agents umbrella>, BillingAndUsage, <Code umbrella>,
+    // Expect: Account, <Agents umbrella>, Appearance, <Code umbrella>,
     // <Cloud platform umbrella>, Teams.
     assert_eq!(stops.len(), 6);
     assert!(matches!(
@@ -306,13 +287,13 @@ fn collapsed_umbrella_is_a_single_nav_stop() {
         stops[1],
         NavStop::CollapsedUmbrella {
             nav_index: 1,
-            first_subpage: SettingsSection::WarpAgent,
+            first_subpage: SettingsSection::Features,
             last_subpage: SettingsSection::ThirdPartyCLIAgents,
         }
     ));
     assert!(matches!(
         stops[2],
-        NavStop::Section(SettingsSection::BillingAndUsage)
+        NavStop::Section(SettingsSection::Appearance)
     ));
     assert!(matches!(
         stops[3],
@@ -341,8 +322,8 @@ fn expanded_umbrella_produces_section_stop_per_subpage() {
 
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    // Expect: Account, WarpAgent, Privacy, Scripting,
-    // ThirdPartyCLIAgents, BillingAndUsage, <Code umbrella>,
+    // Expect: Account, Features, Privacy, Scripting,
+    // ThirdPartyCLIAgents, Appearance, <Code umbrella>,
     // <Cloud platform umbrella>, Teams.
     let sections: Vec<_> = stops
         .iter()
@@ -355,11 +336,11 @@ fn expanded_umbrella_produces_section_stop_per_subpage() {
         sections,
         vec![
             "Account",
-            "WarpAgent",
+            "Features",
             "Privacy",
             "Scripting",
             "ThirdPartyCLIAgents",
-            "BillingAndUsage",
+            "Appearance",
             "Umbrella@3",
             "Umbrella@4",
             "Teams",
@@ -374,8 +355,8 @@ fn collapsed_umbrella_with_filtered_subpages_uses_first_visible_subpage() {
     let nav_items = realistic_nav_items();
 
     let stops = build_nav_stops(&nav_items, |section| {
-        // Hide WarpAgent (first AI subpage); keep the rest.
-        section != SettingsSection::WarpAgent
+        // Hide Features (first AI subpage); keep the rest.
+        section != SettingsSection::Features
     });
 
     let agents_stop = stops
@@ -392,12 +373,12 @@ fn collapsed_umbrella_with_filtered_subpages_uses_first_visible_subpage() {
             assert_eq!(
                 *first_subpage,
                 SettingsSection::Privacy,
-                "WarpAgent is hidden by the filter, so the first visible subpage is Privacy"
+                "Features is hidden by the filter, so the first visible subpage is Privacy"
             );
             assert_eq!(
                 *last_subpage,
                 SettingsSection::ThirdPartyCLIAgents,
-                "last_subpage is unaffected by hiding WarpAgent and should remain the last visible subpage"
+                "last_subpage is unaffected by hiding Features and should remain the last visible subpage"
             );
         }
         _ => unreachable!(),
@@ -458,7 +439,7 @@ fn current_stop_index_matches_section_stop() {
     let nav_items = realistic_nav_items();
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    let idx = current_stop_index(&stops, &nav_items, SettingsSection::BillingAndUsage);
+    let idx = current_stop_index(&stops, &nav_items, SettingsSection::Appearance);
     assert_eq!(idx, Some(2));
 }
 
@@ -543,15 +524,15 @@ fn arrow_down_from_account_with_collapsed_agents_lands_on_first_subpage() {
     let nav_items = realistic_nav_items();
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    // Pressing Down from Account should auto-expand Agents and select WarpAgent,
-    // not skip over to BillingAndUsage.
+    // Pressing Down from Account should auto-expand Agents and select Features,
+    // not skip over to Appearance.
     let next = simulate_cycle(
         &nav_items,
         &stops,
         SettingsSection::Account,
         CycleDirection::Down,
     );
-    assert_eq!(next, SettingsSection::WarpAgent);
+    assert_eq!(next, SettingsSection::Features);
 }
 
 #[test]
@@ -559,14 +540,14 @@ fn arrow_up_from_billing_and_usage_with_collapsed_agents_lands_on_last_subpage()
     let nav_items = realistic_nav_items();
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    // Pressing Up from BillingAndUsage should land on the collapsed Agents
+    // Pressing Up from Appearance should land on the collapsed Agents
     // umbrella, which resolves to ThirdPartyCLIAgents (last visible subpage)
     // so the user continues moving in natural reading order rather than being
     // jumped back to the top of the umbrella.
     let next = simulate_cycle(
         &nav_items,
         &stops,
-        SettingsSection::BillingAndUsage,
+        SettingsSection::Appearance,
         CycleDirection::Up,
     );
     assert_eq!(next, SettingsSection::ThirdPartyCLIAgents);
@@ -585,13 +566,13 @@ fn arrow_up_into_collapsed_umbrella_respects_search_filter_for_last_subpage() {
     };
     let stops = build_nav_stops(&nav_items, is_visible);
 
-    // From BillingAndUsage, Up should land on the last *visible* AI subpage
+    // From Appearance, Up should land on the last *visible* AI subpage
     // (Privacy), not on the filtered-out Scripting/ThirdPartyCLIAgents
-    // or on the first subpage WarpAgent.
+    // or on the first subpage Features.
     let next = simulate_cycle(
         &nav_items,
         &stops,
-        SettingsSection::BillingAndUsage,
+        SettingsSection::Appearance,
         CycleDirection::Up,
     );
     assert_eq!(next, SettingsSection::Privacy);
@@ -604,14 +585,14 @@ fn arrow_down_from_expanded_last_subpage_leaves_umbrella() {
     let stops = build_nav_stops(&nav_items, |_| true);
 
     // ThirdPartyCLIAgents is the last Agents subpage; Down should move to
-    // BillingAndUsage (the next top-level page in the nav order).
+    // Appearance (the next top-level page in the nav order).
     let next = simulate_cycle(
         &nav_items,
         &stops,
         SettingsSection::ThirdPartyCLIAgents,
         CycleDirection::Down,
     );
-    assert_eq!(next, SettingsSection::BillingAndUsage);
+    assert_eq!(next, SettingsSection::Appearance);
 }
 
 #[test]
@@ -620,12 +601,12 @@ fn arrow_down_across_adjacent_collapsed_umbrellas() {
     // Both Code and Cloud platform umbrellas are collapsed.
     let stops = build_nav_stops(&nav_items, |_| true);
 
-    // From BillingAndUsage, Down should land on the first Code subpage
+    // From Appearance, Down should land on the first Code subpage
     // (Code umbrella auto-expands).
     let next_after_billing = simulate_cycle(
         &nav_items,
         &stops,
-        SettingsSection::BillingAndUsage,
+        SettingsSection::Appearance,
         CycleDirection::Down,
     );
     assert_eq!(next_after_billing, SettingsSection::CodeIndexing);
@@ -645,13 +626,13 @@ fn arrow_down_across_adjacent_collapsed_umbrellas() {
 #[test]
 fn arrow_down_collapsed_umbrella_respects_search_filter() {
     let nav_items = realistic_nav_items();
-    // Search filter hides WarpAgent so the first visible AI subpage is
+    // Search filter hides Features so the first visible AI subpage is
     // Privacy.
-    let is_visible = |section: SettingsSection| !matches!(section, SettingsSection::WarpAgent);
+    let is_visible = |section: SettingsSection| !matches!(section, SettingsSection::Features);
     let stops = build_nav_stops(&nav_items, is_visible);
 
     // From Account, Down should land on Privacy (first visible
-    // subpage of the still-collapsed Agents umbrella), not on WarpAgent.
+    // subpage of the still-collapsed Agents umbrella), not on Features.
     let next = simulate_cycle(
         &nav_items,
         &stops,
