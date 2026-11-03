@@ -1,6 +1,4 @@
-pub use cloud_object_models::{
-    CloudEnvVarCollection, CloudEnvVarCollectionModel, EnvVar, EnvVarCollection, EnvVarValue,
-};
+pub use cloud_object_models::{EnvVar, EnvVarCollection, EnvVarValue};
 use itertools::Itertools;
 use warp_util::path::ShellFamily;
 
@@ -11,17 +9,7 @@ pub mod view {
     }
 }
 
-use crate::cloud_object::model::generic_string_model::StringModel;
-use crate::cloud_object::model::json_model::JsonModel;
-use crate::cloud_object::{
-    GenericStringObjectFormat, GenericStringObjectUniqueKey, JsonObjectType, Revision,
-};
-use crate::drive::items::WarpDriveItem;
-use crate::drive::items::env_var_collection::WarpDriveEnvVarCollection;
-use crate::server::ids::SyncId;
-use crate::server::sync_queue::QueueItem;
 use crate::terminal::shell::ShellType;
-use crate::{Appearance, CloudObjectTypeAndId};
 
 pub trait EnvVarExt {
     fn get_initialization_string(&self, shell_type: ShellType) -> String;
@@ -77,91 +65,6 @@ trait EnvVarCollectionKeyValueIter {
 impl EnvVarCollectionKeyValueIter for EnvVarCollection {
     fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)> {
         self.vars.iter().map(|var| (var.name.as_str(), &var.value))
-    }
-}
-
-impl StringModel for EnvVarCollection {
-    type CloudObjectType = CloudEnvVarCollection;
-
-    fn model_type_name(&self) -> &'static str {
-        "Environment variables"
-    }
-
-    fn should_enforce_revisions() -> bool {
-        true
-    }
-
-    fn model_format() -> GenericStringObjectFormat {
-        GenericStringObjectFormat::Json(Self::json_object_type())
-    }
-
-    fn display_name(&self) -> String {
-        self.title.clone().unwrap_or_default()
-    }
-
-    fn set_display_name(&mut self, name: &str) {
-        self.title = if name.is_empty() {
-            None
-        } else {
-            Some(name.to_owned())
-        }
-    }
-
-    fn update_object_queue_item(
-        &self,
-        revision_ts: Option<Revision>,
-        object: &CloudEnvVarCollection,
-    ) -> QueueItem {
-        QueueItem::UpdateEnvVarCollection {
-            model: object.model().clone().into(),
-            id: object.id,
-            revision: revision_ts.or(object.metadata.revision),
-        }
-    }
-
-    fn uniqueness_key(&self) -> Option<GenericStringObjectUniqueKey> {
-        None
-    }
-
-    fn should_show_activity_toasts() -> bool {
-        true
-    }
-
-    fn warn_if_unsaved_at_quit() -> bool {
-        true
-    }
-
-    fn renders_in_warp_drive(&self) -> bool {
-        true
-    }
-
-    fn can_export(&self) -> bool {
-        true
-    }
-
-    fn supports_linking(&self) -> bool {
-        true
-    }
-
-    fn to_warp_drive_item(
-        &self,
-        id: SyncId,
-        _appearance: &Appearance,
-        env_var_collection: &CloudEnvVarCollection,
-    ) -> Option<Box<dyn WarpDriveItem>> {
-        Some(Box::new(WarpDriveEnvVarCollection::new(
-            CloudObjectTypeAndId::GenericStringObject {
-                object_type: GenericStringObjectFormat::Json(JsonObjectType::EnvVarCollection),
-                id,
-            },
-            env_var_collection.clone(),
-        )))
-    }
-}
-
-impl JsonModel for EnvVarCollection {
-    fn json_object_type() -> JsonObjectType {
-        JsonObjectType::EnvVarCollection
     }
 }
 
