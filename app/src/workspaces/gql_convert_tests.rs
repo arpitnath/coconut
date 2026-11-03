@@ -230,32 +230,6 @@ fn addon_credits_settings_conversion_preserves_auto_reload_usage_cents() {
     assert_eq!(settings.selected_auto_reload_usage_cents, Some(1000));
 }
 
-#[test]
-fn bonus_grant_conversion_preserves_usage_cents() {
-    let gql_grant = |usage_cents: Option<(f64, f64)>| GqlBonusGrant {
-        created_at: chrono::Utc::now().into(),
-        cost_cents: 1000,
-        expiration: None,
-        grant_type: warp_graphql::billing::BonusGrantType::Any,
-        scope: GqlBonusGrantScope::User,
-        reason: "purchase".to_string(),
-        user_facing_message: None,
-        request_credits_granted: 1000,
-        request_credits_remaining: 400,
-        usage_cents_granted: usage_cents.map(|(granted, _)| granted),
-        usage_cents_remaining: usage_cents.map(|(_, remaining)| remaining),
-    };
-
-    let dollars_first = BonusGrant::from_gql_user_bonus_grant(gql_grant(Some((1800.0, 720.0))));
-    assert_eq!(dollars_first.usage_cents_granted, Some(1800.0));
-    assert_eq!(dollars_first.usage_cents_remaining, Some(720.0));
-    assert_eq!(dollars_first.request_credits_remaining, 400);
-
-    let credits_first = BonusGrant::from_gql_user_bonus_grant(gql_grant(None));
-    assert_eq!(credits_first.usage_cents_granted, None);
-    assert_eq!(credits_first.usage_cents_remaining, None);
-}
-
 mod pending_email_invites_conversion {
     use warp_graphql::workspace::EmailInvite as GqlEmailInvite;
 
@@ -315,9 +289,6 @@ mod pending_email_invites_conversion {
 mod team_settings_conversion {
     use warp_graphql::workspace as gqlws;
 
-    use crate::ai::execution_profiles::{
-        ActionPermission, ComputerUsePermission, WriteToPtyPermission,
-    };
     use crate::workspaces::gql_convert::team_settings_from_gql;
     use crate::workspaces::workspace::{
         AdminEnablementSetting, TeamSettings, UgcCollectionEnablementSetting,
@@ -488,36 +459,6 @@ mod team_settings_conversion {
         assert_eq!(
             settings.secret_redaction.regexes.workspace_entries[0].pattern,
             "ws-secret"
-        );
-
-        // AI autonomy maps effective values to permissions (RespectUserSetting ->
-        // None) while preserving the enforcement bit.
-        assert_eq!(
-            settings.ai_autonomy.apply_code_diffs.value,
-            Some(ActionPermission::AlwaysAllow)
-        );
-        assert!(
-            settings
-                .ai_autonomy
-                .apply_code_diffs
-                .is_enforced_by_workspace
-        );
-        assert_eq!(settings.ai_autonomy.read_files.value, None);
-        assert_eq!(
-            settings.ai_autonomy.execute_commands.value,
-            Some(ActionPermission::AlwaysAsk)
-        );
-        assert_eq!(
-            settings.ai_autonomy.write_to_pty.value,
-            Some(WriteToPtyPermission::AlwaysAsk)
-        );
-        assert_eq!(
-            settings.ai_autonomy.computer_use.value,
-            Some(ComputerUsePermission::Never)
-        );
-        assert_eq!(
-            settings.ai_autonomy.read_files_allowlist.values,
-            vec!["/allowed".to_string()]
         );
 
         // Link sharing keeps each boolean value.

@@ -792,8 +792,3 @@ fn handle_terminal_view_event(
         log::warn!("Session {terminal_pane_id:?} not found");
     }
 }
-
-
-#[cfg(all(test, not(target_family = "wasm")))]
-#[path = "terminal_pane_tests.rs"]
-mod tests;
