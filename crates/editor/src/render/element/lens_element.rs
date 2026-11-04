@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+use rangemap::RangeSet;
+use string_offset::CharOffset;
+
 use warpui_core::elements::Point;
 use warpui_core::event::DispatchedEvent;
 use warpui_core::geometry::rect::RectF;
@@ -18,6 +21,9 @@ use crate::render::model::{BlockItem, RenderLineLocation, RenderState};
 
 pub struct RichTextElementLens<V: EditorView> {
     blocks: Option<Vec<Box<dyn RenderableBlock>>>,
+    /// Character ranges of the laid-out blocks, so syntax colours are fetched for these lines
+    /// rather than for whatever the main editor has scrolled to.
+    char_ranges: RangeSet<CharOffset>,
     line_range: Range<RenderLineLocation>,
     pub model: ModelHandle<RenderState>,
     display_options: DisplayOptions,
@@ -38,6 +44,7 @@ impl<V: EditorView> RichTextElementLens<V> {
             element_origin: None,
             model,
             blocks: None,
+            char_ranges: RangeSet::new(),
             parent_view,
             display_options,
             line_range,
@@ -67,6 +74,12 @@ impl<V: EditorView> Element for RichTextElementLens<V> {
         let mut total_height = 0.;
         let blocks =
             model.blocks_in_line_range(self.line_range.clone(), constraint.max.x().into_pixels());
+        self.char_ranges = RangeSet::new();
+        for (item, block) in &blocks {
+            let start = item.block_offset;
+            self.char_ranges
+                .insert(start..start + block.content_length());
+        }
 
         // Only support paragraphs and temporary blocks for now. This should be extensible to more block types in the future.
         let mut renderable_blocks: Vec<Box<dyn RenderableBlock>> = blocks
@@ -129,7 +142,7 @@ impl<V: EditorView> Element for RichTextElementLens<V> {
             false,              /* no cursor blink */
             Default::default(), /* no cursor type */
             parent.text_decorations(
-                model.viewport_charoffset_range(),
+                self.char_ranges.clone(),
                 model.next_render_buffer_version(),
                 app,
             ),
