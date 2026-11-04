@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures::FutureExt as _;
 use instant::Instant;
 use remote_server::auth::RemoteServerAuthContext;
 use remote_server::setup::{
@@ -13,6 +12,7 @@ use warp_core::SessionId;
 use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity, WeakModelHandle};
 
 use super::pty_controller::{EventLoopSender, PtyController};
+use crate::remote_server::auth_context::local_auth_context;
 use crate::remote_server::manager::{RemoteServerManager, RemoteServerManagerEvent};
 use crate::remote_server::ssh_transport::SshTransport;
 use crate::settings::PrivacySettings;
@@ -516,13 +516,7 @@ impl<T: EventLoopSender> RemoteServerController<T> {
         let crash_reporting_enabled = PrivacySettings::handle(ctx)
             .as_ref(ctx)
             .is_crash_reporting_enabled;
-        Arc::new(RemoteServerAuthContext::new(
-            || futures::future::ready(None).boxed(),
-            || "local".to_owned(),
-            String::new(),
-            String::new(),
-            crash_reporting_enabled,
-        ))
+        Arc::new(local_auth_context(crash_reporting_enabled))
     }
 
     fn connect_session_for_current_identity(
