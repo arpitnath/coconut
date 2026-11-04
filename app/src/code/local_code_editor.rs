@@ -72,6 +72,7 @@ use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::{CodeEditorModel, HoverableLink};
 use crate::code::editor::signature_help::SignatureHelpRequest;
+use crate::code::editor::trailing_whitespace;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::git_base;
@@ -99,6 +100,7 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
+const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdx"];
 /// Typing pause before the project's linters run over the buffer.
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
@@ -3012,9 +3014,28 @@ impl LocalCodeEditorView {
             return Err(ImmediateSaveError::NoFileId);
         };
 
+        self.trim_trailing_whitespace(ctx);
         // Always attempt to format before saving if LSP is available
         self.format_and_save(file_id, ctx);
         Ok(())
+    }
+
+    /// Markdown is skipped because two trailing spaces there mean a line break.
+    fn trim_trailing_whitespace(&mut self, ctx: &mut ViewContext<Self>) {
+        let is_markdown = self.file_path().is_some_and(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| MARKDOWN_EXTENSIONS.contains(&extension))
+        });
+        if !*CodeSettings::as_ref(ctx).trim_trailing_whitespace_on_save || is_markdown {
+            return;
+        }
+        let text = self.editor.as_ref(ctx).text(ctx).into_string();
+        let trimmed = trailing_whitespace::trim(&text);
+        if let Ok(edits) = Vec1::try_from_vec(format_service::edits_between(&text, &trimmed)) {
+            self.editor
+                .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
+        }
     }
 
     /// Open a save dialog to save the file with a new name, optionally with a completion callback.

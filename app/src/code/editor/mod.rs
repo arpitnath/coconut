@@ -12,12 +12,14 @@ pub mod goto_line;
 mod indent_guides;
 pub mod line;
 mod line_iterator;
+mod line_marks;
 pub mod model;
 mod nav_bar;
 mod occurrences;
 pub mod rename;
 pub mod scroll;
 pub mod signature_help;
+pub mod trailing_whitespace;
 pub mod view;
 
 pub use comment_editor::{CommentEditor, CommentEditorEvent};

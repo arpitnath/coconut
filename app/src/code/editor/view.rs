@@ -73,12 +73,14 @@ use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewE
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
 use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
+use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
     CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
 use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
 use crate::code::editor::scroll::{ScrollPosition, ScrollTrigger, ScrollWheelBehavior};
+use crate::code::editor::trailing_whitespace::TrailingWhitespace;
 use crate::code::{
     NoopCommentEditorProvider, NoopFindReferencesCardProvider, ShowCommentEditorProvider,
     ShowFindReferencesCardProvider,
@@ -192,7 +194,7 @@ struct DisplayHandles {
     display_state: DisplayStateHandle,
     wrapper_state_handle: EditorWrapperStateHandle,
     /// Rebuilt only when the buffer changes.
-    indent_guides: RefCell<Option<(BufferVersion, Arc<IndentGuides>)>>,
+    line_marks: RefCell<Option<(BufferVersion, Arc<LineMarks>)>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -653,7 +655,7 @@ impl CodeEditorView {
             Default::default(),
             Default::default(),
             false,
-            Some(self.indent_guides(ctx)),
+            Some(self.line_marks(ctx)),
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -1513,13 +1515,13 @@ impl CodeEditorView {
         ctx.emit(CodeEditorEvent::Focused);
     }
 
-    fn indent_guides(&self, ctx: &AppContext) -> Arc<IndentGuides> {
+    fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
         let version = self.buffer_version(ctx);
-        let mut cache = self.display_states.indent_guides.borrow_mut();
-        if let Some((cached_version, guides)) = cache.as_ref()
+        let mut cache = self.display_states.line_marks.borrow_mut();
+        if let Some((cached_version, marks)) = cache.as_ref()
             && *cached_version == version
         {
-            return guides.clone();
+            return marks.clone();
         }
 
         let unit_columns = match self.indent_unit(ctx) {
@@ -1527,13 +1529,13 @@ impl CodeEditorView {
             IndentUnit::Space(columns) => columns,
         };
         let text = self.model.as_ref(ctx).buffer().as_ref(ctx).text();
-        let guides = Arc::new(IndentGuides::new(
-            text.as_str(),
-            unit_columns,
-            TAB_SIZE.into(),
-        ));
-        *cache = Some((version, guides.clone()));
-        guides
+        let text = text.as_str();
+        let marks = Arc::new(LineMarks {
+            indent_guides: Some(IndentGuides::new(text, unit_columns, TAB_SIZE.into())),
+            trailing_whitespace: Some(TrailingWhitespace::new(text, TAB_SIZE.into())),
+        });
+        *cache = Some((version, marks.clone()));
+        marks
     }
 
     pub fn indent_unit(&self, ctx: &AppContext) -> IndentUnit {
@@ -2797,7 +2799,7 @@ impl View for CodeEditorView {
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
             self.display_options.reserve_copy_context_slot,
-            Some(self.indent_guides(app)),
+            Some(self.line_marks(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,
