@@ -21,15 +21,10 @@ pub fn matching_bracket(
     offset: usize,
     pairs: &[(char, char)],
 ) -> Option<BracketPair<usize>> {
-    let pairs: Vec<_> = pairs
-        .iter()
-        .copied()
-        .filter(|(open, close)| open != close)
-        .collect();
-    let pairs = if pairs.is_empty() {
-        DEFAULT_PAIRS
+    let pairs = if pairs.iter().copied().any(is_pair) {
+        pairs
     } else {
-        &pairs
+        DEFAULT_PAIRS
     };
     [Some(offset), offset.checked_sub(1)]
         .into_iter()
@@ -47,8 +42,10 @@ fn pair_for_token_at(
         return None;
     }
     let kind = single_char(token.kind())?;
-    let (open, close) = *pairs
+    let (open, close) = pairs
         .iter()
+        .copied()
+        .filter(|pair| is_pair(*pair))
         .find(|(open, close)| kind == *open || kind == *close)?;
     let partner = if kind == open {
         partner_among_siblings(token, open, close, Direction::Forward)?
@@ -94,6 +91,11 @@ fn partner_among_siblings<'tree>(
         sibling = step(node);
     }
     None
+}
+
+/// Quotes are listed as pairs too, but an opening quote can't be told from a closing one.
+fn is_pair((open, close): (char, char)) -> bool {
+    open != close
 }
 
 fn single_char(text: &str) -> Option<char> {
