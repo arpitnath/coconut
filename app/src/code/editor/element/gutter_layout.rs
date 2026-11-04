@@ -10,7 +10,7 @@ const BAR_GAP_AFTER: f32 = 2.;
 /// Room for the change bar at its widest, since it widens on hover.
 pub const BAR_COLUMN_WIDTH: f32 = 5.;
 /// Space between the last gutter column and the code.
-const CODE_GAP: f32 = 1.;
+const CODE_GAP: f32 = 3.;
 
 /// A fixed position for a gutter button, so buttons never shift when others are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
