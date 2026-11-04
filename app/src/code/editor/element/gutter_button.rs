@@ -97,7 +97,7 @@ impl GutterButton for RevertHunkButton {
     }
 
     fn icon(&self) -> Icon {
-        Icon::ReverseLeft
+        Icon::ArrowBackUp
     }
 }
 
@@ -155,7 +155,7 @@ impl GutterButton for CommentButton {
         match self {
             CommentButton::CreateNewComment
             | CommentButton::Disabled
-            | CommentButton::EditorOpenedToCreateNewComment => Icon::MessagePlusSquare,
+            | CommentButton::EditorOpenedToCreateNewComment => Icon::SquarePlus,
             CommentButton::AddedComment | CommentButton::EditorOpenedToUpdateComment => {
                 Icon::MessageText
             }
