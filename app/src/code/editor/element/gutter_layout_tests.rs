@@ -1,13 +1,11 @@
-use super::{BAR_COLUMN_WIDTH, BREAKPOINT_COLUMN_WIDTH, GutterLayout, GutterSlot, GutterSlots};
+use super::{BAR_COLUMN_WIDTH, BREAKPOINT_COLUMN_WIDTH, GutterLayout};
 
 const CHAR: f32 = 8.;
-const SLOT: f32 = 20.;
 
 #[test]
 fn the_number_column_fits_a_breakpoint_dot_and_the_largest_number() {
     let digits_width = |max_line_number| {
-        GutterLayout::new(max_line_number, CHAR, GutterSlots::default(), SLOT).number_width
-            - BREAKPOINT_COLUMN_WIDTH
+        GutterLayout::new(max_line_number, CHAR).number_width - BREAKPOINT_COLUMN_WIDTH
     };
     assert_eq!(digits_width(9), CHAR);
     assert_eq!(digits_width(10), 2. * CHAR);
@@ -17,32 +15,11 @@ fn the_number_column_fits_a_breakpoint_dot_and_the_largest_number() {
 }
 
 #[test]
-fn the_change_bar_sits_just_after_the_numbers() {
-    let layout = GutterLayout::new(200, CHAR, GutterSlots::default(), SLOT);
-    assert_eq!(layout.bar_x, BREAKPOINT_COLUMN_WIDTH + 3. * CHAR + 6.);
-    assert_eq!(layout.width, layout.bar_x + BAR_COLUMN_WIDTH + 6. + 3.);
-}
-
-#[test]
-fn slots_keep_their_order_and_reserve_width() {
-    let slots = GutterSlots {
-        revert: true,
-        comment: true,
-    };
-    let layout = GutterLayout::new(200, CHAR, slots, SLOT);
-    let revert = layout.slot_x(GutterSlot::Revert).unwrap();
-    assert_eq!(layout.slot_x(GutterSlot::Comment), Some(revert + SLOT));
-    assert_eq!(layout.width, revert + 2. * SLOT + 3.);
-}
-
-#[test]
-fn a_missing_slot_takes_no_space() {
-    let slots = GutterSlots {
-        revert: false,
-        comment: true,
-    };
-    let layout = GutterLayout::new(200, CHAR, slots, SLOT);
-    assert_eq!(layout.slot_x(GutterSlot::Revert), None);
-    let comment = layout.slot_x(GutterSlot::Comment).unwrap();
-    assert_eq!(layout.width, comment + SLOT + 3.);
+fn the_numbers_follow_the_change_bar_and_the_code_follows_the_numbers() {
+    let layout = GutterLayout::new(200, CHAR);
+    assert_eq!(layout.number_x, BAR_COLUMN_WIDTH);
+    assert_eq!(
+        layout.width,
+        BAR_COLUMN_WIDTH + BREAKPOINT_COLUMN_WIDTH + 3. * CHAR + 12.
+    );
 }

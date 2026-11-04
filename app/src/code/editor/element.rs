@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use gutter_button::{CommentButton, RevertHunkButton};
-pub use gutter_layout::GutterSlots;
 use parking_lot::Mutex;
 use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
@@ -40,7 +39,7 @@ use warpui::{
 use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
 use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
-use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot};
+use crate::code::editor::element::gutter_layout::GutterLayout;
 use crate::code::editor::element::hunk_controls::HunkControl;
 use crate::code::editor::element::marks::{
     MarkRow, MarkStyle, paint_indent_guides, paint_trailing_whitespace,
@@ -53,8 +52,6 @@ use crate::view_components::action_button::{ActionButtonTheme, SecondaryTheme};
 
 const VERTICAL_DIFF_HUNK_INDICATOR_WIDTH: f32 = 3.;
 const VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH: f32 = gutter_layout::BAR_COLUMN_WIDTH;
-/// Space between neighbouring gutter buttons.
-const SLOT_GAP: f32 = 2.;
 
 /// How far the cursor moves per character in a monospace font. Unlike `em_width`, this includes
 /// the space around each glyph, so columns of text line up with it.
@@ -221,8 +218,7 @@ impl GutterElement {
                     // For diff hunks, check if position is in the sliver or the full gutter
                     // Get the sliver size (always use expanded=true for hit testing)
                     let sliver_size = self.diff_hunk_size(true, layout)?;
-                    let sliver_rect =
-                        RectF::new(gutter_origin + vec2f(layout.bar_x, 0.), sliver_size);
+                    let sliver_rect = RectF::new(gutter_origin, sliver_size);
                     sliver_rect.contains_point(position)
                 };
 
@@ -433,9 +429,6 @@ pub struct EditorWrapper<V: EditorView> {
     hunk_controls: Option<PlacedHunkControls>,
     /// Display state of the "comment" button shown next to diff hunks.
     comment_button: Option<CommentButton>,
-    /// The slots the gutter keeps space for. Lenses of an editor pass the same slots so their
-    /// code lines up with it.
-    slots: GutterSlots,
     /// Column positions, computed at the start of each layout.
     gutter_layout: GutterLayout,
     line_marks: Option<Arc<LineMarks>>,
@@ -599,7 +592,6 @@ impl<V: EditorView> EditorWrapper<V> {
         focused_diff_line_range: Option<Range<LineCount>>,
         revert_hunk_button: Option<RevertHunkButton>,
         comment_button: Option<CommentButton>,
-        slots: GutterSlots,
         line_marks: Option<Arc<LineMarks>>,
         saved_comments: Vec<SavedComment>,
         expand_diff_indicator_width_on_hover: bool,
@@ -624,7 +616,6 @@ impl<V: EditorView> EditorWrapper<V> {
             revert_hunk_button,
             hunk_controls: None,
             comment_button,
-            slots,
             gutter_layout: GutterLayout::default(),
             line_marks,
             expand_diff_indicator_width_on_hover,
@@ -664,18 +655,7 @@ impl<V: EditorView> EditorWrapper<V> {
             return GutterLayout::default();
         };
         let char_width = char_advance(app, config.font_family, config.font_size);
-        let line_height = self
-            .model()
-            .as_ref(app)
-            .styles()
-            .base_line_height()
-            .as_f32();
-        GutterLayout::new(
-            config.max_line_number,
-            char_width,
-            self.slots,
-            button_size(line_height) + SLOT_GAP,
-        )
+        GutterLayout::new(config.max_line_number, char_width)
     }
 
     /// True iff the diff hunks are expanded in the underlying editor model.
@@ -1343,18 +1323,17 @@ impl<V: EditorView> EditorWrapper<V> {
                 .with_width(layout.number_width)
                 .with_height(gutter_element_height)
                 .finish(),
-            0.,
+            layout.number_x,
             0.,
         );
 
-        // Centre the buttons on the row's first line.
+        // Centre the button on the row's first line.
         let button_y = (line_height - button_size(line_height)) / 2.;
 
         let show_comment_button = self.show_comment_button()
             && (should_show_comment_button || is_active_comment_on_current_line);
-        if let Some(comment_button) = self.comment_button.as_ref().filter(|_| show_comment_button)
-            && let Some(x) = layout.slot_x(GutterSlot::Comment)
-        {
+        // The gutter keeps no room for it, so it covers the line number while it shows.
+        if let Some(comment_button) = self.comment_button.as_ref().filter(|_| show_comment_button) {
             place(
                 self.render_comment_button(
                     line_height,
@@ -1363,7 +1342,7 @@ impl<V: EditorView> EditorWrapper<V> {
                     appearance,
                     comment_button,
                 ),
-                x,
+                layout.number_x,
                 button_y,
             );
         }
@@ -1531,8 +1510,6 @@ impl<V: EditorView> Element for EditorWrapper<V> {
 
         let diff_hunks_are_expanded = self.diff_hunks_are_expanded();
         let gutter_width = self.size_buffer().x();
-        // The bar widens leftward so its right edge stays close to the code.
-        let bar_right = self.gutter_layout.bar_x + gutter_layout::BAR_COLUMN_WIDTH;
         let gutter_bounds = RectF::new(origin, vec2f(gutter_width, wrapper_size.y()));
 
         // Track the offset and height of the gutter element under which we should render the
@@ -1590,7 +1567,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                         if let Some(g) = group.take() {
                             sliver_rects.push((
                                 RectF::new(
-                                    origin + vec2f(bar_right - g.width, g.start_y),
+                                    origin + vec2f(0., g.start_y),
                                     vec2f(g.width, g.end_y - g.start_y),
                                 ),
                                 g.color,
@@ -1637,7 +1614,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
             if let Some(g) = group.take() {
                 sliver_rects.push((
                     RectF::new(
-                        origin + vec2f(bar_right - g.width, g.start_y),
+                        origin + vec2f(0., g.start_y),
                         vec2f(g.width, g.end_y - g.start_y),
                     ),
                     g.color,

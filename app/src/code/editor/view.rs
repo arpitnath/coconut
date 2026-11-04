@@ -67,7 +67,7 @@ use crate::code::editor::comments::PendingComment;
 use crate::code::editor::diff::DiffStatus;
 use crate::code::editor::element::{
     CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget, GutterRange,
-    GutterSlots, InnerEditor, LineNumberConfig, RevertHunkButton,
+    InnerEditor, LineNumberConfig, RevertHunkButton,
 };
 use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewEvent};
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
@@ -658,7 +658,6 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
-            self.gutter_slots(),
             Some(self.line_marks(ctx)),
             vec![],
             false,
@@ -1584,15 +1583,6 @@ impl CodeEditorView {
                 .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
                 .finish(),
         )
-    }
-
-    /// The gutter keeps room for its buttons even while they're hidden, so the code never shifts
-    /// when changes expand or collapse.
-    fn gutter_slots(&self) -> GutterSlots {
-        GutterSlots {
-            comment: FeatureFlag::InlineCodeReview.is_enabled()
-                && self.display_options.comment_button.is_some(),
-        }
     }
 
     fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
@@ -2887,7 +2877,6 @@ impl View for CodeEditorView {
             },
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
-            self.gutter_slots(),
             Some(self.line_marks(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
