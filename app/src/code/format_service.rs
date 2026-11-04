@@ -274,6 +274,17 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
     edits
 }
 
+/// Moves edits from char ranges into a buffer's text to the buffer's own offsets, which start
+/// at 1.
+pub fn into_buffer_offsets(
+    edits: Vec<(String, Range<CharOffset>)>,
+) -> Vec<(String, Range<CharOffset>)> {
+    edits
+        .into_iter()
+        .map(|(text, range)| (text, range.start + 1..range.end + 1))
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "format_service_tests.rs"]
 mod tests;

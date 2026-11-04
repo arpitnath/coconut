@@ -2153,11 +2153,10 @@ impl LocalCodeEditorView {
                         tools,
                     } => {
                         if me.editor.as_ref(ctx).version(ctx) == version {
-                            let edits = format_service::edits_between(&text, &formatted);
-                            if let Ok(edits) = Vec1::try_from_vec(edits) {
-                                me.editor
-                                    .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
-                            }
+                            me.apply_text_edits(
+                                format_service::edits_between(&text, &formatted),
+                                ctx,
+                            );
                             log::info!("Formatted with {}", tools.join(", "));
                         } else {
                             log::info!("Buffer changed while formatting; saving unformatted");
@@ -3031,8 +3030,27 @@ impl LocalCodeEditorView {
             return;
         }
         let text = self.editor.as_ref(ctx).text(ctx).into_string();
-        let trimmed = trailing_whitespace::trim(&text);
-        if let Ok(edits) = Vec1::try_from_vec(format_service::edits_between(&text, &trimmed)) {
+        // Last first, so earlier ranges stay valid as later ones are removed.
+        let edits = trailing_whitespace::trailing_ranges(&text)
+            .into_iter()
+            .rev()
+            .map(|range| {
+                (
+                    String::new(),
+                    CharOffset::from(range.start)..CharOffset::from(range.end),
+                )
+            })
+            .collect();
+        self.apply_text_edits(edits, ctx);
+    }
+
+    /// Applies edits given as char ranges into the editor's text.
+    fn apply_text_edits(
+        &self,
+        edits: Vec<(String, Range<CharOffset>)>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Ok(edits) = Vec1::try_from_vec(format_service::into_buffer_offsets(edits)) {
             self.editor
                 .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
         }

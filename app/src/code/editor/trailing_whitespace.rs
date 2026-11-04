@@ -1,5 +1,7 @@
 //! Spaces and tabs at the ends of lines: where to mark them, and removing them on save.
 
+use std::ops::Range;
+
 /// One space or tab at the end of a line, in visual columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WhitespaceMark {
@@ -31,15 +33,27 @@ impl TrailingWhitespace {
     }
 }
 
-/// `text` with spaces and tabs removed from the end of every line.
-pub fn trim(text: &str) -> String {
-    text.split('\n')
-        .map(|line| line.trim_end_matches(is_trailing_whitespace))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Char ranges of the spaces and tabs at the ends of lines, in order, for removing on save.
+pub fn trailing_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut line_start = 0;
+    for line in text.split('\n') {
+        let line_chars = line.chars().count();
+        // Spaces and tabs are one byte each, so the byte count is also the char count.
+        let trailing = line.len() - line.trim_end_matches(is_trailing_whitespace).len();
+        if trailing > 0 {
+            let end = line_start + line_chars;
+            ranges.push(end - trailing..end);
+        }
+        line_start += line_chars + 1;
+    }
+    ranges
 }
 
 fn line_marks(line: &str, tab_size: usize) -> Vec<WhitespaceMark> {
+    if !line.ends_with(is_trailing_whitespace) {
+        return Vec::new();
+    }
     let content_end = line.trim_end_matches(is_trailing_whitespace).len();
     let mut column = 0;
     let mut marks = Vec::new();

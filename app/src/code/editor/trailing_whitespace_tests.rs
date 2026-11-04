@@ -1,4 +1,4 @@
-use super::{TrailingWhitespace, WhitespaceMark, trim};
+use super::{TrailingWhitespace, WhitespaceMark, trailing_ranges};
 
 fn space(column: usize) -> WhitespaceMark {
     WhitespaceMark {
@@ -40,5 +40,13 @@ fn whitespace_only_lines_are_marked_whole() {
 
 #[test]
 fn trimming_keeps_indentation_and_line_count() {
-    assert_eq!(trim("  a  \n\t\n  b\t\n"), "  a\n\n  b\n");
+    assert_eq!(
+        trailing_ranges("  a  \n\t\n  b\t\n"),
+        vec![3..5, 6..7, 11..12]
+    );
+}
+
+#[test]
+fn trim_ranges_count_characters_not_bytes() {
+    assert_eq!(trailing_ranges("é \nok"), vec![1..2]);
 }
