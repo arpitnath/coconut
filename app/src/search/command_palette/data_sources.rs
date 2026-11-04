@@ -62,7 +62,6 @@ impl DataSourceStore {
     pub fn reset_search_mixer(
         &mut self,
         mixer: ModelHandle<CommandPaletteMixer>,
-        is_shared_session_viewer: bool,
         ctx: &mut ModelContext<Self>,
     ) {
         mixer.update(ctx, |mixer, ctx| {
@@ -92,7 +91,7 @@ impl DataSourceStore {
                 );
             }
 
-            if FeatureFlag::CommandPaletteFileSearch.is_enabled() && !is_shared_session_viewer {
+            if FeatureFlag::CommandPaletteFileSearch.is_enabled() {
                 let file_search_model = FileSearchModel::as_ref(ctx);
                 let is_in_git_repo = !file_search_model.search_roots(ctx).is_empty();
 
@@ -114,7 +113,7 @@ impl DataSourceStore {
             }
 
             #[cfg(not(target_family = "wasm"))]
-            if !is_shared_session_viewer {
+            {
                 let symbols_data_source =
                     ctx.add_model(|ctx| super::symbols::SymbolDataSource::new(ctx));
                 mixer.add_async_source(
