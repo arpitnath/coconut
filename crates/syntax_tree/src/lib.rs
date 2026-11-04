@@ -1,11 +1,14 @@
+pub mod brackets;
 pub mod outline;
 mod queries;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use arborium::tree_sitter::{InputEdit, ParseOptions, ParseState, Parser, Tree};
+use brackets::BracketPair;
 use instant::Instant;
 use languages::Language;
 use parking_lot::Mutex;
@@ -14,7 +17,9 @@ pub use queries::highlight_query::{ColorMap, TextSlice};
 use queries::indent_query::{IndentDelta, indentation_delta};
 use rangemap::{RangeMap, RangeSet};
 use string_offset::{ByteOffset, CharOffset};
-use warp_editor::content::buffer::{Buffer, BufferSnapshot};
+use warp_editor::content::buffer::{
+    Buffer, BufferSnapshot, ToBufferByteOffset, ToBufferCharOffset,
+};
 use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::content::version::BufferVersion;
@@ -226,6 +231,34 @@ impl SyntaxTreeState {
             c.as_ref().map(|cache| &cache.highlights)
         })
         .ok()
+    }
+
+    /// The bracket at `offset` and its partner, or `None` when the tree isn't ready or no bracket
+    /// token touches the offset.
+    pub fn matching_bracket(
+        &self,
+        offset: CharOffset,
+        ctx: &AppContext,
+    ) -> Option<BracketPair<CharOffset>> {
+        let syntax_tree_lock = self.syntax_tree.lock();
+        let tree = syntax_tree_lock.get(&self.buffer_version)?;
+        let buffer = self.buffer_handle.upgrade(ctx)?;
+        let buffer = buffer.as_ref(ctx);
+        // The tree's bytes start at the buffer's second byte; see `parse_text`.
+        let byte = offset
+            .to_buffer_byte_offset(buffer)
+            .as_usize()
+            .checked_sub(1)?;
+        let pair =
+            brackets::matching_bracket(tree, byte, self.bracket_pairs().unwrap_or_default())?;
+        let to_chars = |range: Range<usize>| {
+            ByteOffset::from(range.start).to_buffer_char_offset(buffer)
+                ..ByteOffset::from(range.end).to_buffer_char_offset(buffer)
+        };
+        Some(BracketPair {
+            open: to_chars(pair.open),
+            close: to_chars(pair.close),
+        })
     }
 
     /// Given a point in buffer, return the absolute indentation level the point should have.

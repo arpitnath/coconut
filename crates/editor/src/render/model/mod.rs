@@ -234,12 +234,16 @@ pub struct RenderDecoration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecorationLayer {
     Diff,
+    /// Other places the word under the cursor appears.
+    Occurrences,
+    /// The bracket next to the cursor and its partner.
+    Brackets,
     Diagnostics,
     Search,
 }
 
 impl DecorationLayer {
-    const COUNT: usize = 3;
+    const COUNT: usize = 5;
 }
 
 impl RenderDecoration {

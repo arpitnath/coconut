@@ -18,6 +18,7 @@ use line_ending::LineEnding;
 use num_traits::SaturatingSub;
 use rangemap::{RangeMap, RangeSet};
 use string_offset::CharOffset;
+use syntax_tree::brackets::BracketPair;
 use syntax_tree::{ColorMap, DecorationStateEvent, SyntaxTreeState};
 use vec1::{Vec1, vec1};
 use vim::vim::{
@@ -34,6 +35,7 @@ use vim::{
 use warp_core::platform::SessionPlatform;
 use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::theme::Fill;
+use warp_core::ui::theme::color::internal_colors;
 use warp_editor::content::anchor::Anchor;
 use warp_editor::content::buffer::{
     AutoScrollBehavior, Buffer, BufferEditAction, BufferEvent, BufferSelectAction, EditOrigin,
@@ -52,9 +54,9 @@ use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
 use warp_editor::multiline::{AnyMultilineString, LF, MultilineString};
 use warp_editor::render::model::{
     AutoScrollMode, BlockItem, BlockSpacings, BrokenLinkStyle, CheckBoxStyle, ColumnUnit,
-    Decoration, HorizontalRuleStyle, InlineCodeStyle, LineCount, LineDecoration, ParagraphStyles,
-    RenderEvent, RenderLineLocation, RenderState, RichTextStyles, StyleUpdateAction, TableStyle,
-    UpdateDecorationAfterLayout, WidthSetting,
+    Decoration, DecorationLayer as TextDecorationLayer, HorizontalRuleStyle, InlineCodeStyle,
+    LineCount, LineDecoration, ParagraphStyles, RenderEvent, RenderLineLocation, RenderState,
+    RichTextStyles, StyleUpdateAction, TableStyle, UpdateDecorationAfterLayout, WidthSetting,
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
 use warp_util::standardized_path::StandardizedPath;
@@ -1612,6 +1614,8 @@ impl CodeEditorModel {
                     let delay_rendering = self.delay_rendering.take().expect("Checked above");
                     delay_rendering.flush_render(self, ctx);
                 }
+                // A new tree can change which brackets pair up.
+                self.update_bracket_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SyntaxHighlightingUpdated);
             }
         }
@@ -1786,11 +1790,60 @@ impl CodeEditorModel {
                 });
 
                 self.update_cursor_line_highlights(ctx);
+                self.update_bracket_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SelectionChanged);
             }
             // Handled by selection model.
             BufferEvent::AnchorUpdated { .. } => (),
         }
+    }
+
+    /// The bracket pair next to the cursor, when there is a single cursor.
+    fn matching_bracket(&self, ctx: &AppContext) -> Option<BracketPair<CharOffset>> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        if !selection_model.all_single_cursors() {
+            return None;
+        }
+        self.syntax_tree
+            .as_ref(ctx)
+            .matching_bracket(selection_model.first_selection_head(), ctx)
+    }
+
+    fn update_bracket_highlights(&self, ctx: &mut ModelContext<Self>) {
+        let decorations: Vec<_> = self
+            .matching_bracket(ctx)
+            .map(|pair| {
+                let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
+                [pair.open, pair.close]
+                    .into_iter()
+                    .map(|range| Decoration::new(range.start, range.end).with_background(fill))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(TextDecorationLayer::Brackets, decorations, ctx);
+        });
+    }
+
+    /// Moves the cursor to the other bracket of the pair it's next to.
+    pub fn go_to_matching_bracket(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(pair) = self.matching_bracket(ctx) else {
+            return;
+        };
+        let head = self.selection_model.as_ref(ctx).first_selection_head();
+        let target = if head == pair.close.start || head == pair.close.end {
+            pair.open.start
+        } else {
+            pair.close.start
+        };
+        self.vim_set_selections(
+            vec1![SelectionOffsets {
+                head: target,
+                tail: target,
+            }],
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
     }
 
     /// Update the line highlights for the current cursor positions.

@@ -687,6 +687,14 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(text_entry.clone() & id!("FindBarAvailable"))
     .with_enabled(|| FeatureFlag::CodeFindReplace.is_enabled())]);
 
+    app.register_editable_bindings([EditableBinding::new(
+        "editor_view:go_to_matching_bracket",
+        "Go to matching bracket",
+        CodeEditorViewAction::GoToMatchingBracket,
+    )
+    .with_key_binding("cmdorctrl-shift-|") // Matches VS Code's cmd-shift-\
+    .with_context_predicate(text_entry.clone())]);
+
     // Editable Go to Line keybinding
     app.register_editable_bindings([EditableBinding::new(
         "editor_view:go_to_line",
@@ -798,6 +806,7 @@ pub enum CodeEditorViewAction {
     ShiftTab,
     ShowFindBar,
     ShowGoToLine,
+    GoToMatchingBracket,
     Escape,
     VimEnter,
     VimTab,
@@ -890,6 +899,7 @@ impl CodeEditorViewAction {
             | Self::Copy
             | Self::ShowFindBar
             | Self::ShowGoToLine
+            | Self::GoToMatchingBracket
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
             | Self::RevertDiffHunk { .. }
@@ -1159,6 +1169,9 @@ impl TypedActionView for CodeEditorView {
 
             ShowFindBar => self.show_find_bar(ctx),
             ShowGoToLine => self.show_goto_line(ctx),
+            GoToMatchingBracket => self
+                .model
+                .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
             ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {
