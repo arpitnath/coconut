@@ -694,6 +694,11 @@ impl CodeEditorModel {
 
     /// We need to set the diff model base to the normalized version of the text. This is because the internal text
     /// representation of the content used for syntax tree highlighting and text rendering uses standard LF.
+    pub fn set_index(&mut self, index: Option<&str>, ctx: &mut ModelContext<Self>) {
+        let index = index.map(MultilineString::<LF>::apply);
+        self.diff.update(ctx, |diff, _ctx| diff.set_index(index));
+    }
+
     pub fn set_base(&mut self, base: &str, recompute_diff: bool, ctx: &mut ModelContext<Self>) {
         let normalized_text = MultilineString::<LF>::apply(base);
         self.diff

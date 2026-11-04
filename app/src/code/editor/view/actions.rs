@@ -745,6 +745,10 @@ pub enum CodeEditorViewAction {
     RevertDiffHunk {
         line_range: Range<LineCount>,
     },
+    /// Stage a change, or unstage it when it's already staged.
+    ToggleStagedDiffHunk {
+        line_range: Range<LineCount>,
+    },
     /// Open comment line (when opening a comment on a specific line)
     NewCommentOnLine {
         line: EditorLineLocation,
@@ -906,6 +910,7 @@ impl CodeEditorViewAction {
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
             | Self::RevertDiffHunk { .. }
+            | Self::ToggleStagedDiffHunk { .. }
             | Self::NewCommentOnLine { .. }
             | Self::RequestOpenSavedComment { .. }
             | Self::MouseHovered { .. }
@@ -1205,6 +1210,18 @@ impl TypedActionView for CodeEditorView {
 
                     // Notify to re-render
                     ctx.notify();
+                }
+            }
+            ToggleStagedDiffHunk { line_range } => {
+                let current = line_range.start.as_usize()..line_range.end.as_usize();
+                let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+                if let Some((base_range, current_range)) = diff.hunk_ranges(&current) {
+                    let unstage = diff.diff_status().is_staged(line_range) == Some(true);
+                    ctx.emit(CodeEditorEvent::StagingRequested {
+                        base_range,
+                        current_range,
+                        unstage,
+                    });
                 }
             }
             NewCommentOnLine { line: line_info } => {

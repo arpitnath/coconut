@@ -74,7 +74,6 @@ use crate::code::editor::signature_help::SignatureHelpRequest;
 use crate::code::editor::trailing_whitespace;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FileTools, FormatOutcome};
-use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
 use crate::code::lsp_workspace::{
@@ -83,6 +82,7 @@ use crate::code::lsp_workspace::{
 use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
+use crate::code::{git_base, git_stage};
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -443,6 +443,10 @@ pub struct LocalCodeEditorView {
     git_gutter: bool,
     /// The committed text last set as the diff base.
     git_base: Option<String>,
+    /// The staged text last given to the editor.
+    git_index: Option<String>,
+    /// The repo root and the file's path from it, once the file is known to be in a repo.
+    git_location: Option<(PathBuf, String)>,
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
     /// Status of the file's repository, held to refresh the base when `HEAD` moves.
     git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
@@ -525,6 +529,11 @@ impl LocalCodeEditorView {
             CodeEditorEvent::DiffUpdated => {
                 ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
             }
+            CodeEditorEvent::StagingRequested {
+                base_range,
+                current_range,
+                unstage,
+            } => me.stage_change(base_range.clone(), current_range.clone(), *unstage, ctx),
             CodeEditorEvent::SelectionEnd => {
                 ctx.notify();
             }
@@ -710,6 +719,8 @@ impl LocalCodeEditorView {
             find_references_view: None,
             git_gutter: false,
             git_base: None,
+            git_index: None,
+            git_location: None,
             git_base_request: None,
             git_repo_status: None,
         };
@@ -2594,15 +2605,49 @@ impl LocalCodeEditorView {
                 return;
             };
             if me.git_repo_status.is_none() {
-                me.watch_git_repo(base.repo_root, ctx);
+                me.watch_git_repo(base.repo_root.clone(), ctx);
             }
-            if me.git_base.as_ref() != Some(&base.text) {
-                me.editor
-                    .update(ctx, |editor, ctx| editor.set_base(&base.text, true, ctx));
+            me.git_location = Some((base.repo_root, base.path));
+            if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.set_index(base.index.as_deref(), ctx);
+                    editor.set_base(&base.text, true, ctx);
+                });
                 me.git_base = Some(base.text);
+                me.git_index = base.index;
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    /// Puts one change into the git index, or takes it back out, then reloads what's staged.
+    fn stage_change(
+        &mut self,
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some((repo_root, path)), Some(base)) = (self.git_location.clone(), &self.git_base)
+        else {
+            return;
+        };
+        let current = self.editor.as_ref(ctx).text(ctx);
+        let patch =
+            git_stage::change_patch(&path, base, current.as_str(), base_range, current_range);
+        ctx.spawn(
+            async move { git_stage::apply_to_index(&repo_root, &patch, unstage).await },
+            move |me, result, ctx| match result {
+                Ok(()) => me.refresh_git_base(ctx),
+                Err(err) => {
+                    log::warn!("Couldn't change what's staged: {err:#}");
+                    let verb = if unstage { "unstage" } else { "stage" };
+                    ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                        message: format!("Couldn't {verb} this change"),
+                    });
+                }
+            },
+        );
     }
 
     fn watch_git_repo(&mut self, repo_root: PathBuf, ctx: &mut ViewContext<Self>) {

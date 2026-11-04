@@ -153,6 +153,13 @@ pub enum CodeEditorEvent {
     DiffUpdated,
     /// Emitted when a diff hunk is reverted
     DiffReverted,
+    /// A change should go into the git index, or come back out of it when `unstage`. The ranges
+    /// are lines of the diff base and of the current content.
+    StagingRequested {
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+    },
     /// Emitted when the inline comment editor is opened.
     CommentEditorOpened,
     HiddenSectionExpanded,
@@ -617,6 +624,13 @@ impl CodeEditorView {
         self.model.update(ctx, |model, ctx| {
             model.hide_lines_outside_of_active_diff(context_lines, ctx)
         });
+    }
+
+    /// Sets the file's staged content, so changes show whether they're staged after the next
+    /// diff.
+    pub fn set_index(&self, index: Option<&str>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_index(index, ctx));
     }
 
     pub fn set_base(&self, base: &str, recompute_diff: bool, ctx: &mut ViewContext<Self>) {

@@ -308,6 +308,7 @@ pub struct EditorWrapperState {
     in_click: AtomicBool,
     /// Mouse state handle for the revert button.
     revert_mouse_state: MouseStateHandle,
+    stage_mouse_state: MouseStateHandle,
     /// Mouse state handle for the comment button.
     comment_mouse_state: MouseStateHandle,
     /// The gutter's width from the last layout, for callers positioning things over the code.
@@ -1149,6 +1150,13 @@ impl<V: EditorView> EditorWrapper<V> {
             .styles()
             .base_line_height()
             .as_f32();
+        let stage = self.diff_status.is_staged(range).map(|staged| HunkControl {
+            label: if staged { "Unstage" } else { "Stage" },
+            mouse_state: self.state_handle.stage_mouse_state.clone(),
+            action: CodeEditorViewAction::ToggleStagedDiffHunk {
+                line_range: range.clone(),
+            },
+        });
         let revert = HunkControl {
             label: "Revert",
             mouse_state: self.state_handle.revert_mouse_state.clone(),
@@ -1156,7 +1164,11 @@ impl<V: EditorView> EditorWrapper<V> {
                 line_range: range.clone(),
             },
         };
-        hunk_controls::render(vec![revert], line_height, appearance)
+        hunk_controls::render(
+            stage.into_iter().chain([revert]).collect(),
+            line_height,
+            appearance,
+        )
     }
 
     /// The top and bottom of a change's rows, including its removed lines.
