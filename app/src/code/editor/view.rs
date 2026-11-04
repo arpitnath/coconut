@@ -667,7 +667,7 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
-            self.gutter_slots(),
+            self.gutter_slots(ctx),
             Some(self.line_marks(ctx)),
             vec![],
             false,
@@ -1590,7 +1590,12 @@ impl CodeEditorView {
         )
     }
 
-    fn gutter_slots(&self) -> GutterSlots {
+    /// The gutter only makes room for buttons while changes are expanded, since that's the only
+    /// time they show.
+    fn gutter_slots(&self, ctx: &AppContext) -> GutterSlots {
+        if !self.model.as_ref(ctx).diff_nav_is_active() {
+            return GutterSlots::default();
+        }
         GutterSlots {
             revert: FeatureFlag::RevertDiffHunk.is_enabled()
                 && self.display_options.revert_diff_hunk.is_some(),
@@ -2892,7 +2897,7 @@ impl View for CodeEditorView {
             },
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
-            self.gutter_slots(),
+            self.gutter_slots(app),
             Some(self.line_marks(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
