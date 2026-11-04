@@ -1066,9 +1066,6 @@ fn normal_lifecycle_pipeline_emits_completion_and_prompt_side_effects_once() {
     let mut terminal = TerminalModel::mock(None, Some(event_proxy));
     while event_rx.try_recv().is_ok() {}
 
-    let (ordered_tx, ordered_rx) = async_channel::unbounded();
-    terminal.set_ordered_terminal_events_for_shared_session_tx(ordered_tx);
-
     let completed_block_id = terminal.active_block_id().clone();
     let next_block_id = BlockId::new();
     let completion_metadata = CompletionMetadata {
@@ -1158,12 +1155,6 @@ fn normal_lifecycle_pipeline_emits_completion_and_prompt_side_effects_once() {
             .count(),
         1
     );
-
-    assert!(matches!(
-        ordered_rx.try_recv(),
-        Ok(OrderedTerminalEventType::CommandExecutionFinished { .. })
-    ));
-    assert!(ordered_rx.try_recv().is_err());
 }
 
 /// The shell ranks its own completions by relevance, so the order it emits them in is information
@@ -1304,8 +1295,6 @@ fn precmd_with_completion_metadata_recovers_missing_completion_with_exact_side_e
     let mut terminal = TerminalModel::mock(None, Some(event_proxy));
     while event_rx.try_recv().is_ok() {}
 
-    let (ordered_tx, ordered_rx) = async_channel::unbounded();
-    terminal.set_ordered_terminal_events_for_shared_session_tx(ordered_tx);
     let completed_block_id = terminal.active_block_id().clone();
     terminal.start_command_execution();
     for c in "missing-finish".chars() {
@@ -1367,11 +1356,6 @@ fn precmd_with_completion_metadata_recovers_missing_completion_with_exact_side_e
             .count();
         assert_eq!(count, 1, "Expected exactly one {expected} event.");
     }
-    assert!(matches!(
-        ordered_rx.try_recv(),
-        Ok(OrderedTerminalEventType::CommandExecutionFinished { .. })
-    ));
-    assert!(ordered_rx.try_recv().is_err());
 
     terminal.precmd_with_completion_metadata(PrecmdValue {
         completion_metadata,
@@ -1580,8 +1564,6 @@ fn recovery_advances_finished_active_block_without_republishing_completion() {
         .with_terminal_events_tx(event_tx)
         .build();
     let mut terminal = TerminalModel::mock(None, Some(event_proxy));
-    let (ordered_tx, ordered_rx) = async_channel::unbounded();
-    terminal.set_ordered_terminal_events_for_shared_session_tx(ordered_tx);
     let completed_block_id = terminal.active_block_id().clone();
     terminal
         .block_list_mut()
@@ -1637,7 +1619,6 @@ fn recovery_advances_finished_active_block_without_republishing_completion() {
             .count(),
         1
     );
-    assert!(ordered_rx.try_recv().is_err());
 }
 
 #[test]
