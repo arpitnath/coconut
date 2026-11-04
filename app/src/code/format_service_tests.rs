@@ -31,6 +31,13 @@ fn edits_reproduce_the_new_text() {
 }
 
 #[test]
+fn windows_line_endings_are_compared_as_the_buffer_stores_them() {
+    let edits = edits_between("a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n");
+    assert_eq!(edits, vec![("B\n".to_string(), 2..4)]);
+    assert_eq!(apply("a\nb\nc\n", &edits), "a\nB\nc\n");
+}
+
+#[test]
 fn identical_text_yields_no_edits() {
     assert!(edits_between("a\nb\n", "a\nb\n").is_empty());
 }

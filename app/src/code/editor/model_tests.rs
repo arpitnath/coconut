@@ -1425,6 +1425,25 @@ fn formatting_and_trimming_edits_land_on_the_right_characters() {
         let text = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());
         assert_eq!(text, formatted);
 
+        // A Windows file is read with `\r\n` but stored with `\n`.
+        editor.update(&mut app, |editor, ctx| {
+            editor.reset_content(InitialBufferState::plain_text(old), ctx);
+            editor.buffer().update(ctx, |buffer, _| {
+                buffer.set_line_ending_mode(LineEnding::CRLF);
+            });
+        });
+        let crlf = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());
+        assert_eq!(crlf, old.replace('\n', "\r\n"));
+        apply_text_edits(
+            &mut app,
+            &editor,
+            edits_between(&crlf, &crlf.replace("hello", "HELLO")),
+        );
+        let text = editor.read(&app, |editor, ctx| {
+            editor.content().as_ref(ctx).text().into_string()
+        });
+        assert_eq!(text, formatted);
+
         let untrimmed = "a {  \n\tb;\t\n}\n";
         editor.update(&mut app, |editor, ctx| {
             editor.reset_content(InitialBufferState::plain_text(untrimmed), ctx);

@@ -16,6 +16,7 @@ use repo_metadata::repositories::DetectedRepositories;
 use similar::{DiffOp, TextDiff};
 use string_offset::CharOffset;
 use warp_editor::content::text_index;
+use warp_editor::multiline::{LF, MultilineString};
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
@@ -232,9 +233,13 @@ pub(crate) async fn run_tool(invocation: &Invocation, input: &str) -> Result<Str
 }
 
 /// Line-granular edits that turn `old` into `new`, as char-offset ranges into `old`, ordered
-/// last-to-first so applying them in sequence never shifts a pending range.
+/// last-to-first so applying them in sequence never shifts a pending range. Both sides are
+/// compared with `\n` line endings, the way buffers store text, so the ranges fit a buffer
+/// whatever line endings its file uses.
 pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<usize>)> {
-    let diff = TextDiff::from_lines(old, new);
+    let old = MultilineString::<LF>::apply(old);
+    let new = MultilineString::<LF>::apply(new);
+    let diff = TextDiff::from_lines(old.as_str(), new.as_str());
     let old_lines = diff.old_slices();
     let new_lines = diff.new_slices();
 
