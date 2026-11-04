@@ -451,8 +451,11 @@ impl CodeEditorModel {
         let syntax_tree =
             ctx.add_model(|_ctx| SyntaxTreeState::new(buffer_handle, buffer_version, color_map));
         ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
-            me.update_bracket_highlights(ctx);
-            me.update_occurrence_highlights(ctx);
+            me.update_cursor_highlights(ctx);
+        });
+        // The highlight colours come from the theme.
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
+            me.update_cursor_highlights(ctx);
         });
         ctx.subscribe_to_model(&syntax_tree, |me, _, event, ctx| {
             me.handle_syntax_tree_model_event(event, ctx);
@@ -1812,8 +1815,7 @@ impl CodeEditorModel {
                 });
 
                 self.update_cursor_line_highlights(ctx);
-                self.update_bracket_highlights(ctx);
-                self.update_occurrence_highlights(ctx);
+                self.update_cursor_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SelectionChanged);
             }
             // Handled by selection model.
@@ -1830,6 +1832,12 @@ impl CodeEditorModel {
         self.syntax_tree
             .as_ref(ctx)
             .matching_bracket(selection_model.first_selection_head(), ctx)
+    }
+
+    /// The bracket and word highlights that follow the cursor.
+    fn update_cursor_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        self.update_bracket_highlights(ctx);
+        self.update_occurrence_highlights(ctx);
     }
 
     fn update_bracket_highlights(&self, ctx: &mut ModelContext<Self>) {
