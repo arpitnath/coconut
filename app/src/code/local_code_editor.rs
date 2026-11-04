@@ -467,8 +467,6 @@ impl LocalCodeEditorView {
                 ctx.emit(LocalCodeEditorEvent::DiffAccepted);
             }
             CodeEditorEvent::ContentChanged { origin, deltas } => {
-                me.update_diff_hunk_gutter_buttons(ctx);
-
                 if !me.processed_diagnostics.is_empty() || !me.lint_diagnostics.is_empty() {
                     me.shift_diagnostics(deltas, ctx);
                 }
@@ -2618,16 +2616,6 @@ impl LocalCodeEditorView {
         self.git_repo_status = Some(status);
     }
 
-    /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
-    /// If the button is hidden to begin with, this is a no-op.
-    pub fn update_diff_hunk_gutter_buttons(&self, ctx: &mut ViewContext<Self>) {
-        let has_unsaved_changes = self.has_unsaved_changes(ctx);
-        let enabled = !has_unsaved_changes;
-        self.editor.update(ctx, |code_editor, ctx| {
-            code_editor.set_add_diff_hunk_as_context_button(enabled, ctx);
-        });
-    }
-
     pub fn has_unsaved_changes(&self, ctx: &AppContext) -> bool {
         if self.is_new_file {
             let text = self.editor.as_ref(ctx).text(ctx);
@@ -2976,8 +2964,6 @@ impl LocalCodeEditorView {
                     // Not relevant for local code editors.
                 }
             }
-
-            me.update_diff_hunk_gutter_buttons(ctx);
         });
     }
 

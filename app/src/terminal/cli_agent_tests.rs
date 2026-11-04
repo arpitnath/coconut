@@ -10,8 +10,8 @@ use warp_util::path::EscapeChar;
 use warpui::App;
 
 use super::{
-    CLIAgent, UBER_TEAM_UID, build_diff_hunk_prompt, build_review_prompt,
-    build_selection_line_range_prompt, build_selection_substring_prompt,
+    CLIAgent, UBER_TEAM_UID, build_review_prompt, build_selection_line_range_prompt,
+    build_selection_substring_prompt,
 };
 use crate::ai::agent::{AgentReviewCommentBatch, DiffSetHunk};
 use crate::code::buffer_location::LocalOrRemotePath;
@@ -221,19 +221,6 @@ fn test_build_review_prompt_exports_internal_markdown_without_punctuation_escape
     let prompt = build_review_prompt(&batch(vec![comment]));
     assert!(prompt.contains("General: Fix this."));
     assert!(!prompt.contains("Fix this\\."));
-}
-
-// ---------------------------------------------------------------------------
-// build_diff_hunk_prompt tests
-// ---------------------------------------------------------------------------
-
-#[test]
-fn test_build_diff_hunk_prompt_format() {
-    let prompt = build_diff_hunk_prompt("/repo/src/main.rs", 10, 20, 3, 2);
-    assert_eq!(
-        prompt,
-        "/repo/src/main.rs L10-L20 (+3 -2) -- run `git diff` to see the full context.",
-    );
 }
 
 // ---------------------------------------------------------------------------
