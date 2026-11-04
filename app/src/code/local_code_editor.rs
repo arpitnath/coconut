@@ -42,6 +42,7 @@ use warp_editor::multiline::LF;
 use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
+use warp_util::file_type::is_markdown_file;
 #[cfg(feature = "local_fs")]
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
@@ -101,7 +102,6 @@ const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
-const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdx"];
 /// Typing pause before the project's linters run over the buffer.
 const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
 const COMPLETION_MENU_WIDTH: f32 = 420.;
@@ -3022,11 +3022,7 @@ impl LocalCodeEditorView {
 
     /// Markdown is skipped because two trailing spaces there mean a line break.
     fn trim_trailing_whitespace(&mut self, ctx: &mut ViewContext<Self>) {
-        let is_markdown = self.file_path().is_some_and(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| MARKDOWN_EXTENSIONS.contains(&extension))
-        });
+        let is_markdown = self.file_path().is_some_and(is_markdown_file);
         if !*CodeSettings::as_ref(ctx).trim_trailing_whitespace_on_save || is_markdown {
             return;
         }
