@@ -32,6 +32,16 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Tool configs live at the repository root in a monorepo, so a package-level workspace must
 /// never cut the lookup short.
 pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
+    project_root_in_workspace(path, PersistedWorkspace::as_ref(ctx), ctx)
+}
+
+/// [`project_root_for`] with the persisted workspace passed in, for when it can't be looked up
+/// because it's the model being updated.
+pub fn project_root_in_workspace(
+    path: &Path,
+    workspace: &PersistedWorkspace,
+    ctx: &AppContext,
+) -> Option<PathBuf> {
     let project_roots: Vec<PathBuf> = ProjectsModel::as_ref(ctx)
         .projects_by_last_opened()
         .into_iter()
@@ -43,11 +53,7 @@ pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
     DetectedRepositories::as_ref(ctx)
         .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
         .and_then(|root| PathBuf::try_from(root).ok())
-        .or_else(|| {
-            PersistedWorkspace::as_ref(ctx)
-                .root_for_workspace(path)
-                .map(Path::to_path_buf)
-        })
+        .or_else(|| workspace.root_for_workspace(path).map(Path::to_path_buf))
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
