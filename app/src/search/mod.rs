@@ -26,8 +26,9 @@ use warp_core::ui::color::contrast::MinimumAllowedContrast;
 use warp_core::ui::theme::Fill;
 
 /// Icon tint for a local object kind, contrast-adjusted against the palette surface.
-pub(crate) fn object_icon_color(appearance: &Appearance, color: ColorU) -> ColorU {
-    Fill::from(color)
+pub(crate) fn object_icon_color(appearance: &Appearance, color: impl Into<Fill>) -> ColorU {
+    let color: Fill = color.into();
+    color
         .on_background(
             appearance.theme().surface_1(),
             MinimumAllowedContrast::NonText,
