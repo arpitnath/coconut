@@ -3034,22 +3034,13 @@ impl LocalCodeEditorView {
         let edits = trailing_whitespace::trailing_ranges(&text)
             .into_iter()
             .rev()
-            .map(|range| {
-                (
-                    String::new(),
-                    CharOffset::from(range.start)..CharOffset::from(range.end),
-                )
-            })
+            .map(|range| (String::new(), range))
             .collect();
         self.apply_text_edits(edits, ctx);
     }
 
     /// Applies edits given as char ranges into the editor's text.
-    fn apply_text_edits(
-        &self,
-        edits: Vec<(String, Range<CharOffset>)>,
-        ctx: &mut ViewContext<Self>,
-    ) {
+    fn apply_text_edits(&self, edits: Vec<(String, Range<usize>)>, ctx: &mut ViewContext<Self>) {
         if let Ok(edits) = Vec1::try_from_vec(format_service::into_buffer_offsets(edits)) {
             self.editor
                 .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));

@@ -17,12 +17,13 @@ use queries::highlight_query::HighlightQuery;
 pub use queries::highlight_query::{ColorMap, TextSlice};
 use queries::indent_query::{IndentDelta, indentation_delta};
 use rangemap::{RangeMap, RangeSet};
-use string_offset::{ByteOffset, CharOffset};
+use string_offset::CharOffset;
 use warp_editor::content::buffer::{
     Buffer, BufferSnapshot, ToBufferByteOffset, ToBufferCharOffset,
 };
 use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
+use warp_editor::content::text_index;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer;
 use warpui_core::color::ColorU;
@@ -245,16 +246,13 @@ impl SyntaxTreeState {
         let tree = syntax_tree_lock.get(&self.buffer_version)?;
         let buffer = self.buffer_handle.upgrade(ctx)?;
         let buffer = buffer.as_ref(ctx);
-        // The tree's bytes start at the buffer's second byte; see `parse_text`.
-        let byte = offset
-            .to_buffer_byte_offset(buffer)
-            .as_usize()
-            .checked_sub(1)?;
+        // Trees are parsed from the plain text; see `parse_text`.
+        let byte = text_index::byte_from_offset(offset.to_buffer_byte_offset(buffer));
         let pair =
             brackets::matching_bracket(tree, byte, self.bracket_pairs().unwrap_or_default())?;
         let to_chars = |range: Range<usize>| {
-            ByteOffset::from(range.start + 1).to_buffer_char_offset(buffer)
-                ..ByteOffset::from(range.end + 1).to_buffer_char_offset(buffer)
+            text_index::byte_to_offset(range.start).to_buffer_char_offset(buffer)
+                ..text_index::byte_to_offset(range.end).to_buffer_char_offset(buffer)
         };
         Some(BracketPair {
             open: to_chars(pair.open),
@@ -305,8 +303,7 @@ impl SyntaxTreeState {
                 .expect("incompatible grammar");
             let mut bytes = content.bytes();
             let mut callback = |byte_offset: usize, _point: arborium::tree_sitter::Point| {
-                // Add 1 since the buffer is 1 indexed.
-                bytes.seek(ByteOffset::from(byte_offset + 1));
+                bytes.seek(text_index::byte_to_offset(byte_offset));
                 bytes.next().unwrap_or_default()
             };
             let started = Instant::now();
@@ -407,9 +404,8 @@ impl SyntaxTreeState {
     /// tree. Uses the precomputed byte edit info (which was captured from the correct intermediate
     /// buffer state) and `replaced_points` instead of re-deriving from the final buffer.
     fn delta_to_input_edit(delta: &PreciseDelta) -> InputEdit {
-        // Convert 1-indexed ByteOffset values to 0-indexed for tree-sitter.
-        let start_byte = delta.replaced_byte_range.start.as_usize().saturating_sub(1);
-        let old_end_byte = delta.replaced_byte_range.end.as_usize().saturating_sub(1);
+        let start_byte = text_index::byte_from_offset(delta.replaced_byte_range.start);
+        let old_end_byte = text_index::byte_from_offset(delta.replaced_byte_range.end);
 
         InputEdit {
             start_byte,

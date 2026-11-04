@@ -47,6 +47,7 @@ use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
 use warp_editor::content::text::{BufferBlockStyle, IndentBehavior, IndentUnit};
+use warp_editor::content::text_index;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer;
 use warp_editor::editor::TextDecoration;
@@ -1840,7 +1841,7 @@ impl CodeEditorModel {
                 let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
                 [pair.open, pair.close]
                     .into_iter()
-                    .map(|range| text_highlight(range, fill))
+                    .map(|range| Decoration::over_buffer_range(range).with_background(fill))
                     .collect()
             })
             .unwrap_or_default();
@@ -1864,15 +1865,12 @@ impl CodeEditorModel {
         let decorations: Vec<_> = query
             .as_ref()
             .map(|query| {
-                // Text index `i` is buffer offset `i + 1`; see `Buffer::text`.
                 let text = self.content().as_ref(ctx).text();
                 word_occurrences(text.as_str(), &query.word)
                     .into_iter()
                     .map(|range| {
-                        text_highlight(
-                            CharOffset::from(range.start + 1)..CharOffset::from(range.end + 1),
-                            query.fill,
-                        )
+                        Decoration::over_buffer_range(text_index::range_to_offsets(range))
+                            .with_background(query.fill)
                     })
                     .collect()
             })
@@ -4573,12 +4571,6 @@ impl PlainTextEditorModel for CodeEditorModel {
 
 impl Entity for CodeEditorModel {
     type Event = CodeEditorModelEvent;
-}
-
-/// A background highlight over a range of buffer offsets.
-fn text_highlight(range: Range<CharOffset>, fill: Fill) -> Decoration {
-    // TODO(CLD-558): Rendered text is offset by 1 from the buffer, as in search highlights.
-    Decoration::new(range.start - 1, range.end - 1).with_background(fill)
 }
 
 #[cfg(test)]

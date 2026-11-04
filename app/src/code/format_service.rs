@@ -15,6 +15,7 @@ use futures::{AsyncWriteExt, FutureExt};
 use repo_metadata::repositories::DetectedRepositories;
 use similar::{DiffOp, TextDiff};
 use string_offset::CharOffset;
+use warp_editor::content::text_index;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
@@ -232,7 +233,7 @@ pub(crate) async fn run_tool(invocation: &Invocation, input: &str) -> Result<Str
 
 /// Line-granular edits that turn `old` into `new`, as char-offset ranges into `old`, ordered
 /// last-to-first so applying them in sequence never shifts a pending range.
-pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
+pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<usize>)> {
     let diff = TextDiff::from_lines(old, new);
     let old_lines = diff.old_slices();
     let new_lines = diff.new_slices();
@@ -246,7 +247,7 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
     }
     line_starts.push(offset);
 
-    let mut edits: Vec<(String, Range<CharOffset>)> = Vec::new();
+    let mut edits: Vec<(String, Range<usize>)> = Vec::new();
     for op in diff.ops() {
         let (old_index, old_len, new_index, new_len) = match *op {
             DiffOp::Equal { .. } => continue,
@@ -265,8 +266,8 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
                 new_len,
             } => (old_index, old_len, new_index, new_len),
         };
-        let start = CharOffset::from(line_starts[old_index]);
-        let end = CharOffset::from(line_starts[old_index + old_len]);
+        let start = line_starts[old_index];
+        let end = line_starts[old_index + old_len];
         let text = new_lines[new_index..new_index + new_len].concat();
         edits.push((text, start..end));
     }
@@ -274,14 +275,11 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
     edits
 }
 
-/// Moves edits from char ranges into a buffer's text to the buffer's own offsets, which start
-/// at 1.
-pub fn into_buffer_offsets(
-    edits: Vec<(String, Range<CharOffset>)>,
-) -> Vec<(String, Range<CharOffset>)> {
+/// Moves edits from char ranges into a buffer's plain text to buffer offsets.
+pub fn into_buffer_offsets(edits: Vec<(String, Range<usize>)>) -> Vec<(String, Range<CharOffset>)> {
     edits
         .into_iter()
-        .map(|(text, range)| (text, range.start + 1..range.end + 1))
+        .map(|(text, range)| (text, text_index::range_to_offsets(range)))
         .collect()
 }
 

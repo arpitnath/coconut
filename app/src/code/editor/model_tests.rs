@@ -1389,7 +1389,7 @@ fn test_late_base_recomputes_diff_hunks() {
 fn apply_text_edits(
     app: &mut App,
     editor: &ModelHandle<CodeEditorModel>,
-    edits: Vec<(String, Range<CharOffset>)>,
+    edits: Vec<(String, Range<usize>)>,
 ) {
     let edits =
         Vec1::try_from_vec(crate::code::format_service::into_buffer_offsets(edits)).unwrap();
@@ -1432,12 +1432,7 @@ fn formatting_and_trimming_edits_land_on_the_right_characters() {
         let edits = trailing_ranges(untrimmed)
             .into_iter()
             .rev()
-            .map(|range| {
-                (
-                    String::new(),
-                    CharOffset::from(range.start)..CharOffset::from(range.end),
-                )
-            })
+            .map(|range| (String::new(), range))
             .collect();
         apply_text_edits(&mut app, &editor, edits);
         let text = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());

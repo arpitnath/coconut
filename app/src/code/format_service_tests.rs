@@ -1,14 +1,13 @@
 use std::path::PathBuf;
 
 use coconut_tools::{Invocation, OutputFormat};
-use string_offset::CharOffset;
 
 use super::{FormatOutcome, edits_between, run_formatters};
 
-fn apply(old: &str, edits: &[(String, std::ops::Range<CharOffset>)]) -> String {
+fn apply(old: &str, edits: &[(String, std::ops::Range<usize>)]) -> String {
     let mut chars: Vec<char> = old.chars().collect();
     for (text, range) in edits {
-        chars.splice(range.start.as_usize()..range.end.as_usize(), text.chars());
+        chars.splice(range.clone(), text.chars());
     }
     chars.into_iter().collect()
 }
