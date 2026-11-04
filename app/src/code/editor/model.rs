@@ -1868,10 +1868,7 @@ impl CodeEditorModel {
                 let text = self.content().as_ref(ctx).text();
                 word_occurrences(text.as_str(), &query.word)
                     .into_iter()
-                    .map(|range| {
-                        Decoration::over_buffer_range(text_index::range_to_offsets(range))
-                            .with_background(query.fill)
-                    })
+                    .map(|range| Decoration::over_text(range).with_background(query.fill))
                     .collect()
             })
             .unwrap_or_default();
@@ -1892,13 +1889,9 @@ impl CodeEditorModel {
         {
             return None;
         }
-        // Buffer text starts at offset 1.
-        let char_at = |offset: usize| {
-            (offset >= 1)
-                .then(|| buffer.char_at(CharOffset::from(offset)))
-                .flatten()
-        };
-        let range = word_at(selection_model.first_selection_head().as_usize(), char_at)?;
+        let char_at = |index| buffer.char_at(text_index::to_offset(index));
+        let cursor = text_index::from_offset(selection_model.first_selection_head());
+        let range = word_at(cursor, char_at)?;
         Some(OccurrenceQuery {
             version: buffer.buffer_version(),
             word: range.filter_map(char_at).collect(),
