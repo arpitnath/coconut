@@ -97,7 +97,7 @@ fn test_apply_v4a_final_bytes() {
 
 fn mock_model(app: &mut App, text: &str, version: ContentVersion) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, None, ctx);
         let state = InitialBufferState::plain_text(text).with_version(version);
         model.reset_content(state, ctx);
@@ -115,7 +115,7 @@ fn mock_model_with_buffer(
     buffer: ModelHandle<Buffer>,
 ) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, Some(buffer), ctx);
         model.set_language_with_local_path(Path::new("/test.rs"), ctx);
         model
@@ -129,7 +129,7 @@ fn mock_model_with_diff(
     version: ContentVersion,
 ) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, None, ctx);
         let state = InitialBufferState::plain_text(current_text).with_version(version);
         model.reset_content(state, ctx);

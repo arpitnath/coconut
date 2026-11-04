@@ -69,7 +69,9 @@ use crate::code::ShowFindReferencesCard;
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor::comment_editor::DEFAULT_COMMENT_MAX_WIDTH;
 use crate::code::editor::line::EditorLineLocation;
-use crate::code::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
+use crate::code::editor::view::{
+    CODE_EDITOR_LINE_HEIGHT_RATIO, CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView,
+};
 use crate::code::editor::{
     CommentEditor, CommentEditorEvent, EditorCommentsModel, EditorReviewComment, GutterHoverTarget,
     add_color, remove_color,
@@ -247,7 +249,6 @@ pub(super) const CONTENT_TOP_MARGIN: f32 = 4.;
 /// uses these same values so its edges align with the content below.
 pub(crate) const CONTENT_LEFT_MARGIN: f32 = 16.;
 pub(crate) const CONTENT_RIGHT_MARGIN: f32 = 4.;
-const CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.4;
 /// Extra scroll buffer (in pixels) added when scrolling to a line that has a comment editor below it.
 const COMMENT_EDITOR_SCROLL_BUFFER: f32 = 200.0;
 
@@ -1945,9 +1946,8 @@ impl CodeReviewView {
         };
 
         // Buffer is 3 times the editor line height
-        let buffer = Appearance::as_ref(ctx).monospace_font_size()
-            * CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO
-            * 3.;
+        let buffer =
+            Appearance::as_ref(ctx).monospace_font_size() * CODE_EDITOR_LINE_HEIGHT_RATIO * 3.;
 
         self.scroll_to_position(
             editor_index,
@@ -2935,7 +2935,6 @@ impl CodeReviewView {
                                     VerticalExpansionBehavior::InfiniteHeight,
                                 )
                                 .lazy_layout()
-                                .line_height_override(CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO)
                                 .with_show_comment_editor_provider(ShowCommentEditor {
                                     comment_list_save_position_id: self
                                         .code_review_list_position_id
@@ -3021,7 +3020,6 @@ impl CodeReviewView {
                     None,
                     CodeEditorRenderOptions::new(VerticalExpansionBehavior::InfiniteHeight)
                         .lazy_layout()
-                        .line_height_override(CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO)
                         .with_show_comment_editor_provider(ShowCommentEditor {
                             comment_list_save_position_id: self
                                 .code_review_list_position_id

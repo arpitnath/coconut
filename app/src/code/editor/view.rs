@@ -212,7 +212,6 @@ struct CodeEditorViewDisplayOptions {
     // Provides a starting line number for markdown code blocks.
     starting_line_number: Option<usize>,
     gutter_hover_target: GutterHoverTarget,
-    line_height_override: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -239,7 +238,6 @@ impl SavedComment {
 #[derive(Debug)]
 pub struct CodeEditorRenderOptions {
     vertical_expansion_behavior: VerticalExpansionBehavior,
-    line_height_override: Option<f32>,
     lazy_layout: bool,
     show_comment_editor_provider: Box<dyn ShowCommentEditorProvider>,
     show_find_references_provider: Box<dyn ShowFindReferencesCardProvider>,
@@ -249,7 +247,6 @@ impl CodeEditorRenderOptions {
     pub fn new(vertical_expansion_behavior: VerticalExpansionBehavior) -> Self {
         Self {
             vertical_expansion_behavior,
-            line_height_override: None,
             lazy_layout: false,
             show_comment_editor_provider: Box::new(NoopCommentEditorProvider),
             show_find_references_provider: Box::new(NoopFindReferencesCardProvider),
@@ -258,11 +255,6 @@ impl CodeEditorRenderOptions {
 
     pub fn lazy_layout(mut self) -> Self {
         self.lazy_layout = true;
-        self
-    }
-
-    pub fn line_height_override(mut self, line_height: f32) -> Self {
-        self.line_height_override = Some(line_height);
         self
     }
 
@@ -335,7 +327,6 @@ impl CodeEditorView {
         let initial_styles = code_text_styles(
             appearance_handle.as_ref(ctx),
             font_settings_handle.as_ref(ctx),
-            render_options.line_height_override,
         );
         ctx.subscribe_to_model(&appearance_handle, |me, _, _, ctx| {
             me.handle_appearance_or_font_change(ctx);
@@ -459,7 +450,6 @@ impl CodeEditorView {
                     false,
                 ),
                 gutter_hover_target: GutterHoverTarget::GutterElement,
-                line_height_override: render_options.line_height_override,
             },
             pending_scroll: None,
             supports_vim_mode,
@@ -1488,11 +1478,7 @@ impl CodeEditorView {
 
     /// Handles [`Appearance`] changes by updating the render model.
     fn handle_appearance_or_font_change(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_styles = code_text_styles(
-            Appearance::as_ref(ctx),
-            FontSettings::as_ref(ctx),
-            self.display_options.line_height_override,
-        );
+        let new_styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         self.model.update(ctx, move |model, ctx| {
             model.handle_appearance_or_font_change(new_styles, ctx);
         });
@@ -2965,16 +2951,15 @@ impl View for CodeEditorView {
     }
 }
 
-pub fn code_text_styles(
-    appearance: &Appearance,
-    font_settings: &FontSettings,
-    line_height_override: Option<f32>,
-) -> RichTextStyles {
+/// Zed's default ("comfortable") line height, used by every code editor.
+pub const CODE_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.618;
+
+pub fn code_text_styles(appearance: &Appearance, font_settings: &FontSettings) -> RichTextStyles {
     let mut styling = rich_text_styles(appearance, font_settings);
     let theme = appearance.theme();
     styling.base_text = ParagraphStyles {
         font_size: appearance.monospace_font_size(),
-        line_height_ratio: line_height_override.unwrap_or(appearance.line_height_ratio()),
+        line_height_ratio: CODE_EDITOR_LINE_HEIGHT_RATIO,
         font_family: appearance.monospace_font_family(),
         font_weight: Default::default(),
         text_color: theme.main_text_color(theme.background()).into_solid(),
