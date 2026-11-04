@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use ai::agent::action::InsertReviewComment;
 use chrono::{DateTime, Local};
+use code_types::InsertReviewComment;
 
 use super::comment::ImportedCommentDetails;
 use super::{PendingImportedReviewComment, PendingImportedReviewCommentTarget};

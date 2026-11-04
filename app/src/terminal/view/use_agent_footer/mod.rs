@@ -8,7 +8,7 @@ use base64::Engine;
 use warpui::clipboard::{ClipboardContent, ImageData};
 
 use crate::ai::agent::ImageContext;
-use crate::ai::blocklist::agent_view::agent_input_footer::{
+use crate::terminal::view::agent_input_footer::{
     AgentInputFooter, AgentInputFooterEvent,
 };
 use crate::terminal::cli_agent_sessions::{CLIAgentInputEntrypoint, CLIAgentSessionsModel};
@@ -1012,21 +1012,9 @@ impl TerminalView {
             return;
         };
 
-        let ai_input_model = self.ai_input_model.as_ref(ctx);
-        let previous_input_config = ai_input_model.input_config();
-        let previous_was_lock_set_with_empty_buffer =
-            ai_input_model.was_lock_set_with_empty_buffer();
-
         let view_id = self.view_id;
         CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, ctx| {
-            sessions_model.open_input(
-                view_id,
-                entrypoint,
-                previous_input_config,
-                previous_was_lock_set_with_empty_buffer,
-                true,
-                ctx,
-            );
+            sessions_model.open_input(view_id, entrypoint, true, ctx);
         });
 
         // Input mode switch, buffer clear, draft restoration, and hint text
@@ -1269,12 +1257,6 @@ impl UseAgentToolbar {
     /// Returns whether the warpify footer is currently active.
     pub(in crate::terminal) fn is_warpify_active(&self, app: &AppContext) -> bool {
         self.warpify_footer_view.as_ref(app).is_active()
-    }
-
-    /// Returns whether there's a current CLI agent (like Claude Code).
-    #[cfg(feature = "voice_input")]
-    pub fn has_cli_agent(&self, app: &AppContext) -> bool {
-        self.cli_agent(app).is_some()
     }
 }
 

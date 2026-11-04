@@ -149,12 +149,6 @@ impl RequestLimitInfo {
     }
 }
 
-pub struct CodebaseContextUsageLimit {
-    pub max_files_per_repo: usize,
-    pub max_indices_allowed: Option<usize>,
-    pub embedding_generation_batch_size: usize,
-}
-
 /// Contains all usage-related information fetched from the server.
 pub struct RequestUsageInfo {
     pub request_limit_info: RequestLimitInfo,
@@ -648,23 +642,6 @@ impl AIRequestUsageModel {
         self.request_limit_info.limit
     }
 
-    /// Returns the number of indices the user's tier allows them to create and the number of files
-    /// the user's tier allows them to index. If the user is allowed unlimited indices, then the
-    /// max_indices_allowed is None.
-    pub fn codebase_context_limits(&self) -> CodebaseContextUsageLimit {
-        CodebaseContextUsageLimit {
-            max_files_per_repo: self.request_limit_info.max_files_per_repo,
-            max_indices_allowed: if self.request_limit_info.is_unlimited_codebase_indices {
-                None
-            } else {
-                Some(self.request_limit_info.max_codebase_indices)
-            },
-            embedding_generation_batch_size: self
-                .request_limit_info
-                .embedding_generation_batch_size,
-        }
-    }
-
     pub fn next_refresh_time(&self) -> DateTime<Utc> {
         self.request_limit_info.next_refresh_time.utc()
     }
@@ -887,46 +864,6 @@ impl AIRequestUsageModel {
     pub fn enable_buy_credits_banner(&mut self, ctx: &mut ModelContext<Self>) {
         self.buy_addon_credits_banner_dismissed = false;
         ctx.notify();
-    }
-}
-
-/// Voice request usage, only available if built with voice input support.
-#[cfg(feature = "voice_input")]
-impl AIRequestUsageModel {
-    fn voice_requests(&self) -> usize {
-        self.request_limit_info
-            .voice_requests_used_since_last_refresh
-    }
-
-    fn voice_requests_limit(&self) -> usize {
-        self.request_limit_info.voice_request_limit
-    }
-
-    fn is_unlimited_voice_requests(&self) -> bool {
-        self.request_limit_info.is_unlimited_voice
-    }
-
-    /// Returns the number of remaining requests the user has based on their latest rate limit info.
-    /// If the current time is past the next refresh time, then the number of remaining reqs is the limit.
-    fn voice_requests_remaining(&self) -> usize {
-        if self.next_refresh_time() <= Utc::now() || self.is_unlimited_voice_requests() {
-            self.voice_requests_limit()
-        } else {
-            self.voice_requests_limit()
-                .saturating_sub(self.voice_requests())
-        }
-    }
-
-    /// Returns `true` if the user has at least one voice request before hitting the
-    /// limit. Returns `false` otherwise.
-    fn has_voice_requests_remaining(&self) -> bool {
-        self.voice_requests_remaining() > 0
-    }
-
-    /// Checks request limits to see if the user can make a voice request.
-    /// Returns true if the user can make a voice request, false otherwise.
-    pub fn can_request_voice(&self) -> bool {
-        self.has_voice_requests_remaining()
     }
 }
 

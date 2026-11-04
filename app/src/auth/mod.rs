@@ -15,7 +15,6 @@ pub use warp_server_auth::{auth_state, credentials, user, user_uid};
 pub mod web_handoff;
 
 use ::settings::{Setting, SettingsManager, ToggleableSetting};
-use ai::index::full_source_code_embedding::manager::CodebaseIndexManager;
 pub use auth_manager::AuthManager;
 pub use auth_state::AuthStateProvider;
 use itertools::Itertools;
@@ -24,7 +23,6 @@ pub use login_failure_notification::LoginFailureReason;
 use url::Url;
 pub use user_uid::UserUid;
 use warp_core::channel::ChannelState;
-use warp_core::features::FeatureFlag;
 use warp_core::user_preferences::GetUserPreferences as _;
 use warp_errors::{report_error, report_if_error};
 use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
@@ -33,13 +31,11 @@ use warpui::{AppContext, SingletonEntity};
 use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::ai::blocklist::agent_view::orchestration_pill_bar_model::OrchestrationPillBarModel;
-use crate::ai::chatgpt_subscription::ChatGPTSubscriptionModel;
 use crate::ai::execution_profiles::profiles::AIExecutionProfilesModel;
 use crate::ai::llms::LLMPreferences;
 #[cfg(not(target_family = "wasm"))]
 use crate::ai::mcp::TemplatableMCPServerManager;
 use crate::ai::request_usage_model::AIRequestUsageModel;
-use crate::ai_assistant::requests::REQUEST_LIMIT_INFO_CACHE_KEY;
 use crate::cloud_object::model::persistence::CloudModel;
 use crate::code::editor_management::{CodeEditorStatus, CodeEditorSummary};
 use crate::notebooks::manager::NotebookManager;
@@ -256,10 +252,6 @@ pub fn log_out_and_open_web(app: &mut AppContext) {
 
 // Log out the user, clears workspace state, stops running processes, and deletes database.
 pub fn log_out(app: &mut AppContext) {
-    CodebaseIndexManager::handle(app).update(app, |index_manager, ctx| {
-        index_manager.reset_codebase_indexing(ctx);
-    });
-
     let global_resource_handles = GlobalResourceHandlesProvider::as_ref(app).get();
 
     // As part of Logout v0, we remove sqlite3 so sessions and cloud objects don't persist between accounts.
@@ -278,9 +270,6 @@ pub fn log_out(app: &mut AppContext) {
     AIRequestUsageModel::handle(app).update(app, |usage_model, ctx| {
         usage_model.reset_server_availability(ctx);
     });
-    if FeatureFlag::ChatGPTSubscription.is_enabled() {
-        ChatGPTSubscriptionModel::handle(app).update(app, |model, ctx| model.reset(ctx));
-    }
     OneTimeModalModel::handle(app).update(app, |model, _| model.on_log_out());
     BlocklistAIHistoryModel::handle(app).update(app, |history_model, _| {
         history_model.reset();
@@ -383,16 +372,6 @@ fn remove_cloud_persisted_settings(app: &mut AppContext) {
             anyhow::Error::new(e).context(
                 "Failed to remove Crash Reporting Enabled Defaults Key from user defaults"
             )
-        );
-    }
-
-    if let Err(e) = app
-        .private_user_preferences()
-        .remove_value(REQUEST_LIMIT_INFO_CACHE_KEY)
-    {
-        report_error!(
-            anyhow::Error::new(e)
-                .context("Failed to remove Request Limit Defaults Key from user defaults")
         );
     }
 

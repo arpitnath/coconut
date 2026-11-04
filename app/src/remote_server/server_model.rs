@@ -3,14 +3,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ::ai::index::full_source_code_embedding::manager::{
-    CodebaseIndexManager, CodebaseIndexManagerEvent,
-    FragmentMetadataLookupError as LocalFragmentMetadataLookupError,
-};
-use ::ai::index::full_source_code_embedding::{
-    ContentHash, FragmentMetadata as LocalFragmentMetadata, NodeHash,
-};
-use ::ai::project_context::model::{ProjectContextModel, ProjectContextModelEvent};
 use remote_server::proto::OpenBufferSuccess;
 use repo_metadata::repositories::{DetectedRepositories, RepoDetectionSource};
 use repo_metadata::{RepoMetadataEvent, RepoMetadataModel, RepositoryIdentifier};
@@ -25,41 +17,30 @@ use warpui::r#async::{Spawnable, SpawnableOutput, SpawnedFutureHandle};
 use warpui::platform::TerminationMode;
 use warpui::{Entity, ModelContext, ModelHandle, SingletonEntity};
 
-use super::codebase_index_status::{
-    codebase_index_status_to_proto, disabled_codebase_index_status,
-    not_enabled_codebase_index_status, queued_codebase_index_status,
-    unavailable_codebase_index_status,
-};
 use super::diff_state_tracker::{
     DiffModelKey, DiffStateUpdate, RemoteDiffStateManager, SubscribeOutcome,
 };
 use super::proto::{
     Abort, Authenticate, BranchInfo, BufferEdit, BufferUpdatedPush, ClientMessage, CloseBuffer,
-    CodebaseIndexLimits, CodebaseIndexStatus, CodebaseIndexStatusUpdated,
-    CodebaseIndexStatusesSnapshot, CodebaseResyncMode, DeleteFile, DeleteFileResponse,
-    DeleteFileSuccess, DiscardFilesError, DiscardFilesResponse, DiscardFilesSuccess,
-    DropCodebaseIndex, ErrorCode, ErrorResponse, FailedFileRead, FileContextProto,
-    FileOperationError, FragmentMetadata as ProtoFragmentMetadata,
-    FragmentMetadataLookupError as ProtoFragmentMetadataLookupError,
-    FragmentMetadataLookupErrorCode, GetBranchesError, GetBranchesResponse, GetBranchesSuccess,
-    GetDiffStateResponse, GetFragmentMetadataFromHash, GetFragmentMetadataFromHashResponse,
-    GetFragmentMetadataFromHashSuccess, GitCommitChainMode, GitCommitChainRequest,
+    DeleteFile, DeleteFileResponse, DeleteFileSuccess, DiscardFilesError, DiscardFilesResponse,
+    DiscardFilesSuccess, ErrorCode, ErrorResponse, FailedFileRead, FileContextProto,
+    FileOperationError, GetBranchesError, GetBranchesResponse, GetBranchesSuccess,
+    GetDiffStateResponse, GitCommitChainRequest,
     GitCommitChainResponse, GitCommitChainSuccess, GitCreatePrRequest, GitCreatePrResponse,
-    GitGenerateCommitMessageRequest, GitGenerateCommitMessageResponse,
     GitGetCommittedBranchFilesRequest, GitGetCommittedBranchFilesResponse,
     GitGetCommittedBranchFilesSuccess, GitHubPrInfoPush, GitHubRepositoryInfoPush, GitOpDelta,
-    GitOpError, GitPushRequest, GitPushResponse, GitStatusPush, HomeSkillMetadata, IndexCodebase,
-    Initialize, InitializeResponse, MissingFragmentMetadata, NavigatedToDirectory,
+    GitOpError, GitPushRequest, GitPushResponse, GitStatusPush, HomeSkillMetadata,
+    Initialize, InitializeResponse, NavigatedToDirectory,
     NavigatedToDirectoryResponse, OpenBuffer, OpenBufferResponse, ReadFileContextResponse,
-    RemoteAgentContextSnapshot, RemoteContextFileProto, RemoteSkillProto, RenameFile,
+    RemoteAgentContextSnapshot, RemoteSkillProto, RenameFile,
     RenameFileResponse, RenameFileSuccess, ResolveConflict, ResolveConflictResponse,
-    ResolveConflictSuccess, ResyncCodebase, RipgrepSearchRequest, RunCommandError,
+    ResolveConflictSuccess, RipgrepSearchRequest, RunCommandError,
     RunCommandErrorCode, RunCommandRequest, RunCommandResponse, RunCommandSuccess, SaveBuffer,
     SaveBufferResponse, SaveBufferSuccess, ServerMessage, SessionBootstrapped, TextEdit,
     UpdateGitHubPrInfo, UpdateGitHubRepoInfo, UpdateGitStatus, UploadHandoffSnapshot, WriteFile,
     WriteFileResponse, WriteFileSuccess, client_message, delete_file_response,
-    discard_files_response, get_diff_state_response, get_fragment_metadata_from_hash_response,
-    git_commit_chain_response, git_create_pr_response, git_generate_commit_message_response,
+    discard_files_response, get_diff_state_response,
+    git_commit_chain_response, git_create_pr_response, 
     git_get_committed_branch_files_response, git_push_response, host_scoped_request, notification,
     remote_skill_proto, rename_file_response, resolve_conflict_response, run_command_response,
     save_buffer_response, server_message, session_scoped_request, write_file_response,
@@ -93,7 +74,6 @@ use crate::ai::skills::{
 };
 use crate::auth::auth_state::{AuthState, AuthStateProvider};
 use crate::code_review::git_actions;
-use crate::features::FeatureFlag;
 use crate::server::server_api::ServerApiProvider;
 use crate::terminal::model::session::command_executor::{
     ExecuteCommandOptions, LocalCommandExecutor,
@@ -133,19 +113,11 @@ fn remote_agent_context_snapshot(
             }),
     );
     skills.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut global_rules = ProjectContextModel::as_ref(ctx)
-        .global_rules()
-        .map(|rule| RemoteContextFileProto {
-            path: rule.path.display_path(),
-            content: rule.content,
-        })
-        .collect::<Vec<_>>();
-    global_rules.sort_by(|a, b| a.path.cmp(&b.path));
     RemoteAgentContextSnapshot {
         revision,
         home_dir,
         skills,
-        global_rules,
+        global_rules: Vec::new(),
     }
 }
 
@@ -170,23 +142,6 @@ enum HandlerOutcome {
     /// are tracked by `FileId` in `pending_file_ops` rather than by
     /// `RequestId` in `in_progress`).
     Async(Option<SpawnedFutureHandle>),
-}
-
-struct CodebaseIndexRequest {
-    repo_path: PathBuf,
-}
-struct CodebaseIndexRequestParams<'a> {
-    operation_name: &'a str,
-    repo_path: String,
-    auth_token: String,
-    auth_operation: &'a str,
-    path_kind: CodebaseIndexRequestPathKind,
-}
-
-#[derive(Clone, Copy)]
-enum CodebaseIndexRequestPathKind {
-    Canonicalized,
-    Requested,
 }
 
 /// Tracks an in-flight file operation so the async completion
@@ -489,10 +444,6 @@ impl ServerModel {
                 } => {}
             });
         }
-        let index_manager = CodebaseIndexManager::handle(ctx);
-        ctx.subscribe_to_model(&index_manager, |me, _, event, ctx| {
-            me.handle_codebase_index_manager_event(event, ctx);
-        });
         // Subscribe to GlobalBufferModel events for server-local buffers.
         {
             let gbm = GlobalBufferModel::handle(ctx);
@@ -712,16 +663,6 @@ impl ServerModel {
                 } => {}
             });
         }
-        {
-            let project_context = ProjectContextModel::handle(ctx);
-            ctx.subscribe_to_model(&project_context, |me, _, event, ctx| match event {
-                ProjectContextModelEvent::GlobalRulesChanged(_) => {
-                    me.refresh_remote_agent_context_snapshot(ctx);
-                }
-                ProjectContextModelEvent::PathIndexed
-                | ProjectContextModelEvent::KnownRulesChanged(_) => {}
-            });
-        }
         // Subscribe to diff state manager events — convert domain dispatches
         // to proto messages and send them to connected clients.
         {
@@ -934,20 +875,17 @@ impl ServerModel {
                     Some(host_scoped_request::Message::DiscardFiles(m)) => {
                         self.handle_discard_files(m, &request_id, ctx)
                     }
-                    Some(host_scoped_request::Message::IndexCodebase(m)) => {
-                        self.handle_index_codebase(m, &request_id, conn_id, ctx)
-                    }
-                    Some(host_scoped_request::Message::DropCodebaseIndex(m)) => {
-                        self.handle_drop_codebase_index(m, &request_id, conn_id, ctx)
-                    }
-                    Some(host_scoped_request::Message::GetFragmentMetadataFromHash(m)) => {
-                        self.handle_get_fragment_metadata_from_hash(m, &request_id, conn_id, ctx)
-                    }
+                    Some(
+                        host_scoped_request::Message::IndexCodebase(_)
+                        | host_scoped_request::Message::DropCodebaseIndex(_)
+                        | host_scoped_request::Message::GetFragmentMetadataFromHash(_)
+                        | host_scoped_request::Message::ResyncCodebase(_),
+                    ) => HandlerOutcome::Sync(server_message::Message::Error(ErrorResponse {
+                        code: ErrorCode::InvalidRequest.into(),
+                        message: "Codebase indexing is not supported".to_string(),
+                    })),
                     Some(host_scoped_request::Message::GetBranches(m)) => {
                         self.handle_get_branches(m, &request_id, conn_id, ctx)
-                    }
-                    Some(host_scoped_request::Message::ResyncCodebase(m)) => {
-                        self.handle_resync_codebase(m, &request_id, conn_id, ctx)
                     }
                     Some(host_scoped_request::Message::UploadHandoffSnapshot(m)) => {
                         self.handle_upload_handoff_snapshot(m, &request_id, conn_id, ctx)
@@ -960,9 +898,6 @@ impl ServerModel {
                     }
                     Some(host_scoped_request::Message::GitCreatePr(m)) => {
                         self.handle_create_pr(m, &request_id, conn_id, ctx)
-                    }
-                    Some(host_scoped_request::Message::GitGenerateCommitMessage(m)) => {
-                        self.handle_generate_git_commit_message(m, &request_id, conn_id, ctx)
                     }
                     Some(host_scoped_request::Message::GitGetCommittedBranchFiles(m)) => {
                         self.handle_get_committed_branch_files(m, &request_id, conn_id, ctx)
@@ -1079,14 +1014,6 @@ impl ServerModel {
         }
 
         match outcome {
-            HandlerOutcome::Sync(server_message::Message::InitializeResponse(response)) => {
-                self.send_server_message(
-                    Some(conn_id),
-                    Some(&request_id),
-                    server_message::Message::InitializeResponse(response),
-                );
-                self.push_codebase_index_statuses_snapshot(conn_id, ctx);
-            }
             HandlerOutcome::Sync(message) => {
                 self.send_server_message(Some(conn_id), Some(&request_id), message);
             }
@@ -1098,424 +1025,6 @@ impl ServerModel {
                 // the response will be sent via an event subscription.
             }
         }
-    }
-
-    fn handle_codebase_index_manager_event(
-        &mut self,
-        event: &CodebaseIndexManagerEvent,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        if !FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
-            return;
-        }
-
-        match event {
-            CodebaseIndexManagerEvent::SyncStateUpdated { root_path }
-            | CodebaseIndexManagerEvent::NewIndexCreated { root_path } => {
-                self.push_codebase_index_status(root_path, ctx);
-            }
-            CodebaseIndexManagerEvent::RemoveExpiredIndexMetadata { expired_metadata } => {
-                for repo_path in expired_metadata.iter() {
-                    self.push_codebase_index_status_update(disabled_codebase_index_status(
-                        repo_path.to_string_lossy().to_string(),
-                    ));
-                }
-            }
-            CodebaseIndexManagerEvent::RetrievalRequestCompleted { .. }
-            | CodebaseIndexManagerEvent::RetrievalRequestFailed { .. }
-            | CodebaseIndexManagerEvent::IndexMetadataUpdated { .. } => {}
-        }
-    }
-    fn push_codebase_index_status(&mut self, repo_path: &Path, ctx: &mut ModelContext<Self>) {
-        let Some(status) = self.codebase_index_status(repo_path, ctx) else {
-            return;
-        };
-        self.push_codebase_index_status_update(status);
-    }
-
-    fn push_codebase_index_status_update(&mut self, status: CodebaseIndexStatus) {
-        self.send_server_message(
-            None,
-            None,
-            server_message::Message::CodebaseIndexStatusUpdated(CodebaseIndexStatusUpdated {
-                status: Some(status),
-            }),
-        );
-    }
-
-    fn push_codebase_index_statuses_snapshot(
-        &mut self,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        if !FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
-            log::info!(
-                "[Remote codebase indexing] Daemon skipping bootstrap codebase index statuses snapshot because remote indexing is disabled: conn_id={conn_id}"
-            );
-            return;
-        }
-        let snapshot = self.codebase_index_statuses_snapshot(ctx);
-        let status_count = snapshot.statuses.len();
-        log::debug!(
-            "[Remote codebase indexing] Daemon pushing bootstrap codebase index statuses snapshot: conn_id={conn_id} bootstrap_status_count={status_count}"
-        );
-        self.send_server_message(
-            Some(conn_id),
-            None,
-            server_message::Message::CodebaseIndexStatusesSnapshot(snapshot),
-        );
-    }
-    fn codebase_index_statuses_snapshot(
-        &self,
-        ctx: &mut ModelContext<Self>,
-    ) -> CodebaseIndexStatusesSnapshot {
-        let index_manager = CodebaseIndexManager::handle(ctx);
-        let statuses = index_manager
-            .as_ref(ctx)
-            .get_codebase_index_statuses(ctx)
-            .map(|(repo_path, status)| codebase_index_status_to_proto(repo_path.as_path(), &status))
-            .collect();
-        CodebaseIndexStatusesSnapshot { statuses }
-    }
-
-    fn codebase_index_status(
-        &self,
-        repo_path: &Path,
-        ctx: &mut ModelContext<Self>,
-    ) -> Option<CodebaseIndexStatus> {
-        let index_manager = CodebaseIndexManager::handle(ctx);
-        index_manager
-            .as_ref(ctx)
-            .get_codebase_index_status_for_path(repo_path, ctx)
-            .map(|status| codebase_index_status_to_proto(repo_path, &status))
-    }
-
-    fn handle_index_codebase(
-        &mut self,
-        msg: IndexCodebase,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        let IndexCodebase {
-            repo_path,
-            auth_token,
-        } = msg;
-        let request = match self.prepare_codebase_index_request(
-            CodebaseIndexRequestParams {
-                operation_name: "IndexCodebase",
-                repo_path,
-                auth_token,
-                auth_operation: "remote codebase indexing",
-                path_kind: CodebaseIndexRequestPathKind::Canonicalized,
-            },
-            request_id,
-            conn_id,
-        ) {
-            Ok(request) => request,
-            Err(outcome) => return *outcome,
-        };
-        let repo_path = request.repo_path;
-        let status = CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
-            manager.with_indexed_codebase(
-                &repo_path,
-                |manager, indexed_repo_path, ctx| {
-                    Self::current_codebase_index_status_or_queued(manager, indexed_repo_path, ctx)
-                },
-                |manager, repo_path, ctx| {
-                    if !manager.is_indexing_enabled() {
-                        log::info!(
-                            "[Remote codebase indexing] Daemon cannot start IndexCodebase because indexing is disabled: repo_path={}",
-                            repo_path.display()
-                        );
-                        not_enabled_codebase_index_status(repo_path.to_string_lossy().to_string())
-                    } else if !manager.can_create_new_indices() {
-                        let failure_message = "Cannot index remote codebase because the maximum number of codebase indexes has been reached.".to_string();
-                        log::warn!(
-                            "[Remote codebase indexing] Daemon cannot start IndexCodebase: repo_path={} reason={failure_message}",
-                            repo_path.display()
-                        );
-                        unavailable_codebase_index_status(
-                            repo_path.to_string_lossy().to_string(),
-                            failure_message,
-                        )
-                    } else if manager.index_directory(repo_path.to_path_buf(), ctx) {
-                        Self::current_codebase_index_status_or_queued(manager, repo_path, ctx)
-                    } else {
-                        let failure_message =
-                            "Cannot index remote codebase because indexing did not start."
-                                .to_string();
-                        log::warn!(
-                            "[Remote codebase indexing] Daemon cannot start IndexCodebase: repo_path={} reason={failure_message}",
-                            repo_path.display()
-                        );
-                        unavailable_codebase_index_status(
-                            repo_path.to_string_lossy().to_string(),
-                            failure_message,
-                        )
-                    }
-                },
-                ctx,
-            )
-        });
-
-        HandlerOutcome::Sync(server_message::Message::CodebaseIndexStatusUpdated(
-            CodebaseIndexStatusUpdated {
-                status: Some(status),
-            },
-        ))
-    }
-
-    fn handle_resync_codebase(
-        &mut self,
-        msg: ResyncCodebase,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        let ResyncCodebase {
-            repo_path,
-            auth_token,
-            mode,
-        } = msg;
-        let mode = match CodebaseResyncMode::try_from(mode) {
-            Ok(mode) => mode,
-            Err(_) => {
-                return invalid_request_response(format!("Invalid ResyncCodebase mode: {mode}"));
-            }
-        };
-        let request = match self.prepare_codebase_index_request(
-            CodebaseIndexRequestParams {
-                operation_name: "ResyncCodebase",
-                repo_path,
-                auth_token,
-                auth_operation: "remote codebase resync",
-                path_kind: CodebaseIndexRequestPathKind::Canonicalized,
-            },
-            request_id,
-            conn_id,
-        ) {
-            Ok(request) => request,
-            Err(outcome) => return *outcome,
-        };
-        let repo_path = request.repo_path;
-        let status = CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
-            manager.with_indexed_codebase(
-                &repo_path,
-                |manager, indexed_repo_path, ctx| {
-                    match mode {
-                        CodebaseResyncMode::Full => {
-                            manager.try_manual_resync_codebase(indexed_repo_path, ctx);
-                        }
-                        CodebaseResyncMode::Incremental => {
-                            if let Err(error) =
-                                manager.trigger_incremental_sync_for_path(indexed_repo_path, ctx)
-                            {
-                                log::warn!(
-                                    "Failed to trigger remote codebase incremental sync: repo_path={} error={error}",
-                                    indexed_repo_path.display()
-                                );
-                            }
-                        }
-                    }
-                    Self::current_codebase_index_status_or_queued(manager, indexed_repo_path, ctx)
-                },
-                |_, repo_path, _| {
-                    unavailable_codebase_index_status(
-                        repo_path.to_string_lossy().to_string(),
-                        "Cannot resync remote codebase because it has not been indexed."
-                            .to_string(),
-                    )
-                },
-                ctx,
-            )
-        });
-
-        HandlerOutcome::Sync(server_message::Message::CodebaseIndexStatusUpdated(
-            CodebaseIndexStatusUpdated {
-                status: Some(status),
-            },
-        ))
-    }
-
-    fn current_codebase_index_status_or_queued(
-        manager: &CodebaseIndexManager,
-        indexed_repo_path: &Path,
-        ctx: &mut ModelContext<CodebaseIndexManager>,
-    ) -> CodebaseIndexStatus {
-        manager
-            .get_codebase_index_status_for_path(indexed_repo_path, ctx)
-            .map(|status| codebase_index_status_to_proto(indexed_repo_path, &status))
-            .unwrap_or_else(|| {
-                queued_codebase_index_status(indexed_repo_path.to_string_lossy().to_string())
-            })
-    }
-
-    fn handle_drop_codebase_index(
-        &mut self,
-        msg: DropCodebaseIndex,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        let DropCodebaseIndex {
-            repo_path,
-            auth_token,
-        } = msg;
-        let request = match self.prepare_codebase_index_request(
-            CodebaseIndexRequestParams {
-                operation_name: "DropCodebaseIndex",
-                repo_path,
-                auth_token,
-                auth_operation: "remote codebase index removal",
-                path_kind: CodebaseIndexRequestPathKind::Requested,
-            },
-            request_id,
-            conn_id,
-        ) {
-            Ok(request) => request,
-            Err(outcome) => return *outcome,
-        };
-        let CodebaseIndexRequest { repo_path } = request;
-        CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
-            manager.drop_index(repo_path.clone(), ctx);
-        });
-
-        codebase_index_status_response(disabled_codebase_index_status(
-            repo_path.to_string_lossy().to_string(),
-        ))
-    }
-
-    fn handle_get_fragment_metadata_from_hash(
-        &self,
-        msg: GetFragmentMetadataFromHash,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        log::info!(
-            "[Remote codebase indexing] Daemon handling GetFragmentMetadataFromHash: \
-             request_id={request_id} conn_id={conn_id} repo_path={} root_hash={} hash_count={}",
-            msg.repo_path,
-            msg.root_hash,
-            msg.content_hashes.len()
-        );
-
-        if !FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
-            return fragment_metadata_lookup_error_response(
-                FragmentMetadataLookupErrorCode::RemoteCodebaseIndexingNotEnabled,
-                "Remote codebase indexing is not enabled".to_string(),
-                None,
-            );
-        }
-
-        let repo_path = match canonicalize_index_repo_path(&msg.repo_path) {
-            Ok(repo_path) => repo_path,
-            Err(error) => {
-                return fragment_metadata_lookup_error_response(
-                    FragmentMetadataLookupErrorCode::InvalidRepoPath,
-                    error,
-                    None,
-                );
-            }
-        };
-        let root_hash = match msg.root_hash.parse::<NodeHash>() {
-            Ok(root_hash) => root_hash,
-            Err(error) => {
-                return fragment_metadata_lookup_error_response(
-                    FragmentMetadataLookupErrorCode::InvalidRootHash,
-                    format!("Invalid root_hash: {error}"),
-                    None,
-                );
-            }
-        };
-        if let Err(error) = self.validate_fragment_metadata_lookup(&repo_path, &root_hash, ctx) {
-            return fragment_metadata_lookup_error_response_from_error(error);
-        }
-
-        let mut valid_hashes = Vec::new();
-        let mut missing_hashes = Vec::new();
-        for content_hash in msg.content_hashes {
-            match content_hash.parse::<ContentHash>() {
-                Ok(parsed_hash) => valid_hashes.push((content_hash, parsed_hash)),
-                Err(error) => missing_hashes.push(missing_fragment_metadata(
-                    content_hash,
-                    format!("Invalid content hash: {error}"),
-                )),
-            }
-        }
-
-        let content_hashes = valid_hashes
-            .iter()
-            .map(|(_, hash)| hash.clone())
-            .collect::<Vec<_>>();
-        let metadata_by_hash = match CodebaseIndexManager::handle(ctx)
-            .as_ref(ctx)
-            .fragment_metadatas_from_hashes(&repo_path, &root_hash, &content_hashes, ctx)
-        {
-            Ok(metadata_by_hash) => metadata_by_hash,
-            Err(error) => {
-                return fragment_metadata_lookup_error_response_from_error(error);
-            }
-        };
-
-        let mut fragments = Vec::new();
-        for (content_hash_string, content_hash) in valid_hashes {
-            match metadata_by_hash.get(&content_hash) {
-                Some(metadata) => {
-                    fragments.extend(
-                        metadata
-                            .iter()
-                            .map(|metadata| fragment_metadata_to_proto(&content_hash, metadata)),
-                    );
-                }
-                None => missing_hashes.push(missing_fragment_metadata(
-                    content_hash_string,
-                    "No fragment metadata found for content hash".to_string(),
-                )),
-            }
-        }
-
-        HandlerOutcome::Sync(
-            server_message::Message::GetFragmentMetadataFromHashResponse(
-                GetFragmentMetadataFromHashResponse {
-                    result: Some(get_fragment_metadata_from_hash_response::Result::Success(
-                        GetFragmentMetadataFromHashSuccess {
-                            fragments,
-                            missing_hashes,
-                        },
-                    )),
-                },
-            ),
-        )
-    }
-
-    fn validate_fragment_metadata_lookup(
-        &self,
-        repo_path: &Path,
-        root_hash: &NodeHash,
-        ctx: &mut ModelContext<Self>,
-    ) -> Result<(), LocalFragmentMetadataLookupError> {
-        let Some(status) = CodebaseIndexManager::handle(ctx)
-            .as_ref(ctx)
-            .get_codebase_index_status_for_path(repo_path, ctx)
-        else {
-            return Err(LocalFragmentMetadataLookupError::IndexNotFound);
-        };
-        if !status.has_synced_version() {
-            return Err(LocalFragmentMetadataLookupError::IndexNotSynced);
-        }
-        let Some(current_root_hash) = status.root_hash() else {
-            return Err(LocalFragmentMetadataLookupError::IndexNotSynced);
-        };
-        if current_root_hash != root_hash {
-            return Err(LocalFragmentMetadataLookupError::RootHashMismatch {
-                requested: root_hash.clone(),
-                current: current_root_hash.clone(),
-            });
-        }
-
-        Ok(())
     }
 
     /// Routes a server message to its destination.
@@ -1655,10 +1164,6 @@ impl ServerModel {
     ) -> HandlerOutcome {
         log::info!("Handling Initialize (request_id={request_id})");
         self.apply_initialize_auth(&msg);
-        Self::apply_codebase_index_limits(msg.codebase_index_limits.as_ref(), ctx);
-        CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
-            manager.start_persisted_index_restore(ctx);
-        });
 
         // Update crash reporting based on client-supplied preferences.
         #[cfg(feature = "crash_reporting")]
@@ -1693,31 +1198,6 @@ impl ServerModel {
         );
     }
 
-    fn apply_codebase_index_limits(
-        limits: Option<&CodebaseIndexLimits>,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        let Some(limits) = limits else {
-            return;
-        };
-        let max_indices_allowed = limits.max_indices_allowed.map(|limit| limit as usize);
-        let max_files_per_repo = usize::try_from(limits.max_files_per_repo).unwrap_or(usize::MAX);
-        let embedding_generation_batch_size =
-            usize::try_from(limits.embedding_generation_batch_size).unwrap_or(usize::MAX);
-
-        log::info!(
-            "[Remote codebase indexing] Daemon applying codebase index limits: max_indices_allowed={max_indices_allowed:?} max_files_per_repo={max_files_per_repo} embedding_generation_batch_size={embedding_generation_batch_size}"
-        );
-        CodebaseIndexManager::handle(ctx).update(ctx, |manager, ctx| {
-            manager.update_max_limits(
-                max_indices_allowed,
-                max_files_per_repo,
-                embedding_generation_batch_size,
-                ctx,
-            );
-        });
-    }
-
     /// Sets the Sentry user identity from the stored `AuthState`.
     /// Called both during `Initialize` and when re-enabling crash reporting
     /// via `UpdatePreferences`.
@@ -1739,7 +1219,6 @@ impl ServerModel {
             "Handling UpdatePreferences: crash_reporting_enabled={}",
             msg.crash_reporting_enabled
         );
-        Self::apply_codebase_index_limits(msg.codebase_index_limits.as_ref(), ctx);
         #[cfg(feature = "crash_reporting")]
         {
             if msg.crash_reporting_enabled {
@@ -1762,67 +1241,6 @@ impl ServerModel {
 
     pub fn auth_token(&self) -> Option<String> {
         self.auth_state.get_access_token_ignoring_validity()
-    }
-
-    fn validate_remote_codebase_index_auth(
-        &self,
-        auth_token: &str,
-        operation: &str,
-    ) -> Result<(), String> {
-        if auth_token.is_empty() {
-            return Err(format!(
-                "Missing authentication credentials for {operation}"
-            ));
-        }
-
-        match self.auth_token() {
-            Some(cached_auth_token) if cached_auth_token == auth_token => Ok(()),
-            Some(_) => Err(format!(
-                "Authentication credentials for {operation} do not match daemon credentials"
-            )),
-            None => Err(format!(
-                "Missing cached authentication credentials for {operation}"
-            )),
-        }
-    }
-
-    fn prepare_codebase_index_request(
-        &self,
-        params: CodebaseIndexRequestParams<'_>,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-    ) -> Result<CodebaseIndexRequest, Box<HandlerOutcome>> {
-        let CodebaseIndexRequestParams {
-            operation_name,
-            repo_path,
-            auth_token,
-            auth_operation,
-            path_kind,
-        } = params;
-        let repo_path_for_log = repo_path.clone();
-        if !FeatureFlag::RemoteCodebaseIndexing.is_enabled() {
-            log::info!(
-                "[Remote codebase indexing] Daemon rejecting {operation_name} because remote indexing is disabled: request_id={request_id} conn_id={conn_id} repo_path={repo_path_for_log}"
-            );
-            return Err(Box::new(codebase_index_status_response(
-                not_enabled_codebase_index_status(repo_path),
-            )));
-        }
-
-        let repo_path = match path_kind {
-            CodebaseIndexRequestPathKind::Canonicalized => canonicalize_index_repo_path(&repo_path),
-            CodebaseIndexRequestPathKind::Requested => requested_repo_path(&repo_path),
-        }
-        .map_err(|error| Box::new(invalid_request_response(error)))?;
-
-        if let Err(error) = self.validate_remote_codebase_index_auth(&auth_token, auth_operation) {
-            return Err(Box::new(invalid_request_response(error)));
-        }
-
-        log::info!(
-            "[Remote codebase indexing] Daemon handling {operation_name}: request_id={request_id} conn_id={conn_id} repo_path={repo_path_for_log}"
-        );
-        Ok(CodebaseIndexRequest { repo_path })
     }
 
     /// Handles `Abort` by cancelling the in-progress request it targets.
@@ -3218,13 +2636,6 @@ impl ServerModel {
         let message = msg.message;
         let include_unstaged = msg.include_unstaged;
         let branch = msg.branch;
-        // The create-PR stage AI-generates the title/body only when the client
-        // asked for it. Capture the client on the main thread (ctx isn't
-        // available inside the spawned future) and only for the PR mode, so
-        // commit-only / commit-and-push never touch the AI path.
-        let ai_client = (matches!(mode, GitCommitChainMode::CommitAndCreatePr)
-            && msg.autogenerate_pr_content)
-            .then(|| ServerApiProvider::handle(ctx).as_ref(ctx).get_ai_client());
         let chain_mode = CommitChainMode::from(mode);
         let path_future = Self::interactive_path_future(ctx);
         let request_id_for_response = request_id.clone();
@@ -3248,7 +2659,6 @@ impl ServerModel {
                     &message,
                     include_unstaged,
                     &branch,
-                    ai_client.as_deref(),
                     path_env,
                 )
                 .await
@@ -3362,15 +2772,6 @@ impl ServerModel {
             "Handling CreatePr repo={} (request_id={request_id})",
             msg.repo_path
         );
-        let branch = msg.branch;
-        // Generate the PR title/body via AI only when the client asked for it
-        // and didn't already supply them. Reuses the same helper the local
-        // dialog uses, so local and remote PRs are produced identically
-        // (AI-with-`--fill`-fallback). The daemon's `ServerApiProvider` is
-        // authenticated with the user's forwarded bearer token.
-        let ai_client = msg
-            .autogenerate_content
-            .then(|| ServerApiProvider::handle(ctx).as_ref(ctx).get_ai_client());
         let path_future = Self::interactive_path_future(ctx);
         let request_id_for_response = request_id.clone();
         let handle = self.spawn_request_handler(
@@ -3382,7 +2783,7 @@ impl ServerModel {
                         "another git operation is in progress (merge, rebase, cherry-pick, or a lock file is present)"
                     );
                 }
-                git_actions::create_pr(&repo_path, &branch, ai_client.as_deref(), path_env.as_deref())
+                git_actions::create_pr(&repo_path, path_env.as_deref())
                     .await
             },
             move |me, result, _ctx| {
@@ -3445,66 +2846,6 @@ impl ServerModel {
                     Err(e) => server_message::Message::GitGetCommittedBranchFilesResponse(
                         GitGetCommittedBranchFilesResponse {
                             result: Some(git_get_committed_branch_files_response::Result::Error(
-                                GitOpError {
-                                    message: format!("{e:#}"),
-                                },
-                            )),
-                        },
-                    ),
-                };
-                me.send_server_message(Some(conn_id), Some(&request_id_for_response), message);
-            },
-            ctx,
-        );
-        HandlerOutcome::Async(Some(handle))
-    }
-
-    /// Handles `GitGenerateCommitMessageRequest` — computes the working-tree
-    /// diff locally, then calls the Warp server's code-review content endpoint
-    /// via the daemon's authenticated `AIClient` and returns the generated
-    /// message.
-    fn handle_generate_git_commit_message(
-        &mut self,
-        msg: GitGenerateCommitMessageRequest,
-        request_id: &RequestId,
-        conn_id: ConnectionId,
-        ctx: &mut ModelContext<Self>,
-    ) -> HandlerOutcome {
-        let repo_path = match requested_repo_path(&msg.repo_path) {
-            Ok(p) => p,
-            Err(e) => return invalid_request_response(e),
-        };
-        log::info!(
-            "Handling GenerateCommitMessage repo={} (request_id={request_id})",
-            msg.repo_path
-        );
-        let include_unstaged = msg.include_unstaged;
-        let branch_name = msg.branch_name;
-        let ai_client = ServerApiProvider::handle(ctx).as_ref(ctx).get_ai_client();
-        let request_id_for_response = request_id.clone();
-        let handle = self.spawn_request_handler(
-            request_id.clone(),
-            async move {
-                git_actions::generate_commit_message(
-                    &repo_path,
-                    &branch_name,
-                    include_unstaged,
-                    ai_client.as_ref(),
-                )
-                .await
-            },
-            move |me, result, _ctx| {
-                let message = match result {
-                    Ok(message) => server_message::Message::GitGenerateCommitMessageResponse(
-                        GitGenerateCommitMessageResponse {
-                            result: Some(git_generate_commit_message_response::Result::Message(
-                                message,
-                            )),
-                        },
-                    ),
-                    Err(e) => server_message::Message::GitGenerateCommitMessageResponse(
-                        GitGenerateCommitMessageResponse {
-                            result: Some(git_generate_commit_message_response::Result::Error(
                                 GitOpError {
                                     message: format!("{e:#}"),
                                 },
@@ -3797,13 +3138,6 @@ fn invalid_request_response(message: String) -> HandlerOutcome {
     }))
 }
 
-fn codebase_index_status_response(status: CodebaseIndexStatus) -> HandlerOutcome {
-    HandlerOutcome::Sync(server_message::Message::CodebaseIndexStatusUpdated(
-        CodebaseIndexStatusUpdated {
-            status: Some(status),
-        },
-    ))
-}
 fn requested_repo_path(repo_path: &str) -> Result<PathBuf, String> {
     if repo_path.is_empty() {
         return Err("repo_path is required".to_string());
@@ -3811,79 +3145,6 @@ fn requested_repo_path(repo_path: &str) -> Result<PathBuf, String> {
     StandardizedPath::from_local_canonicalized(Path::new(repo_path))
         .map(|path| path.to_local_path_lossy())
         .map_err(|error| format!("Invalid repo_path {repo_path}: {error}"))
-}
-
-fn canonicalize_index_repo_path(repo_path: &str) -> Result<PathBuf, String> {
-    requested_repo_path(repo_path)?;
-    let standardized_path = StandardizedPath::from_local_canonicalized(Path::new(repo_path))
-        .map_err(|error| format!("Invalid repo_path {repo_path}: {error}"))?;
-    Ok(standardized_path
-        .to_local_path()
-        .unwrap_or_else(|| standardized_path.to_local_path_lossy()))
-}
-
-fn missing_fragment_metadata(content_hash: String, message: String) -> MissingFragmentMetadata {
-    MissingFragmentMetadata {
-        content_hash,
-        error: Some(FileOperationError { message }),
-    }
-}
-fn fragment_metadata_lookup_error_response(
-    code: FragmentMetadataLookupErrorCode,
-    message: String,
-    current_root_hash: Option<String>,
-) -> HandlerOutcome {
-    HandlerOutcome::Sync(
-        server_message::Message::GetFragmentMetadataFromHashResponse(
-            GetFragmentMetadataFromHashResponse {
-                result: Some(get_fragment_metadata_from_hash_response::Result::Error(
-                    ProtoFragmentMetadataLookupError {
-                        code: code.into(),
-                        message,
-                        current_root_hash,
-                    },
-                )),
-            },
-        ),
-    )
-}
-
-fn fragment_metadata_lookup_error_response_from_error(
-    error: LocalFragmentMetadataLookupError,
-) -> HandlerOutcome {
-    let (code, message, current_root_hash) = match error {
-        LocalFragmentMetadataLookupError::IndexNotFound => (
-            FragmentMetadataLookupErrorCode::IndexNotFound,
-            "Codebase index not found".to_string(),
-            None,
-        ),
-        LocalFragmentMetadataLookupError::IndexNotSynced => (
-            FragmentMetadataLookupErrorCode::IndexNotSynced,
-            "Codebase index has no synced root hash".to_string(),
-            None,
-        ),
-        LocalFragmentMetadataLookupError::RootHashMismatch { requested, current } => (
-            FragmentMetadataLookupErrorCode::RootHashMismatch,
-            format!("Codebase index root hash mismatch: requested {requested}, current {current}"),
-            Some(current.to_string()),
-        ),
-    };
-
-    fragment_metadata_lookup_error_response(code, message, current_root_hash)
-}
-
-fn fragment_metadata_to_proto(
-    content_hash: &ContentHash,
-    metadata: &LocalFragmentMetadata,
-) -> ProtoFragmentMetadata {
-    ProtoFragmentMetadata {
-        content_hash: content_hash.to_string(),
-        path: metadata.absolute_path.to_string_lossy().to_string(),
-        start_line: metadata.location.start_line as u32,
-        end_line: metadata.location.end_line as u32,
-        byte_start: metadata.location.byte_range.start.as_usize() as u64,
-        byte_end: metadata.location.byte_range.end.as_usize() as u64,
-    }
 }
 
 /// Converts a [`ReadFileContextResult`] into its protobuf equivalent.

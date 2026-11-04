@@ -1,5 +1,5 @@
 //! "Go to symbol in project": workspace symbols from the project's language servers merged with
-//! a tree-sitter outline of open, recently opened and indexed files, ranked by the fuzzy matcher.
+//! a tree-sitter outline of open and recently opened files, ranked by the fuzzy matcher.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -31,7 +31,6 @@ use crate::search::result_renderer::ItemHighlightState;
 
 const MAX_RESULTS: usize = 100;
 const MAX_OUTLINE_FILES: usize = 300;
-const MAX_INDEXED_SYMBOLS: usize = 200_000;
 const LSP_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// The outline symbols gathered once per palette session, prepared for matching.
@@ -44,7 +43,6 @@ struct OutlineIndex {
 struct OutlineInputs {
     texts: Vec<(PathBuf, String)>,
     paths: Vec<PathBuf>,
-    indexed: Vec<Symbol>,
 }
 
 pub struct SymbolDataSource {
@@ -84,44 +82,8 @@ impl SymbolDataSource {
             }
         }
         paths.truncate(MAX_OUTLINE_FILES.saturating_sub(texts.len()));
-        OutlineInputs {
-            texts,
-            paths,
-            indexed: indexed_symbols(&self.roots, app),
-        }
+        OutlineInputs { texts, paths }
     }
-}
-
-/// Symbols from the codebase outlines built for indexed repositories.
-fn indexed_symbols(roots: &[PathBuf], app: &AppContext) -> Vec<Symbol> {
-    use crate::ai::outline::{OutlineStatus, RepoOutlines};
-
-    let mut out = Vec::new();
-    for root in roots {
-        let Some((OutlineStatus::Complete(outline), _)) =
-            RepoOutlines::as_ref(app).get_outline(root)
-        else {
-            continue;
-        };
-        for (path, file) in outline.to_symbols_by_file(None) {
-            for symbol in file.symbols().into_iter().flatten() {
-                out.push(Symbol {
-                    name: symbol.name.clone(),
-                    kind: symbols::kind_for_outline(symbol.type_prefix.as_deref().unwrap_or("")),
-                    container: None,
-                    path: path.clone(),
-                    line: symbol.line_number,
-                    column: 0,
-                    end_line: symbol.line_number,
-                    depth: 0,
-                });
-                if out.len() >= MAX_INDEXED_SYMBOLS {
-                    return out;
-                }
-            }
-        }
-    }
-    out
 }
 
 fn build_index(inputs: OutlineInputs) -> OutlineIndex {
@@ -135,13 +97,6 @@ fn build_index(inputs: OutlineInputs) -> OutlineIndex {
             symbols.extend(symbols::outline_symbols(path, &text));
         }
     }
-    let parsed: HashSet<&Path> = symbols.iter().map(|symbol| symbol.path.as_path()).collect();
-    let indexed: Vec<Symbol> = inputs
-        .indexed
-        .into_iter()
-        .filter(|symbol| !parsed.contains(symbol.path.as_path()))
-        .collect();
-    symbols.extend(indexed);
     let candidates = symbols
         .iter()
         .enumerate()
@@ -195,7 +150,6 @@ impl AsyncDataSource for SymbolDataSource {
                         Arc::new(build_index(OutlineInputs {
                             texts: Vec::new(),
                             paths: Vec::new(),
-                            indexed: Vec::new(),
                         }))
                     }),
             };

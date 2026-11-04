@@ -15,7 +15,6 @@ use crate::ai::ambient_agents::task::AmbientAgentTask;
 use crate::ai::blocklist::BlocklistAIHistoryModel;
 use crate::ai::blocklist::agent_view::AgentViewEntryOrigin;
 use crate::ai::blocklist::orchestration_event_streamer::agent_task_harness;
-use crate::ai::restored_conversations::RestoredAgentConversations;
 use crate::pane_group::{PaneGroup, PaneId, PendingParentChildSeed};
 use crate::server::retry_strategies::is_transient_http_error;
 use crate::server::server_api::ServerApiProvider;
@@ -121,16 +120,7 @@ impl PaneGroup {
 
             let child_conversation = BlocklistAIHistoryModel::as_ref(ctx)
                 .conversation(&child_id)
-                .cloned()
-                .or_else(|| {
-                    RestoredAgentConversations::handle(ctx).update(ctx, |store, _| {
-                        let child = store.get_conversation(&child_id)?;
-                        if child.is_remote_child() || child.is_viewing_shared_session() {
-                            return None;
-                        }
-                        store.take_conversation(&child_id)
-                    })
-                });
+                .cloned();
             let Some(child_conversation) = child_conversation else {
                 continue;
             };
@@ -447,24 +437,11 @@ impl PaneGroup {
             return true;
         }
 
-        let parent_conversation_id =
-            BlocklistAIHistoryModel::handle(ctx).update(ctx, |history_model, ctx| {
-                history_model
-                    .conversation(&child_conversation_id)
-                    .and_then(|conversation| {
-                        history_model.resolved_parent_conversation_id_for_conversation(conversation)
-                    })
-                    .or_else(|| {
-                        RestoredAgentConversations::handle(ctx).update(ctx, |store, _| {
-                            store.get_conversation(&child_conversation_id).and_then(
-                                |conversation| {
-                                    history_model.resolved_parent_conversation_id_for_conversation(
-                                        conversation,
-                                    )
-                                },
-                            )
-                        })
-                    })
+        let history_model = BlocklistAIHistoryModel::as_ref(ctx);
+        let parent_conversation_id = history_model
+            .conversation(&child_conversation_id)
+            .and_then(|conversation| {
+                history_model.resolved_parent_conversation_id_for_conversation(conversation)
             });
 
         let Some(parent_conversation_id) = parent_conversation_id else {
@@ -486,12 +463,7 @@ impl PaneGroup {
 
         let child_conversation = BlocklistAIHistoryModel::as_ref(ctx)
             .conversation(&child_conversation_id)
-            .cloned()
-            .or_else(|| {
-                RestoredAgentConversations::handle(ctx).update(ctx, |store, _| {
-                    store.take_conversation(&child_conversation_id)
-                })
-            });
+            .cloned();
         if let Some(child_conversation) = child_conversation {
             self.create_hidden_child_agent_pane(child_conversation, parent_pane_id, ctx);
         }

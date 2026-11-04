@@ -1,7 +1,6 @@
 use std::fmt::Debug;
 use std::path::PathBuf;
 
-use ai::project_context::model::{ProjectContextModel, ProjectContextModelEvent};
 use markdown_parser::weight::CustomWeight;
 use markdown_parser::{FormattedText, FormattedTextFragment, FormattedTextLine};
 use warp_core::ui::appearance::{Appearance, AppearanceEvent};
@@ -210,56 +209,8 @@ impl RuleView {
             })
             .collect();
 
-        let project_context = ProjectContextModel::handle(ctx);
-        let project_rules = project_context
-            .as_ref(ctx)
-            .indexed_rules()
-            .map(|p| FileBackedRow {
-                file_path: p,
-                mouse_state: Default::default(),
-            })
-            .collect();
-        let file_backed_global_rules = project_context
-            .as_ref(ctx)
-            .global_rule_paths()
-            .map(|p| FileBackedRow {
-                file_path: p,
-                mouse_state: Default::default(),
-            })
-            .collect();
-
-        ctx.subscribe_to_model(
-            &project_context,
-            |me, context_model, event, ctx| match event {
-                // Upon indexing a new path, update project rules.
-                ProjectContextModelEvent::PathIndexed => {
-                    me.project_rules = context_model
-                        .as_ref(ctx)
-                        .indexed_rules()
-                        .map(|p| FileBackedRow {
-                            file_path: p,
-                            mouse_state: Default::default(),
-                        })
-                        .collect();
-                    ctx.notify();
-                }
-                // On detecting a change to global rule files, update file-backed global rules.
-                ProjectContextModelEvent::GlobalRulesChanged(_) => {
-                    me.file_backed_global_rules = context_model
-                        .as_ref(ctx)
-                        .global_rule_paths()
-                        .map(|p| FileBackedRow {
-                            file_path: p,
-                            mouse_state: Default::default(),
-                        })
-                        .collect();
-                    ctx.notify();
-                }
-                // No action needed for other ProjectContextModelEvent variants.
-                // PathIndexed is emitted last and indicates it's time to refresh the UI.
-                ProjectContextModelEvent::KnownRulesChanged(_) => {}
-            },
-        );
+        let project_rules = Vec::new();
+        let file_backed_global_rules = Vec::new();
 
         let appearance = Appearance::handle(ctx);
         ctx.subscribe_to_model(&appearance, move |me, _, event, ctx| {

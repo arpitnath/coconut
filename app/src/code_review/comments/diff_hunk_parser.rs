@@ -1,6 +1,6 @@
 //! Utilities for parsing unified diff hunks and extracting specific line content.
 
-use ai::agent::action::CommentSide;
+use code_types::CommentSide;
 use num_traits::SaturatingSub;
 use warp_editor::render::model::LineCount;
 

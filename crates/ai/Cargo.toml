@@ -63,6 +63,7 @@ warp_terminal.workspace = true
 warp_util.workspace = true
 chrono.workspace = true
 persistence.workspace = true
+code_types.workspace = true
 priority-queue = "2.3.1"
 repo_metadata.workspace = true
 uuid.workspace = true

@@ -14,7 +14,7 @@ use warpui::{AppContext, Entity, SingletonEntity, TypedActionView, View, ViewCon
 
 use super::config::{ProjectConfig, Role, slugify};
 use super::{ProjectId, ProjectsModel};
-use crate::ai::persisted_workspace::PersistedWorkspace;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::appearance::Appearance;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
 use crate::tab_configs::repo_picker::{RepoPicker, RepoPickerEvent};
