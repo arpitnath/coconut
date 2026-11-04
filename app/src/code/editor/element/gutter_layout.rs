@@ -15,25 +15,22 @@ const CODE_GAP: f32 = 3.;
 /// A fixed position for a gutter button, so buttons never shift when others are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GutterSlot {
-    Revert,
     Comment,
 }
 
 impl GutterSlot {
-    const ORDER: [Self; 2] = [Self::Revert, Self::Comment];
+    const ORDER: [Self; 1] = [Self::Comment];
 }
 
 /// Which button slots a gutter reserves space for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GutterSlots {
-    pub revert: bool,
     pub comment: bool,
 }
 
 impl GutterSlots {
     fn contains(self, slot: GutterSlot) -> bool {
         match slot {
-            GutterSlot::Revert => self.revert,
             GutterSlot::Comment => self.comment,
         }
     }

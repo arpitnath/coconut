@@ -1,5 +1,6 @@
 mod gutter_button;
 mod gutter_layout;
+mod hunk_controls;
 mod marks;
 use std::ops::Range;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
 use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
 use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot};
+use crate::code::editor::element::hunk_controls::HunkControl;
 use crate::code::editor::element::marks::{
     MarkRow, MarkStyle, paint_indent_guides, paint_trailing_whitespace,
 };
@@ -393,6 +395,15 @@ struct CommentBox {
     line: EditorLineLocation,
 }
 
+/// The buttons for one change, laid out and waiting to be painted.
+struct PlacedHunkControls {
+    range: Range<LineCount>,
+    element: Box<dyn Element>,
+    size: Vector2F,
+    /// Where the buttons were painted, so clicks on them don't reach the code underneath.
+    bounds: Option<RectF>,
+}
+
 pub struct EditorWrapper<V: EditorView> {
     editor: InnerEditor<V>,
     element_size: Option<Vector2F>,
@@ -419,6 +430,7 @@ pub struct EditorWrapper<V: EditorView> {
     child_max_z_index: Option<ZIndex>,
     /// Display state of the "revert" button shown next to diff hunks.
     revert_hunk_button: Option<RevertHunkButton>,
+    hunk_controls: Option<PlacedHunkControls>,
     /// Display state of the "comment" button shown next to diff hunks.
     comment_button: Option<CommentButton>,
     /// The slots the gutter keeps space for. Lenses of an editor pass the same slots so their
@@ -610,6 +622,7 @@ impl<V: EditorView> EditorWrapper<V> {
             should_handle_scroll_wheel,
             child_max_z_index: None,
             revert_hunk_button,
+            hunk_controls: None,
             comment_button,
             slots,
             gutter_layout: GutterLayout::default(),
@@ -765,7 +778,6 @@ impl<V: EditorView> EditorWrapper<V> {
                         index: removed_hunk_line_index,
                     };
                     // Show comment button only on the specific hovered line with matching index
-                    let is_diff_line = self.diff_hunks_are_expanded() && diff_hunk.is_some();
                     let range_hovered = hovered_range
                         .as_ref()
                         .map(|hovered_line| hovered_line.line_range() == line.line_range())
@@ -785,15 +797,6 @@ impl<V: EditorView> EditorWrapper<V> {
                     let is_comment_box_open_on_different_line =
                         is_comment_box_open && !is_comment_box_open_on_current_line;
 
-                    // We want to show the gutter buttons if either:
-                    // 1) This line is part of a diff hunk that is being hovered and the comment box
-                    // isn't open on another line.
-                    // 2) We're currently on a line where the comment box is open.
-                    let show_gutter_buttons = (is_diff_line
-                        && is_this_line_hovered
-                        && !is_comment_box_open_on_different_line)
-                        || is_comment_box_open_on_current_line;
-
                     // Compute comment visibility independently of diff-hunk buttons
                     let should_show_comment_button = (is_this_line_hovered
                         && !is_comment_box_open_on_different_line)
@@ -802,7 +805,6 @@ impl<V: EditorView> EditorWrapper<V> {
                     let element = self.render_gutter_element(
                         None,
                         line_number_config,
-                        show_gutter_buttons,
                         should_show_comment_button,
                         is_comment_on_current_line,
                         attached_comment,
@@ -952,16 +954,6 @@ impl<V: EditorView> EditorWrapper<V> {
             let is_comment_box_open_on_different_line =
                 is_comment_box_open && !is_comment_box_open_on_current_line;
 
-            // We want to show the gutter buttons if either:
-            // 1) This line is part of a diff hunk that is being hovered and the comment box
-            // isn't open on another line.
-            // 2) We're currently on a line where the comment box is open.
-            let should_show_diff_hunk_button = (is_diff_line
-                && is_this_line_hovered
-                && !is_removal
-                && !is_comment_box_open_on_different_line)
-                || is_comment_box_open_on_current_line;
-
             let is_comment_on_current_line = attached_comment.is_some();
 
             // The gutter element should take the same height as block's first line.
@@ -981,7 +973,6 @@ impl<V: EditorView> EditorWrapper<V> {
             let element = self.render_gutter_element(
                 Some(current_line),
                 line_number_config,
-                should_show_diff_hunk_button,
                 should_show_comment_button,
                 is_comment_on_current_line,
                 attached_comment,
@@ -1141,25 +1132,105 @@ impl<V: EditorView> EditorWrapper<V> {
         button.finish()
     }
 
-    /// Renders the revert button for reverting a specific diff hunk.
-    fn render_revert_button(
-        &self,
-        revert_hunk_button: &RevertHunkButton,
-        gutter_element_height: f32,
-        diff_line_range: &Range<LineCount>,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let on_click_action = Some(CodeEditorViewAction::RevertDiffHunk {
-            line_range: diff_line_range.to_owned(),
-        });
+    /// The change whose buttons show: the hovered one, or else the selected one.
+    fn hunk_controls_range(&self) -> Option<Range<LineCount>> {
+        if !self.diff_hunks_are_expanded() || !self.show_revert_button() {
+            return None;
+        }
+        let is_change = |range: &Range<LineCount>| {
+            self.gutter_elements.iter().flatten().any(|element| {
+                element.line.line_range() == range
+                    && matches!(
+                        element.element_type,
+                        GutterElementType::DiffHunk { hunk: Some(_), .. }
+                    )
+            })
+        };
+        let hovered = self
+            .state_handle
+            .hovered_diff_hunk
+            .lock()
+            .as_ref()
+            .map(|line| line.line_range().clone());
+        hovered
+            .filter(is_change)
+            .or_else(|| self.focused_diff_line_range.clone().filter(is_change))
+    }
 
-        self.render_gutter_button(
-            self.state_handle.revert_mouse_state.clone(),
-            gutter_element_height,
-            on_click_action,
-            appearance,
-            revert_hunk_button,
-        )
+    fn render_hunk_controls(
+        &self,
+        range: &Range<LineCount>,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let line_height = self
+            .model()
+            .as_ref(app)
+            .styles()
+            .base_line_height()
+            .as_f32();
+        let revert = HunkControl {
+            label: "Revert",
+            mouse_state: self.state_handle.revert_mouse_state.clone(),
+            action: CodeEditorViewAction::RevertDiffHunk {
+                line_range: range.clone(),
+            },
+        };
+        hunk_controls::render(vec![revert], line_height, appearance)
+    }
+
+    /// The top and bottom of a change's rows, including its removed lines.
+    fn hunk_span(&self, range: &Range<LineCount>) -> Option<(f32, f32)> {
+        self.gutter_elements
+            .iter()
+            .flatten()
+            .filter(|element| {
+                element.line.line_range() == range
+                    && matches!(element.element_type, GutterElementType::DiffHunk { .. })
+            })
+            .map(|element| {
+                let top = element.offset.as_f32();
+                (top, top + element.height)
+            })
+            .reduce(|(top, bottom), (row_top, row_bottom)| {
+                (top.min(row_top), bottom.max(row_bottom))
+            })
+    }
+
+    fn paint_hunk_controls(
+        &mut self,
+        origin: Vector2F,
+        wrapper_size: Vector2F,
+        ctx: &mut PaintContext,
+        app: &AppContext,
+    ) {
+        let Some(range) = self
+            .hunk_controls
+            .as_ref()
+            .map(|controls| controls.range.clone())
+        else {
+            return;
+        };
+        let span = self.hunk_span(&range);
+        let Some(controls) = &mut self.hunk_controls else {
+            return;
+        };
+        let Some((top, bottom)) = span else {
+            controls.bounds = None;
+            return;
+        };
+        let position = vec2f(
+            wrapper_size.x() - hunk_controls::EDGE_MARGIN - controls.size.x(),
+            hunk_controls::top(top, bottom, controls.size.y()),
+        );
+        ctx.scene
+            .start_layer(ClipBounds::BoundedByActiveLayerAnd(RectF::new(
+                origin,
+                wrapper_size,
+            )));
+        controls.element.paint(origin + position, ctx, app);
+        ctx.scene.stop_layer();
+        controls.bounds = Some(RectF::new(origin + position, controls.size));
     }
 
     /// Renders the comment button for adding comments to diff hunks.
@@ -1218,7 +1289,6 @@ impl<V: EditorView> EditorWrapper<V> {
         &self,
         current_line: Option<usize>,
         line_number_config: &LineNumberConfig,
-        should_show_diff_hunk_icons: bool,
         should_show_comment_button: bool,
         is_active_comment_on_current_line: bool,
         attached_comment: Option<SavedComment>,
@@ -1279,25 +1349,6 @@ impl<V: EditorView> EditorWrapper<V> {
 
         // Centre the buttons on the row's first line.
         let button_y = (line_height - button_size(line_height)) / 2.;
-
-        if should_show_diff_hunk_icons
-            && let Some(revert_hunk_button) = self
-                .revert_hunk_button
-                .as_ref()
-                .filter(|_| self.show_revert_button())
-            && let Some(x) = layout.slot_x(GutterSlot::Revert)
-        {
-            place(
-                self.render_revert_button(
-                    revert_hunk_button,
-                    line_height,
-                    line.line_range(),
-                    appearance,
-                ),
-                x,
-                button_y,
-            );
-        }
 
         let show_comment_button = self.show_comment_button()
             && (should_show_comment_button || is_active_comment_on_current_line);
@@ -1413,6 +1464,16 @@ impl<V: EditorView> Element for EditorWrapper<V> {
         }
 
         self.gutter_elements = gutter_elements;
+        self.hunk_controls = self.hunk_controls_range().map(|range| {
+            let mut element = self.render_hunk_controls(&range, Appearance::as_ref(app), app);
+            let size = element.layout(SizeConstraint::new(Vector2F::zero(), size), ctx, app);
+            PlacedHunkControls {
+                range,
+                element,
+                size,
+                bounds: None,
+            }
+        });
         self.element_size = Some(size);
         size
     }
@@ -1630,6 +1691,8 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                 .cache_position_for_one_frame(self.find_references_save_position_id.clone(), rect);
         }
 
+        self.paint_hunk_controls(origin, wrapper_size, ctx, app);
+
         self.child_max_z_index = Some(ctx.scene.max_active_z_index());
     }
 
@@ -1653,6 +1716,21 @@ impl<V: EditorView> Element for EditorWrapper<V> {
         else {
             return false;
         };
+
+        if let Some(controls) = &mut self.hunk_controls {
+            let handled = controls.element.dispatch_event(event, ctx, app);
+            let on_controls = match event.raw_event() {
+                Event::LeftMouseDown { position, .. } | Event::LeftMouseUp { position, .. } => {
+                    controls
+                        .bounds
+                        .is_some_and(|bounds| bounds.contains_point(*position))
+                }
+                _ => false,
+            };
+            if on_controls {
+                return handled;
+            }
+        }
 
         // Then, dispatch events to gutter elements that are in the hovered range
         // This is important for Hoverable elements like the plus button

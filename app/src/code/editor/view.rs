@@ -1590,8 +1590,6 @@ impl CodeEditorView {
     /// when changes expand or collapse.
     fn gutter_slots(&self) -> GutterSlots {
         GutterSlots {
-            revert: FeatureFlag::RevertDiffHunk.is_enabled()
-                && self.display_options.revert_diff_hunk.is_some(),
             comment: FeatureFlag::InlineCodeReview.is_enabled()
                 && self.display_options.comment_button.is_some(),
         }
