@@ -14,6 +14,7 @@ pub mod line;
 mod line_iterator;
 pub mod model;
 mod nav_bar;
+mod occurrences;
 pub mod rename;
 pub mod scroll;
 pub mod signature_help;
