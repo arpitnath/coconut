@@ -9,6 +9,7 @@ mod element;
 pub mod embedded_comment;
 pub mod find;
 pub mod goto_line;
+mod indent_guides;
 pub mod line;
 mod line_iterator;
 pub mod model;

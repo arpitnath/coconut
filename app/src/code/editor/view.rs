@@ -1,10 +1,12 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ai::diff_validation::DiffDelta;
 use lazy_static::lazy_static;
@@ -69,6 +71,7 @@ use crate::code::editor::element::{
 };
 use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewEvent};
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
+use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::editor::model::{
     CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
@@ -188,6 +191,8 @@ struct DisplayHandles {
     horizontal_scroll_state: ScrollStateHandle,
     display_state: DisplayStateHandle,
     wrapper_state_handle: EditorWrapperStateHandle,
+    /// Rebuilt only when the buffer changes.
+    indent_guides: RefCell<Option<(BufferVersion, Arc<IndentGuides>)>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -648,6 +653,7 @@ impl CodeEditorView {
             Default::default(),
             Default::default(),
             false,
+            Some(self.indent_guides(ctx)),
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -1505,6 +1511,29 @@ impl CodeEditorView {
     pub fn focus(&self, ctx: &mut ViewContext<Self>) {
         ctx.focus_self();
         ctx.emit(CodeEditorEvent::Focused);
+    }
+
+    fn indent_guides(&self, ctx: &AppContext) -> Arc<IndentGuides> {
+        let version = self.buffer_version(ctx);
+        let mut cache = self.display_states.indent_guides.borrow_mut();
+        if let Some((cached_version, guides)) = cache.as_ref()
+            && *cached_version == version
+        {
+            return guides.clone();
+        }
+
+        let unit_columns = match self.indent_unit(ctx) {
+            IndentUnit::Tab => TAB_SIZE.into(),
+            IndentUnit::Space(columns) => columns,
+        };
+        let text = self.model.as_ref(ctx).buffer().as_ref(ctx).text();
+        let guides = Arc::new(IndentGuides::new(
+            text.as_str(),
+            unit_columns,
+            TAB_SIZE.into(),
+        ));
+        *cache = Some((version, guides.clone()));
+        guides
     }
 
     pub fn indent_unit(&self, ctx: &AppContext) -> IndentUnit {
@@ -2768,6 +2797,7 @@ impl View for CodeEditorView {
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
             self.display_options.reserve_copy_context_slot,
+            Some(self.indent_guides(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,
@@ -2951,6 +2981,9 @@ impl View for CodeEditorView {
     }
 }
 
+/// Columns a tab takes in code editors.
+const TAB_SIZE: u8 = 4;
+
 /// Zed's default ("comfortable") line height, used by every code editor.
 pub const CODE_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.618;
 
@@ -2964,7 +2997,7 @@ pub fn code_text_styles(appearance: &Appearance, font_settings: &FontSettings) -
         font_weight: Default::default(),
         text_color: theme.main_text_color(theme.background()).into_solid(),
         baseline_ratio: 0.8,
-        fixed_width_tab_size: Some(4),
+        fixed_width_tab_size: Some(TAB_SIZE),
     };
     styling.block_spacings.text = BlockSpacing {
         margin: Margin::uniform(0.).with_left(1.),

@@ -1,3 +1,4 @@
+mod guides;
 mod gutter_button;
 mod gutter_layout;
 use std::ops::Range;
@@ -36,8 +37,10 @@ use warpui::{
 
 use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
+use crate::code::editor::element::guides::{GuideRow, GuideStyle, paint_indent_guides};
 use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
 use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot, GutterSlots};
+use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::editor::view::{CodeEditorViewAction, SavedComment};
 use crate::settings::CodeEditorLineNumberMode;
@@ -419,6 +422,8 @@ pub struct EditorWrapper<V: EditorView> {
     reserve_copy_context_slot: bool,
     /// Column positions, computed at the start of each layout.
     gutter_layout: GutterLayout,
+    /// `None` when indent guides are off.
+    indent_guides: Option<Arc<IndentGuides>>,
     // Todo: kc combine all comment related fields into a struct.
     comment_box: Option<CommentBox>,
     /// Lines with saved comments attached. These lines always have an
@@ -508,6 +513,58 @@ impl<V: EditorView> EditorWrapper<V> {
         flush(&mut group);
     }
 
+    /// Guides sit behind the code, clipped so they never reach into the gutter.
+    fn paint_indent_guides(
+        &self,
+        origin: Vector2F,
+        wrapper_size: Vector2F,
+        ctx: &mut PaintContext,
+        app: &AppContext,
+    ) {
+        let (Some(guides), Some(gutter_elements)) = (&self.indent_guides, &self.gutter_elements)
+        else {
+            return;
+        };
+        let model = self.model().as_ref(app);
+        let scroll_left = match &self.editor {
+            InnerEditor::FullEditor(_) => model.viewport().scroll_left().as_f32(),
+            InnerEditor::Lens(_) => 0.,
+        };
+        let gutter_width = self.gutter_layout.width;
+        let theme = Appearance::as_ref(app).theme();
+        let style = GuideStyle {
+            text_x: origin.x() + gutter_width + model.styles().block_spacings.text.margin.left()
+                - scroll_left,
+            char_width: self.gutter_layout.char_width,
+            color: internal_colors::fg_overlay_2(theme),
+            active_color: internal_colors::fg_overlay_5(theme),
+        };
+        let rows = gutter_elements
+            .iter()
+            .filter_map(|element| match element.line {
+                EditorLineLocation::Current { line_number, .. } => Some(GuideRow {
+                    line: line_number.as_usize(),
+                    y: origin.y() + element.offset.as_f32(),
+                    height: element.height,
+                }),
+                EditorLineLocation::Removed { .. } | EditorLineLocation::Collapsed { .. } => None,
+            });
+        let cursor_line = self
+            .line_number_config
+            .as_ref()
+            .and_then(|config| config.active_line_number)
+            .map(|line| line.as_usize());
+
+        let code_area = RectF::new(
+            origin + vec2f(gutter_width, 0.),
+            vec2f((wrapper_size.x() - gutter_width).max(0.), wrapper_size.y()),
+        );
+        ctx.scene
+            .start_layer(ClipBounds::BoundedByActiveLayerAnd(code_area));
+        paint_indent_guides(guides, cursor_line, rows, &style, ctx);
+        ctx.scene.stop_layer();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         editor: InnerEditor<V>,
@@ -522,6 +579,7 @@ impl<V: EditorView> EditorWrapper<V> {
         revert_hunk_button: Option<RevertHunkButton>,
         comment_button: Option<CommentButton>,
         reserve_copy_context_slot: bool,
+        indent_guides: Option<Arc<IndentGuides>>,
         saved_comments: Vec<SavedComment>,
         expand_diff_indicator_width_on_hover: bool,
         gutter_element_hover_target: GutterHoverTarget,
@@ -546,6 +604,7 @@ impl<V: EditorView> EditorWrapper<V> {
             comment_button,
             reserve_copy_context_slot,
             gutter_layout: GutterLayout::default(),
+            indent_guides,
             expand_diff_indicator_width_on_hover,
             gutter_element_hover_target,
             comment_box: None,
@@ -1400,6 +1459,8 @@ impl<V: EditorView> Element for EditorWrapper<V> {
         self.paint_removed_line_overlays(origin, wrapper_size, ctx);
 
         ctx.scene.stop_layer();
+
+        self.paint_indent_guides(origin, wrapper_size, ctx, app);
 
         self.editor.paint(origin + size_buffer, ctx, app);
 

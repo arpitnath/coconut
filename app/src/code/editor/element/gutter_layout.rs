@@ -53,6 +53,8 @@ pub struct GutterLayout {
     /// The breakpoint column plus the largest line number. Numbers are right-aligned in it.
     pub number_width: f32,
     pub bar_x: f32,
+    /// Width of one character of code.
+    pub char_width: f32,
     slots_x: f32,
     slot_width: f32,
     slots: GutterSlots,
@@ -75,6 +77,7 @@ impl GutterLayout {
         Self {
             number_width,
             bar_x,
+            char_width,
             slots_x,
             slot_width,
             slots,
