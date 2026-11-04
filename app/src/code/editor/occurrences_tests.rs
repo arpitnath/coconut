@@ -1,9 +1,15 @@
-use super::word_occurrences;
+use super::{word_at, word_occurrences};
 
 const TEXT: &str = "let count = 0;\ncount += 1;\nrecount(count_all, count);";
 
+/// Starts of the matches for the word at `cursor`, all in chars.
 fn starts(text: &str, cursor: usize) -> Vec<usize> {
-    word_occurrences(text, cursor)
+    let chars: Vec<char> = text.chars().collect();
+    let Some(word) = word_at(cursor, |index| chars.get(index).copied()) else {
+        return Vec::new();
+    };
+    let word: String = chars[word].iter().collect();
+    word_occurrences(text, &word)
         .into_iter()
         .map(|range| range.start)
         .collect()
@@ -37,4 +43,10 @@ fn a_word_that_appears_once_is_not_highlighted() {
 fn offsets_count_characters_not_bytes() {
     let text = "é x é x";
     assert_eq!(starts(text, 2), vec![2, 6]);
+}
+
+#[test]
+fn words_running_into_each_other_are_not_whole_matches() {
+    assert!(word_occurrences("aaa aa_aa", "aa").is_empty());
+    assert_eq!(word_occurrences("aa aaa aa", "aa"), vec![0..2, 7..9]);
 }

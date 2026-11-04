@@ -78,7 +78,7 @@ use super::diff::{
 use super::line::EditorLineLocation;
 use crate::appearance::Appearance;
 use crate::code::editor::line_iterator::LineIterator;
-use crate::code::editor::occurrences::word_occurrences;
+use crate::code::editor::occurrences::{word_at, word_occurrences};
 use crate::code_review::comments::{CommentId, CommentOrigin, LineDiffContent};
 use crate::editor::InteractionState;
 use crate::notebooks::editor::model::word_unit;
@@ -129,8 +129,8 @@ pub enum DiffNavigationState {
 }
 
 const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
-/// Occurrence highlighting scans the whole buffer on every cursor move, so very large files skip
-/// it. Roughly the size above which syntax highlighting is skipped too.
+/// Occurrence highlighting scans the whole buffer whenever the word under the cursor changes, so
+/// very large files skip it. Roughly the size above which syntax highlighting is skipped too.
 const MAX_OCCURRENCE_SEARCH_CHARS: usize = 2_000_000;
 
 enum IndentMode {
@@ -332,6 +332,17 @@ pub struct CodeEditorModel {
     replaced_version: Option<BufferVersion>,
     /// Pending debounced diff recompute.
     diff_debounce: Option<AbortHandle>,
+    /// What the occurrence highlights were last found for.
+    occurrence_query: Option<OccurrenceQuery>,
+}
+
+/// A cursor move that lands on the same word in the same buffer version gives the same
+/// highlights, so the whole-buffer search is skipped.
+#[derive(Debug, PartialEq)]
+struct OccurrenceQuery {
+    version: BufferVersion,
+    word: String,
+    fill: Fill,
 }
 
 impl CodeEditorModel {
@@ -495,6 +506,7 @@ impl CodeEditorModel {
             pending_syntax_tree_bootstrap: false,
             replaced_version: None,
             diff_debounce: None,
+            occurrence_query: None,
         }
     }
 
@@ -1844,31 +1856,56 @@ impl CodeEditorModel {
     }
 
     /// Highlights the other places the word under the cursor appears.
-    fn update_occurrence_highlights(&self, ctx: &mut ModelContext<Self>) {
-        let selection_model = self.selection_model.as_ref(ctx);
-        let buffer = self.content().as_ref(ctx);
-        let decorations: Vec<_> = if *CodeSettings::as_ref(ctx).highlight_occurrences
-            && selection_model.all_single_cursors()
-            && buffer.max_charoffset().as_usize() <= MAX_OCCURRENCE_SEARCH_CHARS
-        {
-            // Text index `i` is buffer offset `i + 1`; see `Buffer::text`.
-            let cursor = selection_model.first_selection_head().as_usize() - 1;
-            let fill = internal_colors::fg_overlay_2(Appearance::as_ref(ctx).theme());
-            word_occurrences(buffer.text().as_str(), cursor)
-                .into_iter()
-                .map(|range| {
-                    text_highlight(
-                        CharOffset::from(range.start + 1)..CharOffset::from(range.end + 1),
-                        fill,
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+    fn update_occurrence_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        let query = self.occurrence_query_at_cursor(ctx);
+        if query == self.occurrence_query {
+            return;
+        }
+        let decorations: Vec<_> = query
+            .as_ref()
+            .map(|query| {
+                // Text index `i` is buffer offset `i + 1`; see `Buffer::text`.
+                let text = self.content().as_ref(ctx).text();
+                word_occurrences(text.as_str(), &query.word)
+                    .into_iter()
+                    .map(|range| {
+                        text_highlight(
+                            CharOffset::from(range.start + 1)..CharOffset::from(range.end + 1),
+                            query.fill,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.occurrence_query = query;
         self.render_state.update(ctx, |render_state, ctx| {
             render_state.set_text_decorations(TextDecorationLayer::Occurrences, decorations, ctx);
         });
+    }
+
+    /// The word to highlight, read from the characters around the cursor, or `None` when
+    /// highlighting is off or doesn't apply.
+    fn occurrence_query_at_cursor(&self, ctx: &AppContext) -> Option<OccurrenceQuery> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        let buffer = self.content().as_ref(ctx);
+        if !*CodeSettings::as_ref(ctx).highlight_occurrences
+            || !selection_model.all_single_cursors()
+            || buffer.max_charoffset().as_usize() > MAX_OCCURRENCE_SEARCH_CHARS
+        {
+            return None;
+        }
+        // Buffer text starts at offset 1.
+        let char_at = |offset: usize| {
+            (offset >= 1)
+                .then(|| buffer.char_at(CharOffset::from(offset)))
+                .flatten()
+        };
+        let range = word_at(selection_model.first_selection_head().as_usize(), char_at)?;
+        Some(OccurrenceQuery {
+            version: buffer.buffer_version(),
+            word: range.filter_map(char_at).collect(),
+            fill: internal_colors::fg_overlay_2(Appearance::as_ref(ctx).theme()),
+        })
     }
 
     /// Moves the cursor to the other bracket of the pair it's next to.
