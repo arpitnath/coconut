@@ -2151,7 +2151,7 @@ fn text_decoration_layers_are_independent() {
     assert!(!decorations.set_text(DecorationLayer::Search, Vec::new()));
     assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
     let painted: Vec<usize> = decorations.text_layers().map(<[Decoration]>::len).collect();
-    assert_eq!(painted, vec![0, 1, 0]);
+    assert_eq!(painted, vec![0, 0, 0, 1, 0]);
 }
 
 #[test]
