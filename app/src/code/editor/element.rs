@@ -1470,7 +1470,8 @@ impl<V: EditorView> Element for EditorWrapper<V> {
 
         let diff_hunks_are_expanded = self.diff_hunks_are_expanded();
         let gutter_width = self.size_buffer().x();
-        let bar_x = self.gutter_layout.bar_x;
+        // The bar widens leftward so its right edge stays close to the code.
+        let bar_right = self.gutter_layout.bar_x + gutter_layout::BAR_COLUMN_WIDTH;
         let gutter_bounds = RectF::new(origin, vec2f(gutter_width, wrapper_size.y()));
 
         // Track the offset and height of the gutter element under which we should render the
@@ -1528,7 +1529,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                         if let Some(g) = group.take() {
                             sliver_rects.push((
                                 RectF::new(
-                                    origin + vec2f(bar_x, g.start_y),
+                                    origin + vec2f(bar_right - g.width, g.start_y),
                                     vec2f(g.width, g.end_y - g.start_y),
                                 ),
                                 g.color,
@@ -1575,7 +1576,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
             if let Some(g) = group.take() {
                 sliver_rects.push((
                     RectF::new(
-                        origin + vec2f(bar_x, g.start_y),
+                        origin + vec2f(bar_right - g.width, g.start_y),
                         vec2f(g.width, g.end_y - g.start_y),
                     ),
                     g.color,

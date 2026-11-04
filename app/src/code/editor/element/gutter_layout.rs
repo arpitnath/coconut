@@ -9,6 +9,8 @@ const BAR_GAP_BEFORE: f32 = 6.;
 const BAR_GAP_AFTER: f32 = 2.;
 /// Room for the change bar at its widest, since it widens on hover.
 pub const BAR_COLUMN_WIDTH: f32 = 5.;
+/// Space between the last gutter column and the code.
+const CODE_GAP: f32 = 1.;
 
 /// A fixed position for a gutter button, so buttons never shift when others are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +74,7 @@ impl GutterLayout {
             BREAKPOINT_COLUMN_WIDTH + digit_count(max_line_number) as f32 * char_width;
         let bar_x = number_width + BAR_GAP_BEFORE;
         let slots_x = bar_x + BAR_COLUMN_WIDTH + BAR_GAP_AFTER;
-        // One character of space before the code, as in Zed.
-        let width = slots_x + slots.count() as f32 * slot_width + char_width;
+        let width = slots_x + slots.count() as f32 * slot_width + CODE_GAP;
         Self {
             number_width,
             bar_x,

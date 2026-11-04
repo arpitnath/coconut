@@ -20,7 +20,7 @@ fn the_number_column_fits_a_breakpoint_dot_and_the_largest_number() {
 fn the_change_bar_sits_just_after_the_numbers() {
     let layout = GutterLayout::new(200, CHAR, GutterSlots::default(), SLOT);
     assert_eq!(layout.bar_x, BREAKPOINT_COLUMN_WIDTH + 3. * CHAR + 6.);
-    assert_eq!(layout.width, layout.bar_x + BAR_COLUMN_WIDTH + 2. + CHAR);
+    assert_eq!(layout.width, layout.bar_x + BAR_COLUMN_WIDTH + 2. + 1.);
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn slots_keep_their_order_and_reserve_width() {
     let revert = layout.slot_x(GutterSlot::Revert).unwrap();
     assert_eq!(layout.slot_x(GutterSlot::CopyContext), Some(revert + SLOT));
     assert_eq!(layout.slot_x(GutterSlot::Comment), Some(revert + 2. * SLOT));
-    assert_eq!(layout.width, revert + 3. * SLOT + CHAR);
+    assert_eq!(layout.width, revert + 3. * SLOT + 1.);
 }
 
 #[test]
