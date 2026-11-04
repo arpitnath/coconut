@@ -2951,6 +2951,7 @@ impl CodeReviewView {
                                 ctx,
                             )
                             .with_revert_diff_hunk_button() // Enable revert diff button for code review
+                            .with_copy_context_slot()
                             .with_comment_button() // Enable comment button for code review
                             .with_collapsible_diffs(false) // Disable collapsible diffs
                             .disable_diff_indicator_expansion_on_hover()
@@ -3030,6 +3031,7 @@ impl CodeReviewView {
                     ctx,
                 )
                 .with_revert_diff_hunk_button() // Enable revert diff button for code review
+                .with_copy_context_slot()
                 .with_comment_button() // Enable comment button for code review
                 .with_collapsible_diffs(false) // Disable collapsible diffs
                 .disable_diff_indicator_expansion_on_hover()

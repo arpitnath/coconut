@@ -1,4 +1,5 @@
 mod gutter_button;
+mod gutter_layout;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,8 +21,8 @@ use warp_editor::render::model::{
 };
 use warpui::elements::new_scrollable::{NewScrollableElement, ScrollableAxis};
 use warpui::elements::{
-    Align, Axis, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, Empty, F32Ext, Flex,
-    Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
+    Align, Axis, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, Empty, F32Ext,
+    Hoverable, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
     ParentOffsetBounds, Point, Radius, ScrollData, Stack, Text, ZIndex,
 };
 use warpui::event::DispatchedEvent;
@@ -35,15 +36,17 @@ use warpui::{
 
 use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
-use crate::code::editor::element::gutter_button::GutterButton;
+use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
+use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot, GutterSlots};
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::editor::view::{CodeEditorViewAction, SavedComment};
 use crate::settings::CodeEditorLineNumberMode;
 use crate::view_components::action_button::{ActionButtonTheme, SecondaryTheme};
 
-pub const GUTTER_WIDTH: f32 = 94.;
 const VERTICAL_DIFF_HUNK_INDICATOR_WIDTH: f32 = 3.;
-const VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH: f32 = 8.;
+const VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH: f32 = gutter_layout::BAR_COLUMN_WIDTH;
+/// Space between neighbouring gutter buttons.
+const SLOT_GAP: f32 = 2.;
 
 fn highlight_element(appearance: &Appearance) -> Box<dyn Element> {
     let border_color = appearance.theme().accent();
@@ -162,6 +165,7 @@ impl GutterElement {
         wrapper_origin: Vector2F,
         wrapper_size: Vector2F,
         check_y_axis_only: bool,
+        layout: &GutterLayout,
     ) -> Option<GutterRange> {
         let gutter_origin = wrapper_origin + vec2f(0., self.offset.as_f32());
 
@@ -174,7 +178,7 @@ impl GutterElement {
                     RectF::new(line_origin, line_size).contains_point(position)
                 } else {
                     // Hidden sections use the full gutter width
-                    let size = vec2f(GUTTER_WIDTH, self.height);
+                    let size = vec2f(layout.width, self.height);
                     RectF::new(gutter_origin, size).contains_point(position)
                 };
                 if does_contain {
@@ -195,8 +199,9 @@ impl GutterElement {
                 } else {
                     // For diff hunks, check if position is in the sliver or the full gutter
                     // Get the sliver size (always use expanded=true for hit testing)
-                    let sliver_size = self.diff_hunk_size(true)?;
-                    let sliver_rect = RectF::new(gutter_origin, sliver_size);
+                    let sliver_size = self.diff_hunk_size(true, layout)?;
+                    let sliver_rect =
+                        RectF::new(gutter_origin + vec2f(layout.bar_x, 0.), sliver_size);
                     sliver_rect.contains_point(position)
                 };
 
@@ -209,7 +214,7 @@ impl GutterElement {
                 } else {
                     // Check if position is in the full gutter width (but not in sliver)
                     let full_gutter_rect =
-                        RectF::new(gutter_origin, vec2f(GUTTER_WIDTH, self.height));
+                        RectF::new(gutter_origin, vec2f(layout.width, self.height));
                     if full_gutter_rect.contains_point(position) {
                         Some(GutterRange::DiffHunk {
                             line: self.line.clone(),
@@ -224,11 +229,15 @@ impl GutterElement {
     }
 
     /// The size of the diff hunk element in gutter (if exists).
-    fn diff_hunk_size(&self, gutter_element_is_hovered: bool) -> Option<Vector2F> {
+    fn diff_hunk_size(
+        &self,
+        gutter_element_is_hovered: bool,
+        layout: &GutterLayout,
+    ) -> Option<Vector2F> {
         match self.element_type {
             GutterElementType::HiddenSection { .. } => {
                 // Hidden section elements are always horizontal.
-                Some(vec2f(GUTTER_WIDTH, self.height))
+                Some(vec2f(layout.width, self.height))
             }
             GutterElementType::DiffHunk { hunk: ref diff, .. } => {
                 let vertical_indicator_width = if gutter_element_is_hovered {
@@ -284,6 +293,14 @@ pub struct EditorWrapperState {
     revert_mouse_state: MouseStateHandle,
     /// Mouse state handle for the comment button.
     comment_mouse_state: MouseStateHandle,
+    /// The gutter's width from the last layout, for callers positioning things over the code.
+    gutter_width: Mutex<f32>,
+}
+
+impl EditorWrapperState {
+    pub fn gutter_width(&self) -> f32 {
+        *self.gutter_width.lock()
+    }
 }
 
 pub type EditorWrapperStateHandle = Arc<EditorWrapperState>;
@@ -327,6 +344,8 @@ pub struct LineNumberConfig {
     pub text_color: ColorU,
     pub highlight_text_color: ColorU,
     pub starting_line_number: Option<usize>,
+    /// The largest line number in the buffer, which sets the gutter's width.
+    pub max_line_number: usize,
     pub mode: CodeEditorLineNumberMode,
     pub active_line_number: Option<LineCount>,
     pub active_cursor_is_visible: bool,
@@ -383,6 +402,10 @@ pub struct EditorWrapper<V: EditorView> {
     revert_hunk_button: Option<RevertHunkButton>,
     /// Display state of the "comment" button shown next to diff hunks.
     comment_button: Option<CommentButton>,
+    /// Keeps an empty slot for the copy-context button.
+    reserve_copy_context_slot: bool,
+    /// Column positions, computed at the start of each layout.
+    gutter_layout: GutterLayout,
     // Todo: kc combine all comment related fields into a struct.
     comment_box: Option<CommentBox>,
     /// Lines with saved comments attached. These lines always have an
@@ -485,6 +508,7 @@ impl<V: EditorView> EditorWrapper<V> {
         focused_diff_line_range: Option<Range<LineCount>>,
         revert_hunk_button: Option<RevertHunkButton>,
         comment_button: Option<CommentButton>,
+        reserve_copy_context_slot: bool,
         saved_comments: Vec<SavedComment>,
         expand_diff_indicator_width_on_hover: bool,
         gutter_element_hover_target: GutterHoverTarget,
@@ -507,6 +531,8 @@ impl<V: EditorView> EditorWrapper<V> {
             child_max_z_index: None,
             revert_hunk_button,
             comment_button,
+            reserve_copy_context_slot,
+            gutter_layout: GutterLayout::default(),
             expand_diff_indicator_width_on_hover,
             gutter_element_hover_target,
             comment_box: None,
@@ -529,6 +555,40 @@ impl<V: EditorView> EditorWrapper<V> {
     /// Set the find references anchor line for position caching
     pub fn set_find_references_anchor(&mut self, anchor: Option<EditorLineLocation>) {
         self.find_references_anchor = anchor;
+    }
+
+    fn show_revert_button(&self) -> bool {
+        FeatureFlag::RevertDiffHunk.is_enabled() && self.revert_hunk_button.is_some()
+    }
+
+    fn show_comment_button(&self) -> bool {
+        FeatureFlag::InlineCodeReview.is_enabled() && self.comment_button.is_some()
+    }
+
+    fn compute_gutter_layout(&self, app: &AppContext) -> GutterLayout {
+        let Some(config) = &self.line_number_config else {
+            return GutterLayout::default();
+        };
+        let char_width = app
+            .font_cache()
+            .em_width(config.font_family, config.font_size);
+        let line_height = self
+            .model()
+            .as_ref(app)
+            .styles()
+            .base_line_height()
+            .as_f32();
+        let slots = GutterSlots {
+            revert: self.show_revert_button(),
+            copy_context: self.reserve_copy_context_slot,
+            comment: self.show_comment_button(),
+        };
+        GutterLayout::new(
+            config.max_line_number,
+            char_width,
+            slots,
+            button_size(line_height) + SLOT_GAP,
+        )
     }
 
     /// True iff the diff hunks are expanded in the underlying editor model.
@@ -918,7 +978,7 @@ impl<V: EditorView> EditorWrapper<V> {
         let element = Container::new(
             ConstrainedBox::new(Align::new(icon).finish())
                 .with_height(height)
-                .with_width(GUTTER_WIDTH)
+                .with_width(self.gutter_layout.width)
                 .finish(),
         )
         .with_background_color(gutter_background_color.into())
@@ -943,14 +1003,7 @@ impl<V: EditorView> EditorWrapper<V> {
         appearance: &Appearance,
         gutter_button: &dyn GutterButton,
     ) -> Box<dyn Element> {
-        let vertical_padding = if FeatureFlag::InlineCodeReview.is_enabled() {
-            2.
-        } else {
-            4.
-        };
-
-        let button_size = gutter_element_height;
-        let icon_size = button_size - (vertical_padding * 2.);
+        let icon_size = gutter_element_height - 2. * icon_inset();
         let enabled = gutter_button.is_enabled();
 
         let mut button = Hoverable::new(mouse_state, |state| {
@@ -1102,7 +1155,8 @@ impl<V: EditorView> EditorWrapper<V> {
         highlight_text: bool,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let base_content = match current_line {
+        let layout = &self.gutter_layout;
+        let number = match current_line {
             Some(line) => {
                 // Highlight the line number if it's a diff line or has an overlay
                 let text_color = if highlight_text || overlay.is_some() {
@@ -1110,87 +1164,86 @@ impl<V: EditorView> EditorWrapper<V> {
                 } else {
                     line_number_config.text_color
                 };
-                Align::new(
-                    Text::new_inline(
-                        line.to_string(),
-                        line_number_config.font_family,
-                        line_number_config.font_size,
-                    )
-                    .with_selectable(true)
-                    .with_color(text_color)
-                    .finish(),
+                Text::new_inline(
+                    line.to_string(),
+                    line_number_config.font_family,
+                    line_number_config.font_size,
                 )
+                .with_selectable(true)
+                .with_color(text_color)
                 .finish()
             }
-            None => {
-                // If no current line, render empty element
-                Empty::new().finish()
-            }
+            None => Empty::new().finish(),
         };
 
-        let constrained_base = ConstrainedBox::new(base_content)
-            .with_height(gutter_element_height)
-            .with_width(GUTTER_WIDTH)
-            .finish();
-
-        let show_revert_diff_hunk =
-            FeatureFlag::RevertDiffHunk.is_enabled() && self.revert_hunk_button.is_some();
-
-        // Show comment button independently of diff hunk state when requested
-        let show_comment_button = FeatureFlag::InlineCodeReview.is_enabled()
-            && self.comment_button.is_some()
-            && (should_show_comment_button || is_active_comment_on_current_line);
-
-        if should_show_diff_hunk_icons || is_active_comment_on_current_line || show_comment_button {
-            let mut buttons = Flex::row().with_main_axis_size(MainAxisSize::Min);
-            if let Some(comment_button) =
-                self.comment_button.as_ref().filter(|_| show_comment_button)
-            {
-                buttons.add_child(self.render_comment_button(
-                    line_height,
-                    line,
-                    attached_comment,
-                    appearance,
-                    comment_button,
-                ));
-            }
-
-            if should_show_diff_hunk_icons {
-                if let Some(revert_hunk_button) = self
-                    .revert_hunk_button
-                    .as_ref()
-                    .filter(|_| show_revert_diff_hunk)
-                {
-                    buttons.add_child(self.render_revert_button(
-                        revert_hunk_button,
-                        line_height,
-                        line.line_range(),
-                        appearance,
-                    ));
-                }
-            }
-
-            let offset = if self.expand_diff_indicator_width_on_hover {
-                vec2f(VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH, 0.)
-            } else {
-                vec2f(VERTICAL_DIFF_HUNK_INDICATOR_WIDTH, 0.)
-            };
-
-            // Create a stack with the constrained base and overlay the buttons
-            let mut main_stack = Stack::new().with_child(constrained_base);
-            main_stack.add_positioned_child(
-                buttons.finish(),
+        let mut row = Stack::new().with_child(
+            ConstrainedBox::new(Empty::new().finish())
+                .with_width(layout.width)
+                .with_height(gutter_element_height)
+                .finish(),
+        );
+        let mut place = |element: Box<dyn Element>, x: f32, y: f32| {
+            row.add_positioned_child(
+                element,
                 OffsetPositioning::offset_from_parent(
-                    offset,
+                    vec2f(x, y),
                     ParentOffsetBounds::Unbounded,
                     ParentAnchor::TopLeft,
                     ChildAnchor::TopLeft,
                 ),
             );
-            main_stack.finish()
-        } else {
-            constrained_base
+        };
+
+        place(
+            ConstrainedBox::new(Align::new(number).right().finish())
+                .with_width(layout.number_width)
+                .with_height(gutter_element_height)
+                .finish(),
+            0.,
+            0.,
+        );
+
+        // Centre the buttons on the row's first line.
+        let button_y = (line_height - button_size(line_height)) / 2.;
+
+        if should_show_diff_hunk_icons
+            && let Some(revert_hunk_button) = self
+                .revert_hunk_button
+                .as_ref()
+                .filter(|_| self.show_revert_button())
+            && let Some(x) = layout.slot_x(GutterSlot::Revert)
+        {
+            place(
+                self.render_revert_button(
+                    revert_hunk_button,
+                    line_height,
+                    line.line_range(),
+                    appearance,
+                ),
+                x,
+                button_y,
+            );
         }
+
+        let show_comment_button = self.show_comment_button()
+            && (should_show_comment_button || is_active_comment_on_current_line);
+        if let Some(comment_button) = self.comment_button.as_ref().filter(|_| show_comment_button)
+            && let Some(x) = layout.slot_x(GutterSlot::Comment)
+        {
+            place(
+                self.render_comment_button(
+                    line_height,
+                    line,
+                    attached_comment,
+                    appearance,
+                    comment_button,
+                ),
+                x,
+                button_y,
+            );
+        }
+
+        row.finish()
     }
 
     /// Returns whether a diff hunk range contains the given mouse position on the screen.
@@ -1209,6 +1262,7 @@ impl<V: EditorView> EditorWrapper<V> {
                     wrapper_origin,
                     wrapper_size,
                     check_y_axis,
+                    &self.gutter_layout,
                 );
                 if let Some(gutter_range) = gutter_range {
                     return Some(gutter_range);
@@ -1226,7 +1280,7 @@ impl<V: EditorView> EditorWrapper<V> {
     fn size_buffer(&self) -> Vector2F {
         let is_gutter_present = self.line_number_config.is_some();
         if is_gutter_present {
-            GUTTER_WIDTH.along(Axis::Horizontal)
+            self.gutter_layout.width.along(Axis::Horizontal)
         } else {
             Vector2F::zero()
         }
@@ -1240,6 +1294,8 @@ impl<V: EditorView> Element for EditorWrapper<V> {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+        self.gutter_layout = self.compute_gutter_layout(app);
+        *self.state_handle.gutter_width.lock() = self.size_buffer().x();
         let size_buffer = self.size_buffer();
         let content_constraint = SizeConstraint::new(
             (constraint.min - size_buffer).max(Vector2F::zero()),
@@ -1338,6 +1394,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
 
         let diff_hunks_are_expanded = self.diff_hunks_are_expanded();
         let gutter_width = self.size_buffer().x();
+        let bar_x = self.gutter_layout.bar_x;
         let gutter_bounds = RectF::new(origin, vec2f(gutter_width, wrapper_size.y()));
 
         // Track the offset and height of the gutter element under which we should render the
@@ -1379,7 +1436,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                             .as_ref()
                             .is_some_and(|r| r == element.line.line_range()));
 
-                if let Some(size) = element.diff_hunk_size(is_hovered)
+                if let Some(size) = element.diff_hunk_size(is_hovered, &self.gutter_layout)
                     && let Some(color) = element.diff_indicator_color(diff_hunks_are_expanded)
                 {
                     let current_range = element.line.line_range();
@@ -1395,7 +1452,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                         if let Some(g) = group.take() {
                             sliver_rects.push((
                                 RectF::new(
-                                    origin + vec2f(0., g.start_y),
+                                    origin + vec2f(bar_x, g.start_y),
                                     vec2f(g.width, g.end_y - g.start_y),
                                 ),
                                 g.color,
@@ -1442,7 +1499,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
             if let Some(g) = group.take() {
                 sliver_rects.push((
                     RectF::new(
-                        origin + vec2f(0., g.start_y),
+                        origin + vec2f(bar_x, g.start_y),
                         vec2f(g.width, g.end_y - g.start_y),
                     ),
                     g.color,

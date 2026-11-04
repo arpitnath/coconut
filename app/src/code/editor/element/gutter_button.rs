@@ -1,3 +1,4 @@
+use warp_core::features::FeatureFlag;
 use warp_core::ui::Icon;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::color::ContrastingColor;
@@ -9,6 +10,23 @@ use warpui::elements::MouseState;
 use crate::view_components::action_button::{
     ActionButtonTheme, DisabledSecondaryTheme, SecondaryTheme,
 };
+
+/// Padding plus border around a gutter button's icon, on each side.
+const BUTTON_FRAME: f32 = 3.;
+
+/// Space between a gutter button's icon and the top and bottom of its row.
+pub(super) fn icon_inset() -> f32 {
+    if FeatureFlag::InlineCodeReview.is_enabled() {
+        2.
+    } else {
+        4.
+    }
+}
+
+/// The outer size of a gutter button in a row of the given height.
+pub(super) fn button_size(line_height: f32) -> f32 {
+    line_height - 2. * icon_inset() + 2. * BUTTON_FRAME
+}
 
 /// A button rendered within the gutter of the editor.
 pub(super) trait GutterButton {

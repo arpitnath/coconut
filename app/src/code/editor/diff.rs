@@ -43,7 +43,7 @@ pub(crate) fn remove_color(appearance: &Appearance) -> ColorU {
 
 /// Get the theme-appropriate replace color
 pub(crate) fn replace_color(appearance: &Appearance) -> ColorU {
-    AnsiColorIdentifier::Yellow
+    AnsiColorIdentifier::Blue
         .to_ansi_color(&appearance.theme().terminal_colors().normal)
         .into()
 }

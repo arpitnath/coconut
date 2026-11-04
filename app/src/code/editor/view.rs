@@ -205,6 +205,8 @@ struct CodeEditorViewDisplayOptions {
     revert_diff_hunk: Option<RevertHunkButton>,
     /// The add comment button, or `None` if it is not currently visible.
     comment_button: Option<CommentButton>,
+    /// Keeps an empty gutter slot for the copy-context button.
+    reserve_copy_context_slot: bool,
     /// Whether to expand the width of the diff indicator in the gutter on hover.
     expand_diff_indicator_width_on_hover: bool,
     // Provides a starting line number for markdown code blocks.
@@ -441,6 +443,7 @@ impl CodeEditorView {
                 show_nav_bar: true,
                 revert_diff_hunk: Default::default(),
                 comment_button: Default::default(),
+                reserve_copy_context_slot: false,
                 // By default expand diff indicators on hover.
                 expand_diff_indicator_width_on_hover: true,
                 scroll_wheel_behavior: ScrollWheelBehavior::AlwaysHandle,
@@ -495,6 +498,12 @@ impl CodeEditorView {
     pub fn with_revert_diff_hunk_button(mut self) -> Self {
         self.display_options.revert_diff_hunk =
             Some(RevertHunkButton::new(true /* is_enabled */));
+        self
+    }
+
+    /// Keeps an empty gutter slot where the copy-context button will go.
+    pub fn with_copy_context_slot(mut self) -> Self {
+        self.display_options.reserve_copy_context_slot = true;
         self
     }
 
@@ -648,6 +657,7 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
+            false,
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -942,7 +952,7 @@ impl CodeEditorView {
         // CodeEditorView also includes a gutter (line numbers). We need to offset
         // the bounds by the gutter width when line numbers are shown.
         let gutter_offset = if self.display_options.show_line_numbers {
-            super::element::GUTTER_WIDTH
+            self.display_states.wrapper_state_handle.gutter_width()
         } else {
             0.0
         };
@@ -1336,6 +1346,8 @@ impl CodeEditorView {
                 text_color: theme.sub_text_color(theme.background()).into(),
                 highlight_text_color: theme.main_text_color(theme.background()).into(),
                 starting_line_number: self.display_options.starting_line_number,
+                max_line_number: self.display_options.starting_line_number.unwrap_or(1)
+                    + self.model.as_ref(ctx).line_count(ctx),
                 mode: *editor_settings.code_editor_line_number_mode.value(),
                 active_line_number: self.active_cursor_line_for_line_numbers(ctx),
                 active_cursor_is_visible: self.is_focused(ctx) && self.is_editable(ctx),
@@ -2769,6 +2781,7 @@ impl View for CodeEditorView {
             },
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
+            self.display_options.reserve_copy_context_slot,
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,
