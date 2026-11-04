@@ -11706,7 +11706,6 @@ impl Workspace {
                             ctx.notify();
                         });
                     }
-                    AcceptEnvVarCollection(_) => {}
                 }
             }
             Resize => {
