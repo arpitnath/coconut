@@ -6,17 +6,27 @@ use std::ops::RangeInclusive;
 /// Matches VS Code's default, so deep nesting doesn't cover the code.
 pub const MAX_STICKY_LINES: usize = 5;
 
-/// 0-based header lines to pin, outermost first, given the scopes around the top visible line.
-/// A scope stays pinned only while some of its body is still visible below the pinned headers.
-pub fn sticky_lines(scopes: &[RangeInclusive<usize>], top_line: usize) -> Vec<usize> {
+/// 0-based header lines to pin, outermost first. `slot_line(depth)` is the line under the top
+/// edge of the pinned row at that depth. `scopes_past(line)` gives the scopes, outermost first,
+/// that start on or before `line` and carry on below it.
+///
+/// A header pins as soon as it reaches its row and unpins once its scope's last line has scrolled
+/// under that row, so a sibling arriving next takes over the same row.
+pub fn sticky_lines(
+    slot_line: impl Fn(usize) -> usize,
+    scopes_past: impl Fn(usize) -> Vec<RangeInclusive<usize>>,
+) -> Vec<usize> {
     let mut lines = Vec::new();
-    for scope in scopes {
-        let first_visible = top_line + lines.len();
-        if *scope.start() < first_visible && *scope.end() > first_visible {
-            lines.push(*scope.start());
-        }
-        if lines.len() == MAX_STICKY_LINES {
-            break;
+    while lines.len() < MAX_STICKY_LINES {
+        let depth = lines.len();
+        let scopes = scopes_past(slot_line(depth));
+        let still_inside_pinned = scopes
+            .iter()
+            .zip(&lines)
+            .all(|(scope, line)| scope.start() == line);
+        match scopes.get(depth) {
+            Some(scope) if still_inside_pinned => lines.push(*scope.start()),
+            _ => break,
         }
     }
     lines

@@ -1545,17 +1545,20 @@ impl CodeEditorView {
         if scroll_top <= 0. {
             return None;
         }
-        let top_line = render_state
-            .content()
-            .block_at_height(scroll_top as f64)?
-            .start_line
-            .as_usize();
-        let lines = sticky_lines(&model.enclosing_scopes(top_line, app), top_line);
+        let line_height = render_state.styles().base_line_height().as_f32();
+        let content = render_state.content();
+        let lines = sticky_lines(
+            |depth| {
+                content
+                    .block_at_height((scroll_top + depth as f32 * line_height) as f64)
+                    .map_or(usize::MAX, |block| block.start_line.as_usize())
+            },
+            |line| model.enclosing_scopes(line.saturating_add(1), app),
+        );
         if lines.is_empty() {
             return None;
         }
 
-        let line_height = render_state.styles().base_line_height().as_f32();
         let mut column = Flex::column();
         for (line, mouse_state) in lines
             .into_iter()
