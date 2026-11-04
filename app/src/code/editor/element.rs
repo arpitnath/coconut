@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use gutter_button::{CommentButton, RevertHunkButton};
+pub use gutter_layout::GutterSlots;
 use parking_lot::Mutex;
 use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
@@ -38,7 +39,7 @@ use warpui::{
 use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
 use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
-use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot, GutterSlots};
+use crate::code::editor::element::gutter_layout::{GutterLayout, GutterSlot};
 use crate::code::editor::element::marks::{
     MarkRow, MarkStyle, paint_indent_guides, paint_trailing_whitespace,
 };
@@ -420,8 +421,9 @@ pub struct EditorWrapper<V: EditorView> {
     revert_hunk_button: Option<RevertHunkButton>,
     /// Display state of the "comment" button shown next to diff hunks.
     comment_button: Option<CommentButton>,
-    /// Keeps an empty slot for the copy-context button.
-    reserve_copy_context_slot: bool,
+    /// The slots the gutter keeps space for. Lenses of an editor pass the same slots so their
+    /// code lines up with it.
+    slots: GutterSlots,
     /// Column positions, computed at the start of each layout.
     gutter_layout: GutterLayout,
     line_marks: Option<Arc<LineMarks>>,
@@ -585,7 +587,7 @@ impl<V: EditorView> EditorWrapper<V> {
         focused_diff_line_range: Option<Range<LineCount>>,
         revert_hunk_button: Option<RevertHunkButton>,
         comment_button: Option<CommentButton>,
-        reserve_copy_context_slot: bool,
+        slots: GutterSlots,
         line_marks: Option<Arc<LineMarks>>,
         saved_comments: Vec<SavedComment>,
         expand_diff_indicator_width_on_hover: bool,
@@ -609,7 +611,7 @@ impl<V: EditorView> EditorWrapper<V> {
             child_max_z_index: None,
             revert_hunk_button,
             comment_button,
-            reserve_copy_context_slot,
+            slots,
             gutter_layout: GutterLayout::default(),
             line_marks,
             expand_diff_indicator_width_on_hover,
@@ -655,15 +657,10 @@ impl<V: EditorView> EditorWrapper<V> {
             .styles()
             .base_line_height()
             .as_f32();
-        let slots = GutterSlots {
-            revert: self.show_revert_button(),
-            copy_context: self.reserve_copy_context_slot,
-            comment: self.show_comment_button(),
-        };
         GutterLayout::new(
             config.max_line_number,
             char_width,
-            slots,
+            self.slots,
             button_size(line_height) + SLOT_GAP,
         )
     }

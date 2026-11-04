@@ -19,6 +19,7 @@ mod occurrences;
 pub mod rename;
 pub mod scroll;
 pub mod signature_help;
+mod sticky_scroll;
 pub mod trailing_whitespace;
 pub mod view;
 

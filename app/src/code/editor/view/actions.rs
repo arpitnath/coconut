@@ -807,6 +807,8 @@ pub enum CodeEditorViewAction {
     ShowFindBar,
     ShowGoToLine,
     GoToMatchingBracket,
+    /// Moves the cursor to a 0-based line, such as a sticky scroll header.
+    RevealLine(usize),
     Escape,
     VimEnter,
     VimTab,
@@ -900,6 +902,7 @@ impl CodeEditorViewAction {
             | Self::ShowFindBar
             | Self::ShowGoToLine
             | Self::GoToMatchingBracket
+            | Self::RevealLine(_)
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
             | Self::RevertDiffHunk { .. }
@@ -1172,6 +1175,9 @@ impl TypedActionView for CodeEditorView {
             GoToMatchingBracket => self
                 .model
                 .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
+            RevealLine(line) => self.model.update(ctx, |model, ctx| {
+                model.jump_to_line_column(line + 1, None, ctx)
+            }),
             ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {

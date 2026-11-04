@@ -2,7 +2,7 @@
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
 
 use std::future::Future;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1828,6 +1828,12 @@ impl CodeEditorModel {
         self.render_state.update(ctx, |render_state, ctx| {
             render_state.set_text_decorations(TextDecorationLayer::Brackets, decorations, ctx);
         });
+    }
+
+    /// 0-based line ranges of the functions, classes and similar blocks around `line`, outermost
+    /// first.
+    pub fn enclosing_scopes(&self, line: usize, ctx: &AppContext) -> Vec<RangeInclusive<usize>> {
+        self.syntax_tree.as_ref(ctx).enclosing_scopes(line)
     }
 
     /// Highlights the other places the word under the cursor appears.

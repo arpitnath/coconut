@@ -45,9 +45,9 @@ use warpui::elements::new_scrollable::{
     AxisConfiguration, DualAxisConfig, NewScrollableElement, ScrollableAppearance,
 };
 use warpui::elements::{
-    ChildAnchor, ChildView, Dismiss, Fill, Flex, Margin, MouseStateHandle, NewScrollable,
-    OffsetPositioning, Padding, ParentAnchor, ParentElement, ParentOffsetBounds, ScrollStateHandle,
-    Shrinkable, Stack,
+    Border, ChildAnchor, ChildView, ConstrainedBox, Container, Dismiss, Fill, Flex, Hoverable,
+    Margin, MouseStateHandle, NewScrollable, OffsetPositioning, Padding, ParentAnchor,
+    ParentElement, ParentOffsetBounds, ScrollStateHandle, Shrinkable, Stack,
 };
 use warpui::event::ModifiersState;
 use warpui::keymap::Keystroke;
@@ -67,7 +67,7 @@ use crate::code::editor::comments::PendingComment;
 use crate::code::editor::diff::DiffStatus;
 use crate::code::editor::element::{
     CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget, GutterRange,
-    InnerEditor, LineNumberConfig, RevertHunkButton,
+    GutterSlots, InnerEditor, LineNumberConfig, RevertHunkButton,
 };
 use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewEvent};
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
@@ -80,6 +80,7 @@ use crate::code::editor::model::{
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
 use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
 use crate::code::editor::scroll::{ScrollPosition, ScrollTrigger, ScrollWheelBehavior};
+use crate::code::editor::sticky_scroll::{MAX_STICKY_LINES, sticky_lines};
 use crate::code::editor::trailing_whitespace::TrailingWhitespace;
 use crate::code::{
     NoopCommentEditorProvider, NoopFindReferencesCardProvider, ShowCommentEditorProvider,
@@ -195,6 +196,7 @@ struct DisplayHandles {
     wrapper_state_handle: EditorWrapperStateHandle,
     /// Rebuilt only when the buffer changes.
     line_marks: RefCell<Option<(BufferVersion, Arc<LineMarks>)>>,
+    sticky_line_mouse_states: [MouseStateHandle; MAX_STICKY_LINES],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -654,7 +656,7 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
-            false,
+            self.gutter_slots(),
             Some(self.line_marks(ctx)),
             vec![],
             false,
@@ -1513,6 +1515,76 @@ impl CodeEditorView {
     pub fn focus(&self, ctx: &mut ViewContext<Self>) {
         ctx.focus_self();
         ctx.emit(CodeEditorEvent::Focused);
+    }
+
+    /// The headers of the scopes the top of the viewport is inside, each clickable to jump to it.
+    /// Only editors that scroll themselves get one.
+    fn render_sticky_header(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        if !matches!(
+            self.display_options.vertical_expansion_behavior,
+            VerticalExpansionBehavior::FillMaxHeight
+        ) {
+            return None;
+        }
+        let model = self.model.as_ref(app);
+        let render_state = model.render_state().as_ref(app);
+        let scroll_top = render_state.viewport().scroll_top().as_f32();
+        if scroll_top <= 0. {
+            return None;
+        }
+        let top_line = render_state
+            .content()
+            .block_at_height(scroll_top as f64)?
+            .start_line
+            .as_usize();
+        let lines = sticky_lines(&model.enclosing_scopes(top_line, app), top_line);
+        if lines.is_empty() {
+            return None;
+        }
+
+        let line_height = render_state.styles().base_line_height().as_f32();
+        let mut column = Flex::column();
+        for (line, mouse_state) in lines
+            .into_iter()
+            .zip(&self.display_states.sticky_line_mouse_states)
+        {
+            let line_number = LineCount::from(line);
+            let location = |line_number| EditorLineLocation::Current {
+                line_number,
+                line_range: line_number..line_number + LineCount::from(1),
+            };
+            let row = self.lens_for_line_range(
+                location(line_number)..location(line_number + LineCount::from(1)),
+                app,
+            );
+            // The lens would otherwise take the editor's fill-the-height sizing.
+            let row = ConstrainedBox::new(row).with_height(line_height).finish();
+            column.add_child(
+                Hoverable::new(mouse_state.clone(), move |_| row)
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::RevealLine(line));
+                    })
+                    .finish(),
+            );
+        }
+        let theme = Appearance::as_ref(app).theme();
+        Some(
+            Container::new(column.finish())
+                .with_background(theme.background())
+                .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+    }
+
+    fn gutter_slots(&self) -> GutterSlots {
+        GutterSlots {
+            revert: FeatureFlag::RevertDiffHunk.is_enabled()
+                && self.display_options.revert_diff_hunk.is_some(),
+            copy_context: self.display_options.reserve_copy_context_slot,
+            comment: FeatureFlag::InlineCodeReview.is_enabled()
+                && self.display_options.comment_button.is_some(),
+        }
     }
 
     fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
@@ -2798,7 +2870,7 @@ impl View for CodeEditorView {
             },
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
-            self.display_options.reserve_copy_context_slot,
+            self.gutter_slots(),
             Some(self.line_marks(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
@@ -2866,6 +2938,17 @@ impl View for CodeEditorView {
         let mut stack = Stack::new()
             .with_constrain_absolute_children()
             .with_child(col.finish());
+        if let Some(sticky_header) = self.render_sticky_header(app) {
+            stack.add_positioned_child(
+                sticky_header,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 0.),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
         if let Some(find_bar) = &self.find_bar
             && find_bar.as_ref(app).is_open()
         {

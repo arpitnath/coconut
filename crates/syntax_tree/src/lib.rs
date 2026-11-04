@@ -1,9 +1,10 @@
 pub mod brackets;
 pub mod outline;
 mod queries;
+mod scopes;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -259,6 +260,16 @@ impl SyntaxTreeState {
             open: to_chars(pair.open),
             close: to_chars(pair.close),
         })
+    }
+
+    /// 0-based line ranges of the functions, classes and similar blocks around `line`, outermost
+    /// first. Empty when the tree isn't ready.
+    pub fn enclosing_scopes(&self, line: usize) -> Vec<RangeInclusive<usize>> {
+        let syntax_tree_lock = self.syntax_tree.lock();
+        syntax_tree_lock
+            .get(&self.buffer_version)
+            .map(|tree| scopes::enclosing_scopes(tree, line))
+            .unwrap_or_default()
     }
 
     /// Given a point in buffer, return the absolute indentation level the point should have.
