@@ -38,6 +38,7 @@ use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::content::text::IndentUnit;
+use warp_editor::multiline::LF;
 use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
@@ -3029,9 +3030,11 @@ impl LocalCodeEditorView {
         if !*CodeSettings::as_ref(ctx).trim_trailing_whitespace_on_save || is_markdown {
             return;
         }
-        let text = self.editor.as_ref(ctx).text(ctx).into_string();
+        // Ranges count characters as the buffer stores them, with `\n` line endings.
+        let text = self.editor.as_ref(ctx).text(ctx);
+        let text = text.to_format::<LF>();
         // Last first, so earlier ranges stay valid as later ones are removed.
-        let edits = trailing_whitespace::trailing_ranges(&text)
+        let edits = trailing_whitespace::trailing_ranges(text.as_str())
             .into_iter()
             .rev()
             .map(|range| (String::new(), range))

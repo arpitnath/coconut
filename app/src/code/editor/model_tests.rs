@@ -1444,17 +1444,29 @@ fn formatting_and_trimming_edits_land_on_the_right_characters() {
         });
         assert_eq!(text, formatted);
 
-        let untrimmed = "a {  \n\tb;\t\n}\n";
+        // Trim reads a Windows file with `\n` line endings, as the buffer stores it.
         editor.update(&mut app, |editor, ctx| {
-            editor.reset_content(InitialBufferState::plain_text(untrimmed), ctx);
+            editor.reset_content(InitialBufferState::plain_text("a {  \n\tb;\t\n}\n"), ctx);
+            editor.buffer().update(ctx, |buffer, _| {
+                buffer.set_line_ending_mode(LineEnding::CRLF);
+            });
         });
-        let edits = trailing_ranges(untrimmed)
+        let untrimmed = editor.read(&app, |editor, ctx| {
+            editor
+                .content_string(ctx)
+                .to_format::<LF>()
+                .as_str()
+                .to_owned()
+        });
+        let edits = trailing_ranges(&untrimmed)
             .into_iter()
             .rev()
             .map(|range| (String::new(), range))
             .collect();
         apply_text_edits(&mut app, &editor, edits);
-        let text = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());
+        let text = editor.read(&app, |editor, ctx| {
+            editor.content().as_ref(ctx).text().into_string()
+        });
         assert_eq!(text, "a {\n\tb;\n}\n");
     });
 }
