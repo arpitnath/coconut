@@ -38,7 +38,6 @@ use super::settings_page::{
 };
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
 use crate::appearance::Appearance;
-use crate::auth::auth_manager::AuthManager;
 use crate::channel::ChannelState;
 use crate::modal::{Modal, ModalEvent, ModalViewState};
 use crate::settings::{AISettings, CustomSecretRegex, PrivacySettings, RegexDisplayInfo};
@@ -53,10 +52,6 @@ use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;
 use crate::util::links::PRIVACY_POLICY_URL;
 use crate::view_components::{Dropdown, DropdownItem};
-use crate::workspaces::user_workspaces::UserWorkspaces;
-use crate::workspaces::workspace::{
-    AdminEnablementSetting, CustomerType, UgcCollectionEnablementSetting,
-};
 
 const FONT_SIZE: f32 = 12.;
 
@@ -71,8 +66,6 @@ const USER_SECRET_REGEX_TITLE: &str = "Custom secret redaction";
 const USER_SECRET_REGEX_DESCRIPTION: &str = "Use regex to define additional secrets or data you'd like to redact. This will take effect \
     when the next command runs. You can use the inline (?i) flag as a prefix to your regex \
     to make it case-insensitive.";
-const TELEMETRY_DESCRIPTION_OLD: &str = "App analytics help us make the product better for you. We only collect \
-    app usage metadata, never console input or output.";
 const TELEMETRY_TITLE: &str = "Help improve Warp";
 const TELEMETRY_DESCRIPTION: &str = "App analytics help us make the product better for you. We may collect \
     certain console interactions to improve Warp's AI capabilities.";
@@ -649,7 +642,7 @@ impl SecretRedactionWidget {
         .finish()
     }
 
-    /// Renders regex content using the RegexDisplayInfo trait (supports both user and enterprise regexes)
+    /// Renders regex content using the RegexDisplayInfo trait
     fn render_regex_content<T: RegexDisplayInfo>(
         &self,
         regex_info: &T,
@@ -1040,56 +1033,6 @@ impl SettingsWidget for SecretRedactionWidget {
 struct AppAnalyticsWidget {
     switch_state: SwitchStateHandle,
     docs_link_mouse_state: MouseStateHandle,
-    zdr_badge_mouse_state: MouseStateHandle,
-}
-
-impl AppAnalyticsWidget {
-    fn render_zero_data_retention_badge(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let ui_builder = appearance.ui_builder();
-
-        Hoverable::new(self.zdr_badge_mouse_state.clone(), move |mouse_state| {
-            let is_hovered = mouse_state.is_hovered();
-            let theme = appearance.theme();
-
-            let background_color = appearance.theme().accent();
-
-            let badge = Container::new(
-                Text::new_inline("ZDR", appearance.ui_font_family(), CONTENT_FONT_SIZE - 2.)
-                    .with_color(theme.active_ui_text_color().into())
-                    .finish(),
-            )
-            .with_background(background_color)
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
-            .with_uniform_padding(3.)
-            .with_margin_left(8.)
-            .finish();
-
-            let mut stack = Stack::new().with_child(badge);
-            if is_hovered {
-                let tooltip = ui_builder.tool_tip(
-                    "Your administrator has enabled zero data retention for your team. User generated content will never be collected."
-                        .to_string(),
-                );
-                stack.add_positioned_child(
-                    tooltip.build().finish(),
-                    OffsetPositioning::offset_from_parent(
-                        vec2f(0., -3.),
-                        ParentOffsetBounds::Unbounded,
-                        ParentAnchor::TopLeft,
-                        ChildAnchor::BottomLeft,
-                    ),
-                );
-            }
-            stack.finish()
-        })
-        .with_cursor(Cursor::PointingHand)
-        .finish()
-    }
-
-    fn should_show_zdr_badge(&self, app: &AppContext) -> bool {
-        let setting = UserWorkspaces::as_ref(app).get_ugc_collection_enablement_setting();
-        matches!(setting, UgcCollectionEnablementSetting::Disable)
-    }
 }
 
 impl SettingsWidget for AppAnalyticsWidget {
@@ -1099,14 +1042,10 @@ impl SettingsWidget for AppAnalyticsWidget {
         "telemetry usage analytics data collection"
     }
 
-    fn should_render(&self, app: &AppContext) -> bool {
+    fn should_render(&self, _app: &AppContext) -> bool {
         // Builds without a telemetry config (e.g. OpenWarp) cannot ship
         // telemetry, so the toggle would be a no-op. Hide it in that case.
-        if !ChannelState::is_telemetry_available() {
-            return false;
-        }
-        let privacy_settings = PrivacySettings::as_ref(app);
-        !privacy_settings.is_telemetry_force_enabled()
+        ChannelState::is_telemetry_available()
     }
 
     fn render(
@@ -1119,83 +1058,31 @@ impl SettingsWidget for AppAnalyticsWidget {
         let ui_builder = appearance.ui_builder();
         let description_text_color = description_text_color(appearance.theme()).into_solid();
 
-        let is_enterprise = UserWorkspaces::as_ref(app)
-            .current_workspace()
-            .is_some_and(|w| w.billing_metadata.customer_type == CustomerType::Enterprise);
-        // Keep the old description for enterprise users because we do not collect block input/output for them.
-        let description = if is_enterprise {
-            TELEMETRY_DESCRIPTION_OLD
-        } else {
-            TELEMETRY_DESCRIPTION
-        };
-
-        let org_setting = UserWorkspaces::handle(app)
-            .as_ref(app)
-            .get_ugc_collection_enablement_setting();
-
-        let (is_toggleable, is_checked) = match org_setting {
-            UgcCollectionEnablementSetting::Enable => (false, true),
-            UgcCollectionEnablementSetting::Disable => (false, false),
-            UgcCollectionEnablementSetting::RespectUserSetting => {
-                (true, privacy_settings.is_telemetry_enabled)
-            }
-        };
-
-        let zdr_label_component = if self.should_show_zdr_badge(app) {
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(render_body_item_label::<PrivacyPageAction>(
-                    TELEMETRY_TITLE.into(),
-                    None,
-                    None,
-                    LocalOnlyIconState::Hidden,
-                    is_toggleable.into(),
-                    appearance,
-                ))
-                .with_child(self.render_zero_data_retention_badge(appearance))
-                .finish()
-        } else {
-            render_body_item_label::<PrivacyPageAction>(
-                TELEMETRY_TITLE.into(),
-                None,
-                None,
-                LocalOnlyIconState::Hidden,
-                is_toggleable.into(),
-                appearance,
-            )
-        };
+        let label = render_body_item_label::<PrivacyPageAction>(
+            TELEMETRY_TITLE.into(),
+            None,
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+        );
 
         let switch = ui_builder
             .switch(self.switch_state.clone())
-            .check(is_checked);
-        let switch = if is_toggleable {
-            switch
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(PrivacyPageAction::ToggleTelemetry)
-                })
-                .finish()
-        } else {
-            switch
-                .with_tooltip(TooltipConfig {
-                    text: "This setting is managed by your organization.".to_string(),
-                    styles: ui_builder.default_tool_tip_styles(),
-                })
-                .disable()
-                .build()
-                .finish()
-        };
+            .check(privacy_settings.is_telemetry_enabled)
+            .build()
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(PrivacyPageAction::ToggleTelemetry)
+            })
+            .finish();
 
         let mut column = Flex::column();
         column.add_child(super::settings_page::build_toggle_element(
-            zdr_label_component,
-            switch,
-            appearance,
-            None,
+            label, switch, appearance, None,
         ));
         column.add_child(
             ui_builder
-                .paragraph(description)
+                .paragraph(TELEMETRY_DESCRIPTION)
                 .with_style(UiComponentStyles {
                     font_color: Some(description_text_color),
                     margin: Some(
@@ -1243,14 +1130,10 @@ impl SettingsWidget for CrashReportsWidget {
         "telemetry crash reports stability data collection"
     }
 
-    fn should_render(&self, app: &AppContext) -> bool {
+    fn should_render(&self, _app: &AppContext) -> bool {
         // Builds without a crash reporting config (e.g. OpenWarp) cannot ship
         // crash reports, so the toggle would be a no-op. Hide it in that case.
-        if !ChannelState::is_crash_reporting_available() {
-            return false;
-        }
-        let privacy_settings = PrivacySettings::as_ref(app);
-        !privacy_settings.is_telemetry_force_enabled()
+        ChannelState::is_crash_reporting_available()
     }
 
     fn render(
