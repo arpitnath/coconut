@@ -444,7 +444,6 @@ impl CodeView {
                             ),
                         )
                         .with_revert_diff_hunk_button()
-                        .with_copy_context_slot()
                     })
                 },
                 false,

@@ -221,8 +221,6 @@ struct CodeEditorViewDisplayOptions {
     revert_diff_hunk: Option<RevertHunkButton>,
     /// The add comment button, or `None` if it is not currently visible.
     comment_button: Option<CommentButton>,
-    /// Keeps an empty gutter slot for the copy-context button.
-    reserve_copy_context_slot: bool,
     /// Whether to expand the width of the diff indicator in the gutter on hover.
     expand_diff_indicator_width_on_hover: bool,
     // Provides a starting line number for markdown code blocks.
@@ -454,7 +452,6 @@ impl CodeEditorView {
                 show_nav_bar: true,
                 revert_diff_hunk: Default::default(),
                 comment_button: Default::default(),
-                reserve_copy_context_slot: false,
                 // By default expand diff indicators on hover.
                 expand_diff_indicator_width_on_hover: true,
                 scroll_wheel_behavior: ScrollWheelBehavior::AlwaysHandle,
@@ -508,12 +505,6 @@ impl CodeEditorView {
     pub fn with_revert_diff_hunk_button(mut self) -> Self {
         self.display_options.revert_diff_hunk =
             Some(RevertHunkButton::new(true /* is_enabled */));
-        self
-    }
-
-    /// Keeps an empty gutter slot where the copy-context button will go.
-    pub fn with_copy_context_slot(mut self) -> Self {
-        self.display_options.reserve_copy_context_slot = true;
         self
     }
 
@@ -1604,7 +1595,6 @@ impl CodeEditorView {
         GutterSlots {
             revert: FeatureFlag::RevertDiffHunk.is_enabled()
                 && self.display_options.revert_diff_hunk.is_some(),
-            copy_context: self.display_options.reserve_copy_context_slot,
             comment: FeatureFlag::InlineCodeReview.is_enabled()
                 && self.display_options.comment_button.is_some(),
         }

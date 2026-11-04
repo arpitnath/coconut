@@ -16,20 +16,17 @@ const CODE_GAP: f32 = 3.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GutterSlot {
     Revert,
-    /// Kept empty for now; a copy-context button will go here.
-    CopyContext,
     Comment,
 }
 
 impl GutterSlot {
-    const ORDER: [Self; 3] = [Self::Revert, Self::CopyContext, Self::Comment];
+    const ORDER: [Self; 2] = [Self::Revert, Self::Comment];
 }
 
 /// Which button slots a gutter reserves space for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GutterSlots {
     pub revert: bool,
-    pub copy_context: bool,
     pub comment: bool,
 }
 
@@ -37,7 +34,6 @@ impl GutterSlots {
     fn contains(self, slot: GutterSlot) -> bool {
         match slot {
             GutterSlot::Revert => self.revert,
-            GutterSlot::CopyContext => self.copy_context,
             GutterSlot::Comment => self.comment,
         }
     }
