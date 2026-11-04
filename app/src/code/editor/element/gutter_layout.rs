@@ -8,7 +8,7 @@ const BAR_GAP_BEFORE: f32 = 6.;
 /// Space between the change bar and the first button slot.
 const BAR_GAP_AFTER: f32 = 2.;
 /// Room for the change bar at its widest, since it widens on hover.
-pub const BAR_COLUMN_WIDTH: f32 = 5.;
+pub const BAR_COLUMN_WIDTH: f32 = 7.;
 /// Space between the last gutter column and the code.
 const CODE_GAP: f32 = 3.;
 
