@@ -1,5 +1,6 @@
 //! The "Editor and Code Review" settings page, shown under the Code umbrella.
 
+use enum_iterator::all;
 use warp_core::settings::{Setting as _, ToggleableSetting as _};
 use warp_errors::report_if_error;
 use warpui::elements::Element;
@@ -90,7 +91,7 @@ impl EditorAndCodeReviewPageView {
             Box::new(FormatOnSaveToggleWidget::default()),
             Box::new(AutoSaveToggleWidget::default()),
         ]);
-        widgets.extend(CodeEditorToggle::ALL.map(|toggle| {
+        widgets.extend(all::<CodeEditorToggle>().map(|toggle| {
             Box::new(CodeEditorToggleWidget {
                 toggle,
                 switch_state: Default::default(),
@@ -277,7 +278,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     context: &ContextPredicate,
     builder: fn(SettingsAction) -> T,
 ) {
-    let code_editor_toggles = CodeEditorToggle::ALL.map(|toggle| {
+    let code_editor_toggles = all::<CodeEditorToggle>().map(|toggle| {
         ToggleSettingActionPair::new(
             toggle.name(),
             builder(SettingsAction::EditorAndCodeReview(

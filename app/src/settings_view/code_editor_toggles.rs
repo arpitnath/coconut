@@ -1,6 +1,7 @@
 //! The code editor's reading and saving switches, described once for the settings page, the
 //! Command Palette and the palette's context flags.
 
+use enum_iterator::Sequence;
 use warp_core::settings::ToggleableSetting as _;
 use warp_errors::report_if_error;
 use warpui::ModelContext;
@@ -8,7 +9,7 @@ use warpui::ModelContext;
 use super::flags;
 use crate::settings::CodeSettings;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Sequence)]
 pub enum CodeEditorToggle {
     IndentGuides,
     MatchingBrackets,
@@ -19,15 +20,6 @@ pub enum CodeEditorToggle {
 }
 
 impl CodeEditorToggle {
-    pub const ALL: [Self; 6] = [
-        Self::IndentGuides,
-        Self::MatchingBrackets,
-        Self::Occurrences,
-        Self::TrailingWhitespace,
-        Self::TrimTrailingWhitespace,
-        Self::StickyScroll,
-    ];
-
     /// Completes "Enable …" and "Disable …" in the Command Palette.
     pub fn name(self) -> &'static str {
         match self {

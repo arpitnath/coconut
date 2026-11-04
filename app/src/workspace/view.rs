@@ -47,6 +47,7 @@ use ::settings::{Setting, ToggleableSetting};
 use anyhow::Result;
 #[cfg(target_os = "macos")]
 use command::blocking::Command;
+use enum_iterator::all;
 use instant::Instant;
 use itertools::Itertools;
 use lazy_static::lazy_static;
@@ -23018,7 +23019,7 @@ impl View for Workspace {
         if *CodeSettings::as_ref(app).show_hidden_files {
             context.set.insert(flags::SHOW_HIDDEN_FILES);
         }
-        for toggle in CodeEditorToggle::ALL {
+        for toggle in all::<CodeEditorToggle>() {
             if toggle.is_on(CodeSettings::as_ref(app)) {
                 context.set.insert(toggle.context_flag());
             }
