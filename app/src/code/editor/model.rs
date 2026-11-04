@@ -1828,7 +1828,7 @@ impl CodeEditorModel {
                 let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
                 [pair.open, pair.close]
                     .into_iter()
-                    .map(|range| Decoration::new(range.start, range.end).with_background(fill))
+                    .map(|range| text_highlight(range, fill))
                     .collect()
             })
             .unwrap_or_default();
@@ -1857,11 +1857,10 @@ impl CodeEditorModel {
             word_occurrences(buffer.text().as_str(), cursor)
                 .into_iter()
                 .map(|range| {
-                    Decoration::new(
-                        CharOffset::from(range.start + 1),
-                        CharOffset::from(range.end + 1),
+                    text_highlight(
+                        CharOffset::from(range.start + 1)..CharOffset::from(range.end + 1),
+                        fill,
                     )
-                    .with_background(fill)
                 })
                 .collect()
         } else {
@@ -4537,6 +4536,12 @@ impl PlainTextEditorModel for CodeEditorModel {
 
 impl Entity for CodeEditorModel {
     type Event = CodeEditorModelEvent;
+}
+
+/// A background highlight over a range of buffer offsets.
+fn text_highlight(range: Range<CharOffset>, fill: Fill) -> Decoration {
+    // TODO(CLD-558): Rendered text is offset by 1 from the buffer, as in search highlights.
+    Decoration::new(range.start - 1, range.end - 1).with_background(fill)
 }
 
 #[cfg(test)]

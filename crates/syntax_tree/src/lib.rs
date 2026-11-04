@@ -253,8 +253,8 @@ impl SyntaxTreeState {
         let pair =
             brackets::matching_bracket(tree, byte, self.bracket_pairs().unwrap_or_default())?;
         let to_chars = |range: Range<usize>| {
-            ByteOffset::from(range.start).to_buffer_char_offset(buffer)
-                ..ByteOffset::from(range.end).to_buffer_char_offset(buffer)
+            ByteOffset::from(range.start + 1).to_buffer_char_offset(buffer)
+                ..ByteOffset::from(range.end + 1).to_buffer_char_offset(buffer)
         };
         Some(BracketPair {
             open: to_chars(pair.open),
