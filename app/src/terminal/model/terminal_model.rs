@@ -1137,10 +1137,8 @@ impl TerminalModel {
         self.ignore_bootstrapping_messages = true;
     }
 
-    /// Reacts to the PTY going away. For a shared ambient agent session with shell respawn
-    /// enabled, a shell process exit is only announced via [`Event::ShellExitObserved`] so the
-    /// owning surface can decide between recovering the shell and calling
-    /// [`Self::finalize_exit`]; every other terminal and reason finalizes immediately.
+    /// Reacts to the PTY going away. During a shell replacement the exit is only announced via
+    /// [`Event::ShellExitObserved`]; otherwise the terminal finalizes immediately.
     pub fn exit(&mut self, reason: ExitReason) {
         if self.shell_replacement_pending {
             self.shell_process_info = None;
@@ -1155,24 +1153,7 @@ impl TerminalModel {
                 .send_app_event(Event::ShellExitObserved { status });
             return;
         }
-        let ExitReason::ShellProcessExited { status } = reason else {
-            self.finalize_exit(reason);
-            return;
-        };
-        if self.handled_exit {
-            return;
-        }
-        if !FeatureFlag::CloudAgentShellRespawn.is_enabled()
-            || !self.is_shared_ambient_agent_session()
-        {
-            self.finalize_exit(reason);
-            return;
-        }
-        // The pty is going away, so its descriptor must not be read again: the
-        // OS is free to hand the same number to an unrelated file.
-        self.shell_process_info = None;
-        self.event_proxy
-            .send_app_event(Event::ShellExitObserved { status });
+        self.finalize_exit(reason);
     }
 
     /// Commits to replacing the exited shell: the interrupted block is finished with `status`
