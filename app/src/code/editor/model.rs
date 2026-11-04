@@ -82,6 +82,7 @@ use crate::code::editor::occurrences::word_occurrences;
 use crate::code_review::comments::{CommentId, CommentOrigin, LineDiffContent};
 use crate::editor::InteractionState;
 use crate::notebooks::editor::model::word_unit;
+use crate::settings::CodeSettings;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::util::link_detection::get_word_range_at_offset;
 
@@ -437,6 +438,10 @@ impl CodeEditorModel {
         let buffer_handle = content.downgrade();
         let syntax_tree =
             ctx.add_model(|_ctx| SyntaxTreeState::new(buffer_handle, buffer_version, color_map));
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.update_bracket_highlights(ctx);
+            me.update_occurrence_highlights(ctx);
+        });
         ctx.subscribe_to_model(&syntax_tree, |me, _, event, ctx| {
             me.handle_syntax_tree_model_event(event, ctx);
         });
@@ -1815,8 +1820,10 @@ impl CodeEditorModel {
     }
 
     fn update_bracket_highlights(&self, ctx: &mut ModelContext<Self>) {
-        let decorations: Vec<_> = self
-            .matching_bracket(ctx)
+        let enabled = *CodeSettings::as_ref(ctx).highlight_matching_brackets;
+        let decorations: Vec<_> = enabled
+            .then(|| self.matching_bracket(ctx))
+            .flatten()
             .map(|pair| {
                 let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
                 [pair.open, pair.close]
@@ -1840,7 +1847,8 @@ impl CodeEditorModel {
     fn update_occurrence_highlights(&self, ctx: &mut ModelContext<Self>) {
         let selection_model = self.selection_model.as_ref(ctx);
         let buffer = self.content().as_ref(ctx);
-        let decorations: Vec<_> = if selection_model.all_single_cursors()
+        let decorations: Vec<_> = if *CodeSettings::as_ref(ctx).highlight_occurrences
+            && selection_model.all_single_cursors()
             && buffer.max_charoffset().as_usize() <= MAX_OCCURRENCE_SEARCH_CHARS
         {
             // Text index `i` is buffer offset `i + 1`; see `Buffer::text`.

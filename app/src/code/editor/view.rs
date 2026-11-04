@@ -90,7 +90,7 @@ use crate::code_review::comments::{CommentId, CommentOrigin};
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
-use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, FontSettings};
+use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, CodeSettings, FontSettings};
 use crate::view_components::find::FindDirection;
 
 mod actions;
@@ -187,6 +187,13 @@ pub enum CodeEditorEvent {
     VimShowHover,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineMarksKey {
+    version: BufferVersion,
+    indent_guides: bool,
+    trailing_whitespace: bool,
+}
+
 /// Store all states related to displaying the editor content.
 #[derive(Default)]
 struct DisplayHandles {
@@ -194,8 +201,8 @@ struct DisplayHandles {
     horizontal_scroll_state: ScrollStateHandle,
     display_state: DisplayStateHandle,
     wrapper_state_handle: EditorWrapperStateHandle,
-    /// Rebuilt only when the buffer changes.
-    line_marks: RefCell<Option<(BufferVersion, Arc<LineMarks>)>>,
+    /// Rebuilt only when the buffer or the marks' settings change.
+    line_marks: RefCell<Option<(LineMarksKey, Arc<LineMarks>)>>,
     sticky_line_mouse_states: [MouseStateHandle; MAX_STICKY_LINES],
 }
 
@@ -345,6 +352,10 @@ impl CodeEditorView {
         });
         let app_editor_settings_handle = AppEditorSettings::handle(ctx);
         ctx.subscribe_to_model(&app_editor_settings_handle, |_, _, _, ctx| {
+            ctx.notify();
+        });
+        // Indent guides, whitespace marks and sticky scroll read these when drawing.
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |_, _, _, ctx| {
             ctx.notify();
         });
 
@@ -1520,10 +1531,12 @@ impl CodeEditorView {
     /// The headers of the scopes the top of the viewport is inside, each clickable to jump to it.
     /// Only editors that scroll themselves get one.
     fn render_sticky_header(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        if !matches!(
-            self.display_options.vertical_expansion_behavior,
-            VerticalExpansionBehavior::FillMaxHeight
-        ) {
+        if !*CodeSettings::as_ref(app).sticky_scroll
+            || !matches!(
+                self.display_options.vertical_expansion_behavior,
+                VerticalExpansionBehavior::FillMaxHeight
+            )
+        {
             return None;
         }
         let model = self.model.as_ref(app);
@@ -1588,10 +1601,15 @@ impl CodeEditorView {
     }
 
     fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
-        let version = self.buffer_version(ctx);
+        let settings = CodeSettings::as_ref(ctx);
+        let key = LineMarksKey {
+            version: self.buffer_version(ctx),
+            indent_guides: *settings.show_indent_guides,
+            trailing_whitespace: *settings.show_trailing_whitespace,
+        };
         let mut cache = self.display_states.line_marks.borrow_mut();
-        if let Some((cached_version, marks)) = cache.as_ref()
-            && *cached_version == version
+        if let Some((cached_key, marks)) = cache.as_ref()
+            && *cached_key == key
         {
             return marks.clone();
         }
@@ -1603,10 +1621,14 @@ impl CodeEditorView {
         let text = self.model.as_ref(ctx).buffer().as_ref(ctx).text();
         let text = text.as_str();
         let marks = Arc::new(LineMarks {
-            indent_guides: Some(IndentGuides::new(text, unit_columns, TAB_SIZE.into())),
-            trailing_whitespace: Some(TrailingWhitespace::new(text, TAB_SIZE.into())),
+            indent_guides: key
+                .indent_guides
+                .then(|| IndentGuides::new(text, unit_columns, TAB_SIZE.into())),
+            trailing_whitespace: key
+                .trailing_whitespace
+                .then(|| TrailingWhitespace::new(text, TAB_SIZE.into())),
         });
-        *cache = Some((version, marks.clone()));
+        *cache = Some((key, marks.clone()));
         marks
     }
 
