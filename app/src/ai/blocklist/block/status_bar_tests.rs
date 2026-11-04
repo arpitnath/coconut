@@ -17,7 +17,6 @@ use crate::test_util::terminal::{add_window_with_terminal, initialize_app_for_te
 #[test]
 fn inactive_exchange_updates_do_not_close_summarization_dialog() {
     App::test((), |mut app| async move {
-        let _tips = FeatureFlag::AgentTips.override_enabled(false);
         initialize_app_for_terminal_view(&mut app);
         let terminal = add_window_with_terminal(&mut app, None);
         let terminal_surface_id = terminal.id();

@@ -18,23 +18,6 @@ use crate::terminal::model::terminal_model::BlockIndex;
 use crate::workflows::workflow::{Argument, Workflow};
 
 pub mod execution_context;
-pub mod panel;
-pub mod requests;
-pub mod transcript;
-pub mod utils;
-
-#[cfg(test)]
-mod test_util;
-
-/// We want to make sure the user doesn't send a prompt too large.s
-/// Since a token is ~ 4 chars, the limit we impose here is 250 tokens.
-/// This is also roughly the limit at which the editor starts degrading.
-pub const PROMPT_CHARACTER_LIMIT: usize = 1000;
-
-pub const AI_ASSISTANT_FEATURE_NAME: &str = "Warp AI";
-pub const ASK_AI_ASSISTANT_TEXT: &str = "Ask Warp AI";
-
-pub const AI_ASSISTANT_SVG_PATH: &str = "bundled/svg/ai-assistant.svg";
 
 lazy_static! {
     pub static ref AI_ASSISTANT_LOGO_COLOR: ColorU = ColorU::new(243, 185, 17, 255);

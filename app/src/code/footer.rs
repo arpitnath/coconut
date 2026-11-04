@@ -26,8 +26,8 @@ use warpui::{
 };
 
 #[cfg(feature = "local_fs")]
-use crate::ai::persisted_workspace::PersistedWorkspaceEvent;
-use crate::ai::persisted_workspace::{
+use crate::code::lsp_workspace::PersistedWorkspaceEvent;
+use crate::code::lsp_workspace::{
     LSPEnablementResultForFile, LspRepoStatus, PersistedWorkspace,
 };
 use crate::settings::AISettings;

@@ -1,0 +1,10 @@
+[package]
+name = "code_types"
+version = "0.1.0"
+edition = "2024"
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+persistence.workspace = true

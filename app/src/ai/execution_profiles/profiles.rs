@@ -69,13 +69,10 @@ impl AIExecutionProfileInfo {
 /// CLI and remote-server modes retain their dedicated in-memory behavior.
 fn file_backed_execution_profiles_enabled(launch_mode: &LaunchMode) -> bool {
     match launch_mode {
-        LaunchMode::Tui { .. } => true,
         LaunchMode::App { .. } | LaunchMode::Test { .. } => {
             FeatureFlag::FileBackedExecutionProfiles.is_enabled()
         }
-        LaunchMode::CommandLine { .. }
-        | LaunchMode::RemoteServerProxy
-        | LaunchMode::RemoteServerDaemon { .. } => false,
+        LaunchMode::RemoteServerProxy | LaunchMode::RemoteServerDaemon { .. } => false,
     }
 }
 
@@ -259,34 +256,6 @@ impl AIExecutionProfilesModel {
         let uses_file_backed_profiles = source.is_settings_collection();
         let imports_legacy_profiles = source.imports_legacy_profiles();
 
-        // A TUI with no explicit collection seeds its default from the existing
-        // local scalar settings, then uses only the collection. Eval builds never launch the
-        // TUI and never read legacy settings, so this seeding is compiled out for them.
-        #[cfg(not(feature = "agent_mode_evals"))]
-        let last_settings_profiles = {
-            let mut last_settings_profiles =
-                AISettings::as_ref(ctx).execution_profiles.value().clone();
-            if matches!(launch_mode, LaunchMode::Tui { .. })
-                && !AISettings::as_ref(ctx)
-                    .execution_profiles
-                    .is_value_explicitly_set()
-            {
-                let mut profiles = ExecutionProfilesConfig::default();
-                profiles.insert(
-                    ExecutionProfileId::default_profile(),
-                    super::create_default_for_tui_from_legacy_settings(ctx),
-                );
-                if let Err(error) = AISettings::handle(ctx).update(ctx, |settings, ctx| {
-                    settings.execution_profiles.set_value(profiles.clone(), ctx)
-                }) {
-                    report_error!(error.context("Failed to initialize TUI execution profiles"));
-                } else {
-                    last_settings_profiles = profiles;
-                }
-            }
-            last_settings_profiles
-        };
-        #[cfg(feature = "agent_mode_evals")]
         let last_settings_profiles = AISettings::as_ref(ctx).execution_profiles.value().clone();
 
         let settings_profiles_are_explicit = AISettings::as_ref(ctx)
@@ -364,13 +333,6 @@ impl AIExecutionProfilesModel {
                                 },
                             }
                         }
-                        // When running as a CLI, we ignore the GUI default and use a more permissive default.
-                        LaunchMode::CommandLine { is_sandboxed, computer_use_override, .. } => {
-                            DefaultProfileState::Cli {
-                                profile: AIExecutionProfile::create_default_cli_profile(*is_sandboxed, *computer_use_override),
-                                id: ExecutionProfileId::new(),
-                            }
-                        }
                         // RemoteServerProxy and RemoteServerDaemon don't use AI
                         // execution profiles. They never reach this code path
                         // since they don't go through initialize_app, but handle
@@ -379,9 +341,6 @@ impl AIExecutionProfilesModel {
                             id: ExecutionProfileId::new(),
                             profile: super::create_default_from_legacy_settings(ctx),
                         },
-                        // Settings-backed TUI initialization is handled before the
-                        // legacy cloud-object branch.
-                        LaunchMode::Tui { .. } => unreachable!("TUI profiles use settings"),
                     };
                     (
                         default_profile_state,

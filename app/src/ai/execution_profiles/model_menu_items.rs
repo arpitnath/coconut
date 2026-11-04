@@ -10,7 +10,6 @@ use warpui::fonts::{Properties, Style};
 use warpui::{Action, AppContext, Element, SingletonEntity as _};
 
 use crate::ai::agent::conversation::AIConversation;
-use crate::ai::custom_model_routers::is_custom_router_id;
 use crate::ai::llms::{
     DisableReason, LLMId, LLMInfo, LLMPreferences, ModelIconFlags, is_model_allowed_for_scope,
     model_leading_icon, should_show_bedrock_icon_for_model,
@@ -110,11 +109,9 @@ fn make_item_fields<A: Action + Clone>(
     let is_using_gemini_enterprise_agent_platform =
         should_show_gemini_enterprise_agent_platform_icon_for_model(llm, scope, app);
     let is_using_api_key = should_show_key_icon_for_model(llm, conversation, scope, app);
-    let is_custom_router = is_custom_router_id(llm.id.as_str());
     let leading_icon = model_leading_icon(
         llm,
         ModelIconFlags {
-            is_custom_router,
             is_auto: is_auto_model,
             is_using_bedrock,
             is_using_gemini_enterprise: is_using_gemini_enterprise_agent_platform,

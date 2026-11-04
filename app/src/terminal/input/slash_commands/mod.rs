@@ -452,8 +452,8 @@ impl Input {
 
         // Handle the slash command action based on its kind
         match command.kind {
-            SlashCommandKind::AddMcp => {
-                ctx.dispatch_typed_action(&TerminalAction::OpenAddMCPPane);
+            SlashCommandKind::AddMcp | SlashCommandKind::OpenMcpServers | SlashCommandKind::Mcp => {
+                return false;
             }
             SlashCommandKind::AddRule => {
                 ctx.dispatch_typed_action(&TerminalAction::OpenAddRulePane);
@@ -850,13 +850,6 @@ impl Input {
                     return true;
                 }
             }
-            SlashCommandKind::Index => {
-                ctx.dispatch_typed_action(&TerminalAction::IndexProjectSpeedbump);
-            }
-            SlashCommandKind::Init => {
-                ctx.dispatch_typed_action(&TerminalAction::InitProject);
-            }
-
             SlashCommandKind::Feedback => {
                 ctx.dispatch_typed_action(&WorkspaceAction::SendFeedback);
             }
@@ -865,17 +858,11 @@ impl Input {
                     entrypoint: CodeReviewPaneEntrypoint::SlashCommand,
                 });
             }
-            SlashCommandKind::OpenMcpServers | SlashCommandKind::Mcp => {
-                ctx.dispatch_typed_action(&TerminalAction::OpenViewMCPPane);
-            }
             SlashCommandKind::OpenSettingsFile => {
                 if !FeatureFlag::SettingsFile.is_enabled() || !cfg!(feature = "local_fs") {
                     return false;
                 }
                 ctx.dispatch_typed_action(&WorkspaceAction::OpenSettingsFile);
-            }
-            SlashCommandKind::OpenProjectRules => {
-                ctx.dispatch_typed_action(&TerminalAction::OpenProjectRulesPane);
             }
             SlashCommandKind::OpenRules => {
                 ctx.dispatch_typed_action(&TerminalAction::OpenRulesPane);

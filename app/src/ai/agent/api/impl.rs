@@ -117,7 +117,7 @@ pub async fn generate_multi_agent_output(
             supports_chatgpt_subscription_error: true,
             supports_chatgpt_subscription_copy_text: !cfg!(feature = "tui"),
             custom_model_providers: params.custom_model_providers,
-            custom_model_routers: params.custom_model_routers,
+            custom_model_routers: None,
         }),
         metadata: Some(api::request::Metadata {
             logging: logging_metadata,

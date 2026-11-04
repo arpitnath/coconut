@@ -44,11 +44,12 @@ use crate::ai::blocklist::{
 use crate::ai::cloud_environments::CloudAmbientAgentEnvironment;
 use crate::ai::execution_profiles::resolve_cloud_agent_computer_use_state;
 use crate::ai::llms::{LLMId, LLMPreferences};
-use crate::ai::orchestration::{
+use crate::ai::cloud_agent_startup::{
     CloudAgentStartupBlocker, CloudAgentStartupFailure, CloudAgentStartupIssue,
-    classify_cloud_agent_startup_error, oz_run_url, resolve_default_environment_id,
-    resolve_default_host_slug, should_disable_snapshot,
+    classify_cloud_agent_startup_error, oz_run_url, should_disable_snapshot,
 };
+use crate::ai::cloud_environments::CloudEnvironmentCatalog;
+use crate::workspaces::user_workspaces::UserWorkspaces;
 use crate::cloud_object::CloudObjectLookup as _;
 use crate::server::ids::{ServerId, SyncId};
 use crate::server::server_api::ai::{
@@ -532,7 +533,9 @@ pub fn prepare_handoff(
 
     let environment_selection_is_explicit = selected_environment_id.is_some();
     let environment_id = selected_environment_id.or_else(|| {
-        resolve_default_environment_id(ctx)
+        CloudEnvironmentCatalog::as_ref(ctx)
+            .orchestration_default_environment_id(ctx)
+            .map(|id| id.uid())
             .and_then(|id| ServerId::try_from(id.as_str()).ok())
             .map(SyncId::ServerId)
     });
@@ -554,7 +557,10 @@ pub fn prepare_handoff(
         environment_id: environment_id.map(|id| id.to_string()),
         model_id: Some(model_id.clone()),
         computer_use_enabled: Some(computer_use_enabled),
-        worker_host: resolve_default_host_slug(&scope, ctx),
+        worker_host: UserWorkspaces::as_ref(ctx)
+            .default_host_slug(&scope)
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty()),
         ..Default::default()
     };
 

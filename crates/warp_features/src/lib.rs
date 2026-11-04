@@ -292,12 +292,6 @@ pub enum FeatureFlag {
     /// Persist codebase indices to disk.
     CodebaseIndexPersistence,
 
-    /// Enables the AI context menu, or at-menu.
-    AIContextMenuEnabled,
-
-    /// Enables the AI context menu outside of AI input mode.
-    AtMenuOutsideOfAIMode,
-
     /// Enables the resume button for cancelled AI conversations.
     AIResumeButton,
 
@@ -322,14 +316,9 @@ pub enum FeatureFlag {
     /// Enables file search functionality in command palette
     CommandPaletteFileSearch,
 
-    /// Enables the AI context menu nesting and commands
-    AIContextMenuCommands,
-
     /// Enables sending stderr warnings in FileGlobV2 results.
     FileGlobV2Warnings,
 
-    /// Enables code symbols in AI context menu
-    AIContextMenuCode,
 
     /// Enables Warp Drive objects (like workflows) as context in AI context menu
     DriveObjectsAsContext,
@@ -572,8 +561,6 @@ pub enum FeatureFlag {
     /// Enables loading conversations in the Agent Management View.
     InteractiveConversationManagementView,
 
-    /// Enables agent tips displayed below the warping indicator in Agent Mode.
-    AgentTips,
 
     /// Allows agent mode to use computer use tools.
     AgentModeComputerUse,
@@ -904,10 +891,6 @@ pub enum FeatureFlag {
     /// misclassification bug reports (see PR #12586). Re-enable via
     /// `DOGFOOD_FLAGS` once the underlying issues are resolved.
     NldPromptHistoryMatch,
-
-    /// Gates the custom model router feature, which allows users to define
-    /// their own model routers.
-    CustomModelRouters,
 
     /// Enables state-mutating recovery for abnormal terminal lifecycle sequences.
     TerminalLifecycleRecovery,

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ai::index::full_source_code_embedding::manager::CodebaseIndexManager;
 use chrono::Local;
 use lazy_static::lazy_static;
 use regex::Regex;
@@ -23,8 +22,6 @@ use crate::cloud_object::model::persistence::CloudModel;
 use crate::cloud_object::{
     GenericCloudObject, GenericStringObjectFormat, JsonObjectType, ObjectType,
 };
-#[cfg(not(target_family = "wasm"))]
-use crate::remote_server::codebase_index_model::RemoteCodebaseIndexModel;
 use crate::terminal::TerminalView;
 use crate::terminal::model::block::BlockId;
 use crate::terminal::model::session::active_session::ActiveSession;
@@ -53,11 +50,7 @@ pub(super) fn input_context_for_request(
     app: &AppContext,
 ) -> Arc<[AIAgentContext]> {
     let current_working_directory_location = active_session.current_working_directory_location(app);
-    let mut context = context_model.pending_context(
-        app,
-        is_user_query,
-        current_working_directory_location.as_ref(),
-    );
+    let mut context = context_model.pending_context(app, is_user_query);
 
     context.push(AIAgentContext::CurrentTime {
         current_time: Local::now(),
@@ -65,17 +58,6 @@ pub(super) fn input_context_for_request(
 
     if let Some(env) = active_session.ai_execution_environment(app) {
         context.push(AIAgentContext::ExecutionEnvironment(env));
-    }
-
-    if FeatureFlag::FullSourceCodeEmbedding.is_enabled()
-        && FeatureFlag::CrossRepoContext.is_enabled()
-    {
-        let session_context = SessionContext::from_session(active_session, app);
-        if session_context.is_remote() {
-            add_remote_codebase_context(&mut context, &session_context, app);
-        } else {
-            add_local_codebase_context(&mut context, app);
-        }
     }
 
     if FeatureFlag::ListSkills.is_enabled() {
@@ -95,52 +77,6 @@ pub(super) fn input_context_for_request(
     context.extend(additional_context);
 
     context.into()
-}
-
-fn add_local_codebase_context(context: &mut Vec<AIAgentContext>, app: &AppContext) {
-    for (codebase_path, status) in
-        CodebaseIndexManager::as_ref(app).get_codebase_index_statuses(app)
-    {
-        // TODO(daniel): We should figure out a mechanism for handling stale codebases.
-        if status.has_synced_version() {
-            // For now, we pass the name of the directory as the name of the
-            // codebase.
-            let codebase_name = codebase_path
-                .file_name()
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_default();
-
-            context.push(AIAgentContext::Codebase {
-                name: codebase_name.into(),
-                path: codebase_path.to_string_lossy().into(),
-            })
-        }
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn add_remote_codebase_context(
-    context: &mut Vec<AIAgentContext>,
-    session_context: &SessionContext,
-    app: &AppContext,
-) {
-    let Some(host_id) = session_context.host_id() else {
-        return;
-    };
-    for codebase in RemoteCodebaseIndexModel::as_ref(app).codebases_for_agent_context(host_id) {
-        context.push(AIAgentContext::Codebase {
-            name: codebase.name,
-            path: codebase.path,
-        });
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn add_remote_codebase_context(
-    _context: &mut Vec<AIAgentContext>,
-    _session_context: &SessionContext,
-    _app: &AppContext,
-) {
 }
 
 /// Parses context reference strings like <block:123> from the user query and returns

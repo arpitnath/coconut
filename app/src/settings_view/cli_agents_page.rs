@@ -35,7 +35,7 @@ use super::settings_page::{
     render_body_item_label,
 };
 use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
-use crate::ai::blocklist::agent_view::agent_input_footer::editor::{
+use crate::terminal::view::agent_input_footer::editor::{
     AgentToolbarEditorMode, AgentToolbarInlineEditor,
 };
 use crate::appearance::Appearance;

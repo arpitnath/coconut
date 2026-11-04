@@ -25,7 +25,6 @@ use self::docker::open_docker_container;
 use crate::ai::active_agent_views_model::{ActiveAgentViewsModel, ConversationOrTaskId};
 use crate::ai::agent::api::ServerConversationToken;
 use crate::ai::ambient_agents::github_auth_notifier::GitHubAuthNotifier;
-use crate::ai::chatgpt_subscription::{CHATGPT_LINK_URI_HOST, ChatGPTSubscriptionModel};
 use crate::features::FeatureFlag;
 use crate::launch_configs::launch_config::LaunchConfig;
 use crate::root_view::{
@@ -51,13 +50,6 @@ use crate::workspace::{
 use crate::{ChannelState, OpenPath, quake_mode_window_id, quake_mode_window_is_open, safe_info};
 
 const DESKTOP_REDIRECT_URI_PATH: &str = "/desktop_redirect";
-
-/// Args for opening the MCP settings page via deeplink, with optional auto-install.
-/// The `autoinstall` value is the raw query param string; it is matched case-insensitively
-/// against gallery titles in `autoinstall_from_gallery`.
-pub struct OpenMCPSettingsArgs {
-    pub autoinstall: Option<String>,
-}
 
 /// Args for the `warp://settings` deeplink family, dispatched to the
 /// `root_view:open_settings_in_{existing,new}_window` actions.
@@ -114,8 +106,6 @@ pub enum UriHost {
     TabConfig,
     /// Focuses a specific terminal pane by its persistent session UUID.
     Session,
-    /// Result of a browser flow that links a ChatGPT account to the signed-in user.
-    ChatGPTLink,
 }
 
 impl FromStr for UriHost {
@@ -137,9 +127,6 @@ impl FromStr for UriHost {
             "codex" => Ok(Self::Codex),
             "tab_config" if FeatureFlag::TabConfigs.is_enabled() => Ok(Self::TabConfig),
             "session" => Ok(Self::Session),
-            CHATGPT_LINK_URI_HOST if FeatureFlag::ChatGPTSubscription.is_enabled() => {
-                Ok(Self::ChatGPTLink)
-            }
             _ => Err(anyhow!("Received url with unexpected host: {}", s)),
         }
     }
@@ -169,14 +156,6 @@ impl UriHost {
                             log::Level::Info,
                         );
                     });
-            }
-            UriHost::ChatGPTLink => {
-                ChatGPTSubscriptionModel::handle(ctx).update(ctx, |model, ctx| {
-                    model.handle_link_redirect(url, ctx);
-                });
-                if let Some(window_id) = primary_window_id {
-                    ctx.windows().show_window_and_focus_app(window_id);
-                }
             }
             UriHost::Team => {
                 if url.path_segments().into_iter().flatten().last() == Some("settings") {
@@ -328,19 +307,6 @@ impl UriHost {
                         GitHubAuthNotifier::handle(ctx).update(ctx, |notifier, ctx| {
                             notifier.notify_auth_completed(ctx);
                         });
-                    }
-                    Some("mcp") => {
-                        // warp://settings/mcp?autoinstall=<name> auto-installs a gallery MCP server.
-                        // The value is matched case-insensitively against gallery titles.
-                        let autoinstall = query_string.get("autoinstall").map(|v| v.to_string());
-                        let args = OpenMCPSettingsArgs { autoinstall };
-                        dispatch_action_in_new_or_existing_window(
-                            primary_window_id,
-                            "root_view:open_mcp_settings_in_existing_window",
-                            "root_view:open_mcp_settings_in_new_window",
-                            &args,
-                            ctx,
-                        );
                     }
                     // No special sub-page: route the bare host, the `q` (search) and
                     // `widget` (scroll-to) query params, and the simple section
@@ -497,8 +463,6 @@ impl UriHost {
             // Handler picks the window itself based on `?new_window=true`.
             Self::TabConfig => W::Nothing,
             Self::Session => W::Nothing,
-            // The handler focuses the primary window itself once the result is recorded.
-            Self::ChatGPTLink => W::Nothing,
         }
     }
 }
@@ -1553,7 +1517,6 @@ fn dispatch_action_in_new_or_existing_window<T: 'static>(
 fn settings_section_for_simple_subpage(subpage: &str) -> Option<SettingsSection> {
     match subpage {
         "billing_and_usage" => Some(SettingsSection::BillingAndUsage),
-        "platform" => Some(SettingsSection::WarpCloudAgentAPIKeys),
         "appearance" => Some(SettingsSection::Appearance),
         "warp_agent" => Some(SettingsSection::WarpAgent),
         _ => None,
@@ -1588,8 +1551,7 @@ fn validate_custom_uri(url: &Url) -> Result<UriHost> {
         | UriHost::Mcp
         | UriHost::Codex
         | UriHost::TabConfig
-        | UriHost::Session
-        | UriHost::ChatGPTLink => true,
+        | UriHost::Session => true,
         // Auth and Home only allow the desktop redirect path
         UriHost::Auth | UriHost::Home => false,
     };

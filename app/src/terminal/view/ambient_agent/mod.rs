@@ -1,9 +1,4 @@
-mod auth_secret_ftux_dropdown;
-mod auth_secret_ftux_view;
-pub(crate) mod auth_secret_selector;
 mod block;
-mod delete_auth_secret_confirmation_dialog;
-mod first_time_setup;
 mod footer;
 mod harness_selector;
 mod host_selector;
@@ -12,18 +7,9 @@ mod model;
 mod model_selector;
 mod progress;
 mod progress_ui_state;
-mod team_required;
-mod tips;
 mod view_impl;
 
-pub use auth_secret_ftux_view::{
-    AuthSecretFtuxAction, AuthSecretFtuxView, AuthSecretFtuxViewEvent,
-};
-pub use auth_secret_selector::{
-    AuthSecretSelector, AuthSecretSelectorAction, AuthSecretSelectorEvent,
-};
 pub use block::*;
-pub use first_time_setup::{FirstTimeCloudAgentSetupView, FirstTimeCloudAgentSetupViewEvent};
 pub use footer::{render_error_footer, render_loading_footer};
 pub use harness_selector::{HarnessSelector, HarnessSelectorAction, HarnessSelectorEvent};
 pub use host_selector::{
@@ -36,12 +22,6 @@ pub use model_selector::{
 };
 pub use progress::{ProgressProps, ProgressStep, ProgressStepState, render_progress};
 pub use progress_ui_state::AmbientAgentProgressUIState;
-pub use team_required::{CloudAgentTeamRequiredView, CloudAgentTeamRequiredViewEvent};
-pub(crate) use team_required::{
-    should_render as should_render_cloud_agent_team_required_view,
-    toast_message as cloud_agent_team_required_toast_message,
-};
-pub use tips::{CloudModeTip, get_cloud_mode_tips};
 use warp_core::features::FeatureFlag;
 use warpui::geometry::vector::Vector2F;
 use warpui::{AppContext, ModelHandle, ViewHandle, WindowId};

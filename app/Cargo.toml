@@ -52,6 +52,7 @@ test = false
 addr = "0.15.6"
 ai.workspace = true
 ai_types.workspace = true
+code_types.workspace = true
 alphanumeric-sort = "1.5.7"
 anyhow.workspace = true
 arrayvec.workspace = true
@@ -117,8 +118,6 @@ http.workspace = true
 http_client.workspace = true
 image.workspace = true
 infer = "0.19.0"
-jaq-json.workspace = true
-jaq-all.workspace = true
 # Built WITHOUT the `symbolize` feature: `dump_pprof()` then returns a raw
 # pprof (sample addresses + mappings + GNU build-id), which is symbolized
 # offline against the debug-info file uploaded to Sentry by the release
@@ -239,7 +238,6 @@ warp_server_client.workspace = true
 warp_util.workspace = true
 warpui = { workspace = true, features = ["schema_gen", "settings_value"] }
 warpui_core.workspace = true
-voice_input = { workspace = true, optional = true }
 warpui_extras = { workspace = true, features = ["default", "user_preferences-toml"] }
 syntax_tree.workspace = true
 languages.workspace = true
@@ -524,8 +522,6 @@ default = [
     "image_as_context",
     "command_palette_file_search",
     "usage_based_pricing",
-    "ai_context_menu",
-    "at_menu_outside_of_ai_mode",
     "agent_management_view",
     "agent_management_details_view",
     "interactive_conversation_management_view",
@@ -533,7 +529,6 @@ default = [
     "tab_close_button_on_left",
     "ai_resume_button",
     "code_find_replace",
-    "ai_context_menu_code",
     "agent_decides_command_execution",
     "linked_code_blocks",
     "drive_objects_as_context",
@@ -587,7 +582,6 @@ default = [
     "force_classic_completions",
     "team_api_keys",
     "named_agents",
-    "agent_tips",
     "pluggable_notifications",
     "agent_onboarding",
     "account_first_onboarding",
@@ -673,7 +667,6 @@ default = [
     "handoff_cloud_cloud",
     "remote_codebase_indexing",
     "solo_user_byok",
-    "custom_model_routers",
     "supergrok",
     "chatgpt_subscription",
     "gemini_enterprise",
@@ -719,7 +712,7 @@ grep_tool = []
 # feature set is for a minimal build of Warp, and we add on GUI-specific features here.
 # For the most part, including GUI code in headless builds is fine; the main use case is
 # for things that pull in external dependencies.
-gui = ["voice_input"]
+gui = []
 nld_classifier_v1 = ["input_classifier/nld_classifier_v1"]
 nld_classifier_v2 = ["input_classifier/nld_classifier_v2"]
 nld_classifier_v3 = ["input_classifier/nld_classifier_v3"]
@@ -826,7 +819,6 @@ skip_login = ["warp_server_client/skip_login"]
 # This feature should only be enabled when building a self-contained binary with the bundle script.
 standalone = ["warp_assets/standalone", "warp_core/standalone"]
 prompt_suggestions_via_maa = []
-voice_input = ["dep:voice_input"]
 tab_close_button_on_left = []
 test-util = [
     "cloud_object_client/test-util",
@@ -881,15 +873,11 @@ reload_stale_conversation_files = []
 shared_block_title_generation = []
 retry_truncated_code_responses = []
 usage_based_pricing = []
-ai_context_menu = []
-at_menu_outside_of_ai_mode = []
 agent_decides_command_execution = []
 fast_forward_autoexecute_button = []
 code_find_replace = []
 command_palette_file_search = []
-ai_context_menu_commands = []
 preview_channel = []
-ai_context_menu_code = []
 expand_edit_to_pane = []
 fallback_model_load_output_messaging = []
 warping_model_name = []
@@ -945,7 +933,6 @@ agent_view = []
 agent_view_block_context = ["agent_view"]
 warp_managed_secrets = []
 v4a_file_diffs = []
-agent_tips = []
 agent_toolbar_editor = ["agent_view"]
 cloud_conversations = []
 agent_view_prompt_chip = ["agent_view"]
@@ -997,7 +984,6 @@ hoa_notifications = []
 open_code_notifications = []
 transfer_control_tool = []
 skip_firebase_anonymous_user = []
-custom_model_routers = []
 solo_user_byok = []
 billing_and_usage_page_v2 = []
 gpt_configurable_context_window = []

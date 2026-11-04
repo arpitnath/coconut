@@ -17,4 +17,6 @@ pub mod paths;
 pub mod project_context;
 pub mod skills;
 mod telemetry;
-pub mod workspace;
+pub mod workspace {
+    pub use code_types::{WorkspaceMetadata, WorkspaceMetadataEvent};
+}
