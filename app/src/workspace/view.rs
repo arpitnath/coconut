@@ -315,7 +315,7 @@ use crate::settings_view::{SettingsSection, SettingsView, SettingsViewEvent, fla
 use crate::shell_indicator::ShellIndicatorType;
 use crate::system::agents_panel_view::{AgentsPanelView, AgentsPanelViewEvent};
 use crate::system::network_log_pane_manager::NetworkLogPaneManager;
-use crate::system::process_monitor_view::ProcessMonitorView;
+use crate::system::process_monitor::ProcessMonitorView;
 use crate::system::process_panel_manager::ProcessPanelManager;
 use crate::tab::{
     COMPACT_TAB_WIDTH_THRESHOLD, ColorPickerTarget, FileOpenRoute, MOVE_TO_GROUP_LABEL,
