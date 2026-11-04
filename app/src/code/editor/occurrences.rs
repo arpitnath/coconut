@@ -35,7 +35,8 @@ pub fn word_occurrences(text: &str, cursor: usize) -> Vec<Range<usize>> {
 /// The word containing `cursor` or ending right before it.
 fn word_at(chars: &[char], cursor: usize) -> Option<Range<usize>> {
     let is_word_at = |index: usize| chars.get(index).is_some_and(|c| is_word_char(*c));
-    if !is_word_at(cursor) && !(cursor > 0 && is_word_at(cursor - 1)) {
+    let touches_word = is_word_at(cursor) || (cursor > 0 && is_word_at(cursor - 1));
+    if !touches_word {
         return None;
     }
     let mut start = cursor;
