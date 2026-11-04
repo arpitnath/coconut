@@ -1474,11 +1474,13 @@ impl CodeEditorView {
             return;
         }
 
+        // A clicked hunk is already on screen, so only scroll when nothing was clicked.
+        let clicked = line_range.is_some();
         let toggle_to_on = self
             .model
             .update(ctx, |model, ctx| model.toggle_diff_nav(line_range, ctx));
 
-        if toggle_to_on {
+        if toggle_to_on && !clicked {
             self.nav_bar.update(ctx, |nav_bar, ctx| {
                 nav_bar.autoscroll(ctx);
             });
