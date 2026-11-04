@@ -1,10 +1,14 @@
-//! Where each column of the editor gutter sits, from left to right: line numbers, change bar,
-//! button slots, then a gap before the code.
+//! Where each column of the editor gutter sits, from left to right: space for a breakpoint dot,
+//! line numbers, change bar, button slots, then a gap before the code.
 
-/// Space on each side of the change bar.
-const BAR_MARGIN: f32 = 2.;
+/// Room to the left of the line numbers for a breakpoint dot.
+pub const BREAKPOINT_COLUMN_WIDTH: f32 = 14.;
+/// Space between the line numbers and the change bar.
+const BAR_GAP_BEFORE: f32 = 6.;
+/// Space between the change bar and the first button slot.
+const BAR_GAP_AFTER: f32 = 2.;
 /// Room for the change bar at its widest, since it widens on hover.
-pub const BAR_COLUMN_WIDTH: f32 = 8.;
+pub const BAR_COLUMN_WIDTH: f32 = 5.;
 
 /// A fixed position for a gutter button, so buttons never shift when others are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +50,7 @@ impl GutterSlots {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GutterLayout {
-    /// Fits the largest line number plus one leading space.
+    /// The breakpoint column plus the largest line number. Numbers are right-aligned in it.
     pub number_width: f32,
     pub bar_x: f32,
     slots_x: f32,
@@ -62,9 +66,10 @@ impl GutterLayout {
         slots: GutterSlots,
         slot_width: f32,
     ) -> Self {
-        let number_width = (digit_count(max_line_number) + 1) as f32 * char_width;
-        let bar_x = number_width + BAR_MARGIN;
-        let slots_x = bar_x + BAR_COLUMN_WIDTH + BAR_MARGIN;
+        let number_width =
+            BREAKPOINT_COLUMN_WIDTH + digit_count(max_line_number) as f32 * char_width;
+        let bar_x = number_width + BAR_GAP_BEFORE;
+        let slots_x = bar_x + BAR_COLUMN_WIDTH + BAR_GAP_AFTER;
         // One character of space before the code, as in Zed.
         let width = slots_x + slots.count() as f32 * slot_width + char_width;
         Self {

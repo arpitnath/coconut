@@ -48,6 +48,19 @@ const VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH: f32 = gutter_layout::BAR_COLUM
 /// Space between neighbouring gutter buttons.
 const SLOT_GAP: f32 = 2.;
 
+/// How far the cursor moves per character in a monospace font. Unlike `em_width`, this includes
+/// the space around each glyph, so columns of text line up with it.
+fn char_advance(app: &AppContext, family: FamilyId, font_size: f32) -> f32 {
+    let fonts = app.font_cache();
+    let font = fonts.select_font(family, Default::default());
+    fonts
+        .glyph_for_char(font, 'm', false)
+        .and_then(|(glyph, font)| fonts.glyph_advance(font, font_size, glyph).ok())
+        .map(|advance| advance.x())
+        .filter(|width| width.is_finite() && *width > 0.)
+        .unwrap_or_else(|| fonts.em_width(family, font_size))
+}
+
 fn highlight_element(appearance: &Appearance) -> Box<dyn Element> {
     let border_color = appearance.theme().accent();
     Container::new(Empty::new().finish())
@@ -569,9 +582,7 @@ impl<V: EditorView> EditorWrapper<V> {
         let Some(config) = &self.line_number_config else {
             return GutterLayout::default();
         };
-        let char_width = app
-            .font_cache()
-            .em_width(config.font_family, config.font_size);
+        let char_width = char_advance(app, config.font_family, config.font_size);
         let line_height = self
             .model()
             .as_ref(app)
