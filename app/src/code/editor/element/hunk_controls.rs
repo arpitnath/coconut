@@ -1,5 +1,7 @@
 //! The buttons shown at the right edge of the selected or hovered change.
 
+use pathfinder_geometry::rect::RectF;
+use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::appearance::Appearance;
 use warpui::elements::{
     Align, Border, ConstrainedBox, Container, CornerRadius, Flex, Hoverable, MainAxisSize,
@@ -16,6 +18,10 @@ pub(super) const EDGE_MARGIN: f32 = 12.;
 const BUTTON_SPACING: f32 = 4.;
 /// Space between a button and the top and bottom of the line it sits on.
 const BUTTON_INSET: f32 = 2.;
+/// Thickness of the bracket showing which lines a hovered button acts on.
+const BRACKET_THICKNESS: f32 = 2.;
+/// How far the bracket's ends reach towards the code.
+const BRACKET_REACH: f32 = 4.;
 
 /// One button in the controls.
 pub(super) struct HunkControl {
@@ -86,6 +92,21 @@ fn render_button(
 /// while any of the change is.
 pub(super) fn top(top: f32, bottom: f32, height: f32) -> f32 {
     top.max(0.).min((bottom - height).max(top))
+}
+
+/// The pieces of a `]` drawn between the controls and the editor's `right` edge over a change
+/// spanning `top..bottom`: its spine, then its top and bottom ends.
+pub(super) fn bracket(right: f32, top: f32, bottom: f32) -> [RectF; 3] {
+    let spine_x = right - EDGE_MARGIN / 2. - BRACKET_THICKNESS / 2.;
+    let end_size = vec2f(BRACKET_REACH + BRACKET_THICKNESS, BRACKET_THICKNESS);
+    [
+        RectF::new(vec2f(spine_x, top), vec2f(BRACKET_THICKNESS, bottom - top)),
+        RectF::new(vec2f(spine_x - BRACKET_REACH, top), end_size),
+        RectF::new(
+            vec2f(spine_x - BRACKET_REACH, bottom - BRACKET_THICKNESS),
+            end_size,
+        ),
+    ]
 }
 
 #[cfg(test)]

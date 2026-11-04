@@ -1220,6 +1220,18 @@ impl<V: EditorView> EditorWrapper<V> {
                 origin,
                 wrapper_size,
             )));
+        let is_hovered =
+            |state: &MouseStateHandle| state.lock().is_ok_and(|state| state.is_hovered());
+        if is_hovered(&self.state_handle.revert_mouse_state)
+            || is_hovered(&self.state_handle.stage_mouse_state)
+        {
+            let color = internal_colors::accent(Appearance::as_ref(app).theme());
+            for piece in hunk_controls::bracket(wrapper_size.x(), top, bottom) {
+                ctx.scene
+                    .draw_rect_without_hit_recording(piece + origin)
+                    .with_background(color);
+            }
+        }
         controls.element.paint(origin + position, ctx, app);
         ctx.scene.stop_layer();
         controls.bounds = Some(RectF::new(origin + position, controls.size));
