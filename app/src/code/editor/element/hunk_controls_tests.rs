@@ -1,7 +1,7 @@
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::vec2f;
 
-use super::{EDGE_MARGIN, bracket, top};
+use super::{EDGE_MARGIN, span_bar, top};
 
 #[test]
 fn the_controls_sit_on_the_first_line_of_a_visible_change() {
@@ -20,10 +20,8 @@ fn a_change_shorter_than_the_controls_keeps_them_on_its_first_line() {
 }
 
 #[test]
-fn the_bracket_covers_the_whole_change_between_the_buttons_and_the_edge() {
-    let [spine, top_end, bottom_end] = bracket(500., 40., 100.);
-    assert_eq!(spine, RectF::new(vec2f(493., 40.), vec2f(2., 60.)));
-    assert_eq!(top_end, RectF::new(vec2f(489., 40.), vec2f(6., 2.)));
-    assert_eq!(bottom_end, RectF::new(vec2f(489., 98.), vec2f(6., 2.)));
-    assert!(top_end.min_x() > 500. - EDGE_MARGIN);
+fn the_span_bar_covers_the_whole_change_between_the_controls_and_the_edge() {
+    let bar = span_bar(500., 40., 100.);
+    assert_eq!(bar, RectF::new(vec2f(495., 40.), vec2f(3., 60.)));
+    assert!(bar.min_x() > 500. - EDGE_MARGIN);
 }

@@ -1225,12 +1225,12 @@ impl<V: EditorView> EditorWrapper<V> {
         if is_hovered(&self.state_handle.revert_mouse_state)
             || is_hovered(&self.state_handle.stage_mouse_state)
         {
-            let color = internal_colors::accent(Appearance::as_ref(app).theme());
-            for piece in hunk_controls::bracket(wrapper_size.x(), top, bottom) {
-                ctx.scene
-                    .draw_rect_without_hit_recording(piece + origin)
-                    .with_background(color);
-            }
+            let color = Appearance::as_ref(app).theme().ansi_fg_blue();
+            ctx.scene
+                .draw_rect_without_hit_recording(
+                    hunk_controls::span_bar(wrapper_size.x(), top, bottom) + origin,
+                )
+                .with_background(color);
         }
         controls.element.paint(origin + position, ctx, app);
         ctx.scene.stop_layer();
