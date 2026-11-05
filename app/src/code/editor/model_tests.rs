@@ -1470,3 +1470,32 @@ fn formatting_and_trimming_edits_land_on_the_right_characters() {
         assert_eq!(text, "a {\n\tb;\n}\n");
     });
 }
+
+#[test]
+fn undoing_a_revert_keeps_the_cursor_on_the_change() {
+    App::test((), |mut app| async move {
+        initialize_deps(&mut app);
+        let editor = mock_model_with_diff(
+            &mut app,
+            "a\nb\nc\nd\n",
+            "a\nb\nC\nd\n",
+            ContentVersion::new(),
+        );
+        layout_model(&mut app, &editor).await;
+        compute_diff_and_expand(&mut app, &editor).await;
+
+        let cursor_on_change = vec1![SelectionOffsets {
+            head: CharOffset::from(5),
+            tail: CharOffset::from(5),
+        }];
+        editor.update(&mut app, |editor, ctx| {
+            editor.reverse_diff_by_index(0, ctx);
+            assert_eq!(editor.content.as_ref(ctx).text().as_str(), "a\nb\nc\nd\n");
+            assert_eq!(editor.selections(ctx), cursor_on_change);
+
+            editor.undo(ctx);
+            assert_eq!(editor.content.as_ref(ctx).text().as_str(), "a\nb\nC\nd\n");
+            assert_eq!(editor.selections(ctx), cursor_on_change);
+        });
+    });
+}

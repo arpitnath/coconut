@@ -927,14 +927,27 @@ impl CodeEditorModel {
             return;
         };
 
+        // TODO(CLD-558).
+        let buffer = self.buffer().as_ref(ctx);
+        let start = Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
+        let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
+
+        // Undo restores the cursor from before this edit and scrolls to it, so put the cursor on
+        // the change first to keep an undo where the change is.
+        self.selection.update(ctx, |selection, ctx| {
+            selection.update_selection(
+                BufferSelectAction::AddCursorAt {
+                    offset: start,
+                    clear_selections: true,
+                },
+                AutoScrollBehavior::None,
+                ctx,
+            );
+        });
+
         let selection_model = self.selection_model.clone();
         self.update_content(
             |mut content, ctx| {
-                // TODO(CLD-558).
-                let buffer = content.buffer();
-                let start =
-                    Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
-                let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
                 let edit = Vec1::new((text, start..end));
                 content.apply_edit(
                     BufferEditAction::InsertAtCharOffsetRanges { edits: &edit },
