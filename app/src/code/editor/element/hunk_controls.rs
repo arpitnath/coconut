@@ -1,12 +1,14 @@
-//! The buttons shown at the right edge of the selected or hovered change.
+//! The buttons shown at the right edge of the selected or hovered change, styled after Zed's diff
+//! hunk controls: a tab hanging from the top of the change's first line.
 
+use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
-    Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, Hoverable,
-    MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, Text,
+    Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DropShadow, Flex,
+    Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, Text,
 };
 use warpui::{Element, platform::Cursor};
 
@@ -14,15 +16,17 @@ use crate::code::editor::view::CodeEditorViewAction;
 
 /// Space between the controls and the right edge of the editor.
 pub(super) const EDGE_MARGIN: f32 = 12.;
-/// Space between the controls and the top and bottom of the line they sit on.
-const PILL_INSET: f32 = 1.;
-/// Space between the controls' border and the buttons inside it.
-const PILL_PADDING: f32 = 1.;
+const BOX_PADDING_X: f32 = 2.;
+const BOX_PADDING_BOTTOM: f32 = 4.;
+const BOX_RADIUS: f32 = 8.;
 const BORDER_WIDTH: f32 = 1.;
-const BUTTON_PADDING: f32 = 6.;
+const BUTTON_PADDING_X: f32 = 4.;
+const BUTTON_RADIUS: f32 = 4.;
+/// Space on each side of the divider between two buttons.
+const DIVIDER_GAP: f32 = 2.;
 const DIVIDER_WIDTH: f32 = 1.;
 /// How much shorter the divider is than the buttons, at each end.
-const DIVIDER_INSET: f32 = 3.;
+const DIVIDER_INSET: f32 = 4.;
 /// Width of the bar showing which lines a hovered button acts on.
 const SPAN_BAR_WIDTH: f32 = 3.;
 /// Space between the span bar and the right edge of the editor.
@@ -35,14 +39,14 @@ pub(super) struct HunkControl {
     pub action: CodeEditorViewAction,
 }
 
-/// The buttons joined into one bordered box, split by dividers, sized to fit on one line of code.
+/// The buttons joined into one box one line tall, open at the top and split by dividers.
 pub(super) fn render(
     controls: Vec<HunkControl>,
     line_height: f32,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let button_height = line_height - 2. * (PILL_INSET + BORDER_WIDTH + PILL_PADDING);
+    let button_height = line_height - BOX_PADDING_BOTTOM - BORDER_WIDTH;
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Center);
@@ -52,15 +56,27 @@ pub(super) fn render(
         }
         row.add_child(render_button(control, button_height, appearance));
     }
-    let pill = Container::new(row.finish())
-        .with_uniform_padding(PILL_PADDING)
-        .with_background(theme.surface_2())
-        .with_border(Border::all(BORDER_WIDTH).with_border_fill(internal_colors::neutral_4(theme)))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish();
-    Container::new(pill)
-        .with_vertical_padding(PILL_INSET)
+    Container::new(row.finish())
+        .with_horizontal_padding(BOX_PADDING_X)
+        .with_padding_bottom(BOX_PADDING_BOTTOM)
+        .with_background(theme.editor_background().unwrap_or(theme.background()))
+        .with_border(
+            Border::new(BORDER_WIDTH)
+                .with_sides(false, true, true, true)
+                .with_border_fill(internal_colors::neutral_4(theme)),
+        )
+        .with_corner_radius(CornerRadius::with_bottom(Radius::Pixels(BOX_RADIUS)))
+        .with_drop_shadow(shadow())
         .finish()
+}
+
+fn shadow() -> DropShadow {
+    DropShadow {
+        color: ColorU::new(0, 0, 0, 26),
+        offset: vec2f(0., 4.),
+        blur_radius: 6.,
+        spread_radius: 0.,
+    }
 }
 
 fn render_divider(button_height: f32, appearance: &Appearance) -> Box<dyn Element> {
@@ -74,7 +90,7 @@ fn render_divider(button_height: f32, appearance: &Appearance) -> Box<dyn Elemen
         .with_height(button_height - 2. * DIVIDER_INSET)
         .finish(),
     )
-    .with_horizontal_padding(PILL_PADDING)
+    .with_horizontal_padding(DIVIDER_GAP)
     .finish()
 }
 
@@ -98,8 +114,8 @@ fn render_button(control: HunkControl, height: f32, appearance: &Appearance) -> 
                 .with_height(height)
                 .finish(),
         )
-        .with_horizontal_padding(BUTTON_PADDING)
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+        .with_horizontal_padding(BUTTON_PADDING_X)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(BUTTON_RADIUS)));
         if state.is_hovered() {
             button = button.with_background(internal_colors::fg_overlay_2(theme));
         }
