@@ -1,11 +1,15 @@
+pub mod brackets;
 pub mod outline;
 mod queries;
+mod scopes;
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 
 use arborium::tree_sitter::{InputEdit, ParseOptions, ParseState, Parser, Tree};
+use brackets::BracketPair;
 use instant::Instant;
 use languages::Language;
 use parking_lot::Mutex;
@@ -13,10 +17,13 @@ use queries::highlight_query::HighlightQuery;
 pub use queries::highlight_query::{ColorMap, TextSlice};
 use queries::indent_query::{IndentDelta, indentation_delta};
 use rangemap::{RangeMap, RangeSet};
-use string_offset::{ByteOffset, CharOffset};
-use warp_editor::content::buffer::{Buffer, BufferSnapshot};
+use string_offset::CharOffset;
+use warp_editor::content::buffer::{
+    Buffer, BufferSnapshot, ToBufferByteOffset, ToBufferCharOffset,
+};
 use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
+use warp_editor::content::text_index;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer;
 use warpui_core::color::ColorU;
@@ -228,6 +235,41 @@ impl SyntaxTreeState {
         .ok()
     }
 
+    /// The bracket at `offset` and its partner, or `None` when the tree isn't ready or no bracket
+    /// token touches the offset.
+    pub fn matching_bracket(
+        &self,
+        offset: CharOffset,
+        ctx: &AppContext,
+    ) -> Option<BracketPair<CharOffset>> {
+        let syntax_tree_lock = self.syntax_tree.lock();
+        let tree = syntax_tree_lock.get(&self.buffer_version)?;
+        let buffer = self.buffer_handle.upgrade(ctx)?;
+        let buffer = buffer.as_ref(ctx);
+        // Trees are parsed from the plain text; see `parse_text`.
+        let byte = text_index::byte_from_offset(offset.to_buffer_byte_offset(buffer));
+        let pair =
+            brackets::matching_bracket(tree, byte, self.bracket_pairs().unwrap_or_default())?;
+        let to_chars = |range: Range<usize>| {
+            text_index::byte_to_offset(range.start).to_buffer_char_offset(buffer)
+                ..text_index::byte_to_offset(range.end).to_buffer_char_offset(buffer)
+        };
+        Some(BracketPair {
+            open: to_chars(pair.open),
+            close: to_chars(pair.close),
+        })
+    }
+
+    /// 0-based line ranges of the functions, classes and similar blocks around `line`, outermost
+    /// first. Empty when the tree isn't ready.
+    pub fn enclosing_scopes(&self, line: usize) -> Vec<RangeInclusive<usize>> {
+        let syntax_tree_lock = self.syntax_tree.lock();
+        syntax_tree_lock
+            .get(&self.buffer_version)
+            .map(|tree| scopes::enclosing_scopes(tree, line))
+            .unwrap_or_default()
+    }
+
     /// Given a point in buffer, return the absolute indentation level the point should have.
     pub fn indentation_at_point(&self, point: Point, ctx: &AppContext) -> Option<IndentDelta> {
         let syntax_tree_lock = self.syntax_tree.lock();
@@ -261,8 +303,7 @@ impl SyntaxTreeState {
                 .expect("incompatible grammar");
             let mut bytes = content.bytes();
             let mut callback = |byte_offset: usize, _point: arborium::tree_sitter::Point| {
-                // Add 1 since the buffer is 1 indexed.
-                bytes.seek(ByteOffset::from(byte_offset + 1));
+                bytes.seek(text_index::byte_to_offset(byte_offset));
                 bytes.next().unwrap_or_default()
             };
             let started = Instant::now();
@@ -363,9 +404,8 @@ impl SyntaxTreeState {
     /// tree. Uses the precomputed byte edit info (which was captured from the correct intermediate
     /// buffer state) and `replaced_points` instead of re-deriving from the final buffer.
     fn delta_to_input_edit(delta: &PreciseDelta) -> InputEdit {
-        // Convert 1-indexed ByteOffset values to 0-indexed for tree-sitter.
-        let start_byte = delta.replaced_byte_range.start.as_usize().saturating_sub(1);
-        let old_end_byte = delta.replaced_byte_range.end.as_usize().saturating_sub(1);
+        let start_byte = text_index::byte_from_offset(delta.replaced_byte_range.start);
+        let old_end_byte = text_index::byte_from_offset(delta.replaced_byte_range.end);
 
         InputEdit {
             start_byte,

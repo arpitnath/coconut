@@ -15,6 +15,8 @@ use futures::{AsyncWriteExt, FutureExt};
 use repo_metadata::repositories::DetectedRepositories;
 use similar::{DiffOp, TextDiff};
 use string_offset::CharOffset;
+use warp_editor::content::text_index;
+use warp_editor::multiline::{LF, MultilineString};
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warpui::r#async::Timer;
 use warpui::{AppContext, SingletonEntity};
@@ -32,6 +34,16 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Tool configs live at the repository root in a monorepo, so a package-level workspace must
 /// never cut the lookup short.
 pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
+    project_root_in_workspace(path, PersistedWorkspace::as_ref(ctx), ctx)
+}
+
+/// [`project_root_for`] with the persisted workspace passed in, for when it can't be looked up
+/// because it's the model being updated.
+pub fn project_root_in_workspace(
+    path: &Path,
+    workspace: &PersistedWorkspace,
+    ctx: &AppContext,
+) -> Option<PathBuf> {
     let project_roots: Vec<PathBuf> = ProjectsModel::as_ref(ctx)
         .projects_by_last_opened()
         .into_iter()
@@ -43,11 +55,7 @@ pub fn project_root_for(path: &Path, ctx: &AppContext) -> Option<PathBuf> {
     DetectedRepositories::as_ref(ctx)
         .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
         .and_then(|root| PathBuf::try_from(root).ok())
-        .or_else(|| {
-            PersistedWorkspace::as_ref(ctx)
-                .root_for_workspace(path)
-                .map(Path::to_path_buf)
-        })
+        .or_else(|| workspace.root_for_workspace(path).map(Path::to_path_buf))
         .or_else(|| path.parent().map(Path::to_path_buf))
 }
 
@@ -225,9 +233,13 @@ pub(crate) async fn run_tool(invocation: &Invocation, input: &str) -> Result<Str
 }
 
 /// Line-granular edits that turn `old` into `new`, as char-offset ranges into `old`, ordered
-/// last-to-first so applying them in sequence never shifts a pending range.
-pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
-    let diff = TextDiff::from_lines(old, new);
+/// last-to-first so applying them in sequence never shifts a pending range. Both sides are
+/// compared with `\n` line endings, the way buffers store text, so the ranges fit a buffer
+/// whatever line endings its file uses.
+pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<usize>)> {
+    let old = MultilineString::<LF>::apply(old);
+    let new = MultilineString::<LF>::apply(new);
+    let diff = TextDiff::from_lines(old.as_str(), new.as_str());
     let old_lines = diff.old_slices();
     let new_lines = diff.new_slices();
 
@@ -240,7 +252,7 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
     }
     line_starts.push(offset);
 
-    let mut edits: Vec<(String, Range<CharOffset>)> = Vec::new();
+    let mut edits: Vec<(String, Range<usize>)> = Vec::new();
     for op in diff.ops() {
         let (old_index, old_len, new_index, new_len) = match *op {
             DiffOp::Equal { .. } => continue,
@@ -259,13 +271,21 @@ pub fn edits_between(old: &str, new: &str) -> Vec<(String, Range<CharOffset>)> {
                 new_len,
             } => (old_index, old_len, new_index, new_len),
         };
-        let start = CharOffset::from(line_starts[old_index]);
-        let end = CharOffset::from(line_starts[old_index + old_len]);
+        let start = line_starts[old_index];
+        let end = line_starts[old_index + old_len];
         let text = new_lines[new_index..new_index + new_len].concat();
         edits.push((text, start..end));
     }
     edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
     edits
+}
+
+/// Moves edits from char ranges into a buffer's plain text to buffer offsets.
+pub fn into_buffer_offsets(edits: Vec<(String, Range<usize>)>) -> Vec<(String, Range<CharOffset>)> {
+    edits
+        .into_iter()
+        .map(|(text, range)| (text, text_index::range_to_offsets(range)))
+        .collect()
 }
 
 #[cfg(test)]

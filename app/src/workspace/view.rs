@@ -47,6 +47,7 @@ use ::settings::{Setting, ToggleableSetting};
 use anyhow::Result;
 #[cfg(target_os = "macos")]
 use command::blocking::Command;
+use enum_iterator::all;
 use instant::Instant;
 use itertools::Itertools;
 use lazy_static::lazy_static;
@@ -297,6 +298,7 @@ use crate::settings::{
     InputModeSettings, InputSettings, MonospaceFontSize, PaneSettings, PrivacySettings,
     SelectionSettings, SshSettings, ThemeSettings, active_theme_kind, respect_system_theme,
 };
+use crate::settings_view::code_editor_toggles::CodeEditorToggle;
 use crate::settings_view::handoff_environment_creation_modal::{
     HandoffEnvironmentCreationModal, HandoffEnvironmentCreationModalEvent,
 };
@@ -23016,6 +23018,11 @@ impl View for Workspace {
         }
         if *CodeSettings::as_ref(app).show_hidden_files {
             context.set.insert(flags::SHOW_HIDDEN_FILES);
+        }
+        for toggle in all::<CodeEditorToggle>() {
+            if toggle.is_on(CodeSettings::as_ref(app)) {
+                context.set.insert(toggle.context_flag());
+            }
         }
 
         if self.auth_state.is_anonymous_or_logged_out() {

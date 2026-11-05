@@ -234,12 +234,16 @@ pub struct RenderDecoration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecorationLayer {
     Diff,
+    /// Other places the word under the cursor appears.
+    Occurrences,
+    /// The bracket next to the cursor and its partner.
+    Brackets,
     Diagnostics,
     Search,
 }
 
 impl DecorationLayer {
-    const COUNT: usize = 3;
+    const COUNT: usize = 5;
 }
 
 impl RenderDecoration {
@@ -5799,6 +5803,7 @@ pub struct Decoration {
 }
 
 impl Decoration {
+    /// `start` and `end` count characters of the buffer's plain text, as the render model does.
     pub fn new(start: CharOffset, end: CharOffset) -> Self {
         debug_assert!(start <= end);
         Self {
@@ -5807,6 +5812,16 @@ impl Decoration {
             background: None,
             dashed_underline: None,
         }
+    }
+
+    /// A decoration over a range of the buffer's plain text.
+    pub fn over_text(range: Range<usize>) -> Self {
+        Self::new(range.start.into(), range.end.into())
+    }
+
+    /// A decoration over a range of buffer offsets.
+    pub fn over_buffer_range(range: Range<CharOffset>) -> Self {
+        Self::over_text(crate::content::text_index::range_from_offsets(range))
     }
 
     pub fn with_background(mut self, background: ThemeFill) -> Self {

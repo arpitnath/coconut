@@ -38,9 +38,11 @@ use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::content::text::IndentUnit;
+use warp_editor::multiline::LF;
 use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
+use warp_util::file_type::is_markdown_file;
 #[cfg(feature = "local_fs")]
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
@@ -69,9 +71,9 @@ use crate::code::editor::code_actions::CodeActionsRequest;
 use crate::code::editor::completion::{self, CompletionRequest};
 use crate::code::editor::model::{CodeEditorModel, HoverableLink};
 use crate::code::editor::signature_help::SignatureHelpRequest;
+use crate::code::editor::trailing_whitespace;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
 use crate::code::format_service::{self, FileTools, FormatOutcome};
-use crate::code::git_base;
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
 use crate::code::lint_service;
 use crate::code::lsp_workspace::{
@@ -80,6 +82,7 @@ use crate::code::lsp_workspace::{
 use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
+use crate::code::{git_base, git_stage};
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -440,6 +443,10 @@ pub struct LocalCodeEditorView {
     git_gutter: bool,
     /// The committed text last set as the diff base.
     git_base: Option<String>,
+    /// The staged text last given to the editor.
+    git_index: Option<String>,
+    /// The repo root and the file's path from it, once the file is known to be in a repo.
+    git_location: Option<(PathBuf, String)>,
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
     /// Status of the file's repository, held to refresh the base when `HEAD` moves.
     git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
@@ -467,8 +474,6 @@ impl LocalCodeEditorView {
                 ctx.emit(LocalCodeEditorEvent::DiffAccepted);
             }
             CodeEditorEvent::ContentChanged { origin, deltas } => {
-                me.update_diff_hunk_gutter_buttons(ctx);
-
                 if !me.processed_diagnostics.is_empty() || !me.lint_diagnostics.is_empty() {
                     me.shift_diagnostics(deltas, ctx);
                 }
@@ -524,6 +529,11 @@ impl LocalCodeEditorView {
             CodeEditorEvent::DiffUpdated => {
                 ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
             }
+            CodeEditorEvent::StagingRequested {
+                base_range,
+                current_range,
+                unstage,
+            } => me.stage_change(base_range.clone(), current_range.clone(), *unstage, ctx),
             CodeEditorEvent::SelectionEnd => {
                 ctx.notify();
             }
@@ -709,6 +719,8 @@ impl LocalCodeEditorView {
             find_references_view: None,
             git_gutter: false,
             git_base: None,
+            git_index: None,
+            git_location: None,
             git_base_request: None,
             git_repo_status: None,
         };
@@ -2153,11 +2165,10 @@ impl LocalCodeEditorView {
                         tools,
                     } => {
                         if me.editor.as_ref(ctx).version(ctx) == version {
-                            let edits = format_service::edits_between(&text, &formatted);
-                            if let Ok(edits) = Vec1::try_from_vec(edits) {
-                                me.editor
-                                    .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
-                            }
+                            me.apply_text_edits(
+                                format_service::edits_between(&text, &formatted),
+                                ctx,
+                            );
                             log::info!("Formatted with {}", tools.join(", "));
                         } else {
                             log::info!("Buffer changed while formatting; saving unformatted");
@@ -2594,15 +2605,49 @@ impl LocalCodeEditorView {
                 return;
             };
             if me.git_repo_status.is_none() {
-                me.watch_git_repo(base.repo_root, ctx);
+                me.watch_git_repo(base.repo_root.clone(), ctx);
             }
-            if me.git_base.as_ref() != Some(&base.text) {
-                me.editor
-                    .update(ctx, |editor, ctx| editor.set_base(&base.text, true, ctx));
+            me.git_location = Some((base.repo_root, base.path));
+            if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.set_index(base.index.as_deref(), ctx);
+                    editor.set_base(&base.text, true, ctx);
+                });
                 me.git_base = Some(base.text);
+                me.git_index = base.index;
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    /// Puts one change into the git index, or takes it back out, then reloads what's staged.
+    fn stage_change(
+        &mut self,
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some((repo_root, path)), Some(base)) = (self.git_location.clone(), &self.git_base)
+        else {
+            return;
+        };
+        let current = self.editor.as_ref(ctx).text(ctx);
+        let patch =
+            git_stage::change_patch(&path, base, current.as_str(), base_range, current_range);
+        ctx.spawn(
+            async move { git_stage::apply_to_index(&repo_root, &patch, unstage).await },
+            move |me, result, ctx| match result {
+                Ok(()) => me.refresh_git_base(ctx),
+                Err(err) => {
+                    log::warn!("Couldn't change what's staged: {err:#}");
+                    let verb = if unstage { "unstage" } else { "stage" };
+                    ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                        message: format!("Couldn't {verb} this change"),
+                    });
+                }
+            },
+        );
     }
 
     fn watch_git_repo(&mut self, repo_root: PathBuf, ctx: &mut ViewContext<Self>) {
@@ -2616,16 +2661,6 @@ impl LocalCodeEditorView {
             GitRepoStatusEvent::MetadataChanged => me.refresh_git_base(ctx),
         });
         self.git_repo_status = Some(status);
-    }
-
-    /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
-    /// If the button is hidden to begin with, this is a no-op.
-    pub fn update_diff_hunk_gutter_buttons(&self, ctx: &mut ViewContext<Self>) {
-        let has_unsaved_changes = self.has_unsaved_changes(ctx);
-        let enabled = !has_unsaved_changes;
-        self.editor.update(ctx, |code_editor, ctx| {
-            code_editor.set_add_diff_hunk_as_context_button(enabled, ctx);
-        });
     }
 
     pub fn has_unsaved_changes(&self, ctx: &AppContext) -> bool {
@@ -2976,8 +3011,6 @@ impl LocalCodeEditorView {
                     // Not relevant for local code editors.
                 }
             }
-
-            me.update_diff_hunk_gutter_buttons(ctx);
         });
     }
 
@@ -3026,9 +3059,36 @@ impl LocalCodeEditorView {
             return Err(ImmediateSaveError::NoFileId);
         };
 
+        self.trim_trailing_whitespace(ctx);
         // Always attempt to format before saving if LSP is available
         self.format_and_save(file_id, ctx);
         Ok(())
+    }
+
+    /// Markdown is skipped because two trailing spaces there mean a line break.
+    fn trim_trailing_whitespace(&mut self, ctx: &mut ViewContext<Self>) {
+        let is_markdown = self.file_path().is_some_and(is_markdown_file);
+        if !*CodeSettings::as_ref(ctx).trim_trailing_whitespace_on_save || is_markdown {
+            return;
+        }
+        // Ranges count characters as the buffer stores them, with `\n` line endings.
+        let text = self.editor.as_ref(ctx).text(ctx);
+        let text = text.to_format::<LF>();
+        // Last first, so earlier ranges stay valid as later ones are removed.
+        let edits = trailing_whitespace::trailing_ranges(text.as_str())
+            .into_iter()
+            .rev()
+            .map(|range| (String::new(), range))
+            .collect();
+        self.apply_text_edits(edits, ctx);
+    }
+
+    /// Applies edits given as char ranges into the editor's text.
+    fn apply_text_edits(&self, edits: Vec<(String, Range<usize>)>, ctx: &mut ViewContext<Self>) {
+        if let Ok(edits) = Vec1::try_from_vec(format_service::into_buffer_offsets(edits)) {
+            self.editor
+                .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
+        }
     }
 
     /// Open a save dialog to save the file with a new name, optionally with a completion callback.

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use rangemap::RangeMap;
 use unindent::Unindent as _;
 use warp_editor::multiline::{MultilineStr, MultilineString};
+use warp_editor::render::model::LineCount;
 
 use super::{DiffModel, compute_unified_diff};
 use crate::code::editor::diff::ChangeType;
@@ -454,5 +455,68 @@ fn test_coalesce_replacements() {
 
         // Replacing "yz"
         assert_eq!(diff_model.diff_by_index(4), Some((10..11, true)));
+    });
+}
+
+fn lines(range: std::ops::Range<usize>) -> std::ops::Range<LineCount> {
+    LineCount::from(range.start)..LineCount::from(range.end)
+}
+
+#[test]
+fn hunk_ranges_place_each_change_in_the_base() {
+    use warpui::App;
+    App::test((), |_| async move {
+        let mut diff_model = DiffModel::new();
+        diff_model.set_base(MultilineString::apply("a\nb\nc\nd\ne\n"));
+        // An added line at the top, a removed line, then a replaced one.
+        diff_model
+            .compute_diff_for_test("new\na\nc\nd\nE\n".to_string())
+            .await;
+
+        assert_eq!(diff_model.hunk_ranges(&(0..1)), Some((0..0, 0..1)));
+        assert_eq!(diff_model.hunk_ranges(&(2..2)), Some((1..2, 2..2)));
+        assert_eq!(diff_model.hunk_ranges(&(4..5)), Some((4..5, 4..5)));
+        assert_eq!(diff_model.hunk_ranges(&(3..4)), None);
+    });
+}
+
+#[test]
+fn a_change_is_staged_once_the_index_matches_it() {
+    use warpui::App;
+    App::test((), |_| async move {
+        let mut diff_model = DiffModel::new();
+        diff_model.set_base(MultilineString::apply("a\nb\nc\nd\n"));
+        let current = "A\nb\nc\nD\n".to_string();
+
+        diff_model.compute_diff_for_test(current.clone()).await;
+        assert_eq!(diff_model.diff_status().is_staged(&lines(0..1)), None);
+
+        // Only the first change is in the index.
+        diff_model.set_index(Some(MultilineString::apply("A\nb\nc\nd\n")));
+        diff_model.compute_diff_for_test(current).await;
+        assert_eq!(diff_model.diff_status().is_staged(&lines(0..1)), Some(true));
+        assert_eq!(
+            diff_model.diff_status().is_staged(&lines(3..4)),
+            Some(false)
+        );
+    });
+}
+
+#[test]
+fn removed_lines_are_staged_once_the_index_drops_them_too() {
+    use warpui::App;
+    App::test((), |_| async move {
+        let mut diff_model = DiffModel::new();
+        diff_model.set_base(MultilineString::apply("a\nb\nc\n"));
+        diff_model.set_index(Some(MultilineString::apply("a\nb\nc\n")));
+        diff_model.compute_diff_for_test("a\nc\n".to_string()).await;
+        assert_eq!(
+            diff_model.diff_status().is_staged(&lines(1..1)),
+            Some(false)
+        );
+
+        diff_model.set_index(Some(MultilineString::apply("a\nc\n")));
+        diff_model.compute_diff_for_test("a\nc\n".to_string()).await;
+        assert_eq!(diff_model.diff_status().is_staged(&lines(1..1)), Some(true));
     });
 }

@@ -687,6 +687,14 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(text_entry.clone() & id!("FindBarAvailable"))
     .with_enabled(|| FeatureFlag::CodeFindReplace.is_enabled())]);
 
+    app.register_editable_bindings([EditableBinding::new(
+        "editor_view:go_to_matching_bracket",
+        "Go to matching bracket",
+        CodeEditorViewAction::GoToMatchingBracket,
+    )
+    .with_key_binding("cmdorctrl-shift-|") // Matches VS Code's cmd-shift-\
+    .with_context_predicate(text_entry.clone())]);
+
     // Editable Go to Line keybinding
     app.register_editable_bindings([EditableBinding::new(
         "editor_view:go_to_line",
@@ -733,12 +741,12 @@ pub enum CodeEditorViewAction {
         line_range: Range<LineCount>,
         expansion_type: ExpansionType,
     },
-    /// Add diff hunk content as context (when clicking plus icon)
-    AddDiffHunkContext {
-        line_range: Range<LineCount>,
-    },
     /// Revert diff hunk changes (when clicking revert icon)
     RevertDiffHunk {
+        line_range: Range<LineCount>,
+    },
+    /// Stage a change, or unstage it when it's already staged.
+    ToggleStagedDiffHunk {
         line_range: Range<LineCount>,
     },
     /// Open comment line (when opening a comment on a specific line)
@@ -802,6 +810,9 @@ pub enum CodeEditorViewAction {
     ShiftTab,
     ShowFindBar,
     ShowGoToLine,
+    GoToMatchingBracket,
+    /// Moves the cursor to a 0-based line, such as a sticky scroll header.
+    RevealLine(usize),
     Escape,
     VimEnter,
     VimTab,
@@ -894,10 +905,12 @@ impl CodeEditorViewAction {
             | Self::Copy
             | Self::ShowFindBar
             | Self::ShowGoToLine
+            | Self::GoToMatchingBracket
+            | Self::RevealLine(_)
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
-            | Self::AddDiffHunkContext { .. }
             | Self::RevertDiffHunk { .. }
+            | Self::ToggleStagedDiffHunk { .. }
             | Self::NewCommentOnLine { .. }
             | Self::RequestOpenSavedComment { .. }
             | Self::MouseHovered { .. }
@@ -1164,6 +1177,12 @@ impl TypedActionView for CodeEditorView {
 
             ShowFindBar => self.show_find_bar(ctx),
             ShowGoToLine => self.show_goto_line(ctx),
+            GoToMatchingBracket => self
+                .model
+                .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
+            RevealLine(line) => self.model.update(ctx, |model, ctx| {
+                model.jump_to_line_column(line + 1, None, ctx)
+            }),
             ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {
@@ -1171,20 +1190,6 @@ impl TypedActionView for CodeEditorView {
                 expansion_type,
             } => {
                 self.expand_hidden_section(line_range.clone(), expansion_type, ctx);
-            }
-            AddDiffHunkContext { line_range } => {
-                // Record this range as clicked so the button disappears
-                self.display_states
-                    .wrapper_state_handle
-                    .record_clicked_range(line_range.clone());
-
-                // Emit event for parent to handle adding context
-                ctx.emit(CodeEditorEvent::DiffHunkContextAdded {
-                    line_range: line_range.clone(),
-                });
-
-                // Notify to re-render and hide the button
-                ctx.notify();
             }
             RevertDiffHunk { line_range } => {
                 if FeatureFlag::RevertDiffHunk.is_enabled() {
@@ -1205,6 +1210,18 @@ impl TypedActionView for CodeEditorView {
 
                     // Notify to re-render
                     ctx.notify();
+                }
+            }
+            ToggleStagedDiffHunk { line_range } => {
+                let current = line_range.start.as_usize()..line_range.end.as_usize();
+                let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+                if let Some((base_range, current_range)) = diff.hunk_ranges(&current) {
+                    let unstage = diff.diff_status().is_staged(line_range) == Some(true);
+                    ctx.emit(CodeEditorEvent::StagingRequested {
+                        base_range,
+                        current_range,
+                        unstage,
+                    });
                 }
             }
             NewCommentOnLine { line: line_info } => {

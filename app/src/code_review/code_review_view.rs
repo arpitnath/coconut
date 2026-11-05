@@ -66,7 +66,9 @@ use crate::code::ShowFindReferencesCard;
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor::comment_editor::DEFAULT_COMMENT_MAX_WIDTH;
 use crate::code::editor::line::EditorLineLocation;
-use crate::code::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
+use crate::code::editor::view::{
+    CODE_EDITOR_LINE_HEIGHT_RATIO, CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView,
+};
 use crate::code::editor::{
     CommentEditor, CommentEditorEvent, EditorCommentsModel, EditorReviewComment, GutterHoverTarget,
     add_color, remove_color,
@@ -241,7 +243,6 @@ pub(super) const CONTENT_TOP_MARGIN: f32 = 4.;
 /// uses these same values so its edges align with the content below.
 pub(crate) const CONTENT_LEFT_MARGIN: f32 = 16.;
 pub(crate) const CONTENT_RIGHT_MARGIN: f32 = 4.;
-const CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.4;
 /// Extra scroll buffer (in pixels) added when scrolling to a line that has a comment editor below it.
 const COMMENT_EDITOR_SCROLL_BUFFER: f32 = 200.0;
 
@@ -1926,9 +1927,8 @@ impl CodeReviewView {
         };
 
         // Buffer is 3 times the editor line height
-        let buffer = Appearance::as_ref(ctx).monospace_font_size()
-            * CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO
-            * 3.;
+        let buffer =
+            Appearance::as_ref(ctx).monospace_font_size() * CODE_EDITOR_LINE_HEIGHT_RATIO * 3.;
 
         self.scroll_to_position(
             editor_index,
@@ -2915,7 +2915,6 @@ impl CodeReviewView {
                                     VerticalExpansionBehavior::InfiniteHeight,
                                 )
                                 .lazy_layout()
-                                .line_height_override(CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO)
                                 .with_show_comment_editor_provider(ShowCommentEditor {
                                     comment_list_save_position_id: self
                                         .code_review_list_position_id
@@ -2930,7 +2929,6 @@ impl CodeReviewView {
                                 }),
                                 ctx,
                             )
-                            .with_add_context_button() // Enable add context button for code review
                             .with_revert_diff_hunk_button() // Enable revert diff button for code review
                             .with_comment_button() // Enable comment button for code review
                             .with_collapsible_diffs(false) // Disable collapsible diffs
@@ -3001,7 +2999,6 @@ impl CodeReviewView {
                     None,
                     CodeEditorRenderOptions::new(VerticalExpansionBehavior::InfiniteHeight)
                         .lazy_layout()
-                        .line_height_override(CODE_REVIEW_EDITOR_LINE_HEIGHT_RATIO)
                         .with_show_comment_editor_provider(ShowCommentEditor {
                             comment_list_save_position_id: self
                                 .code_review_list_position_id
@@ -3010,7 +3007,6 @@ impl CodeReviewView {
                         }),
                     ctx,
                 )
-                .with_add_context_button() // Enable add context button for code review
                 .with_revert_diff_hunk_button() // Enable revert diff button for code review
                 .with_comment_button() // Enable comment button for code review
                 .with_collapsible_diffs(false) // Disable collapsible diffs
@@ -5432,9 +5428,6 @@ impl CodeReviewView {
         ctx: &mut ViewContext<Self>,
     ) {
         match event {
-            CodeEditorEvent::DiffHunkContextAdded { line_range } => {
-                self.insert_diff_hunk_as_context(file_path, line_range.clone(), ctx);
-            }
             CodeEditorEvent::DiffReverted => {
                 // Show toast notification that diff was removed.
                 let version = editor.as_ref(ctx).version(ctx);
@@ -5648,138 +5641,6 @@ impl CodeReviewView {
         self.invalidate_all(None, None, ctx);
     }
 
-    /// Insert diff hunk as an inline attachment in the terminal input
-    fn insert_diff_hunk_as_context(
-        &mut self,
-        file_path: String,
-        line_range: Range<warp_editor::render::model::LineCount>,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        let Some(repo_path) = self.repo_path().map(LocalOrRemotePath::path_component) else {
-            return;
-        };
-        // Try to get the terminal view and insert the context
-        if let Some(terminal_view) = self.attach_target_terminal(ctx) {
-            let is_long_running =
-                terminal_view.read(ctx, |terminal_view, _| terminal_view.is_long_running());
-            let active_cli_agent = terminal_view.read(ctx, |tv, ctx| tv.active_cli_agent(ctx));
-
-            // Case 1: CLI agent — send location + change stats to PTY or rich input
-            if active_cli_agent.is_some() {
-                if let Some((_, lines_added, lines_removed)) =
-                    self.extract_diff_hunk_data(&file_path, &line_range)
-                {
-                    // Use repo-relative path strings so the prompt avoids machine-specific paths.
-                    let start_line = line_range.start.as_usize() + 1;
-                    let end_line = line_range.end.as_usize();
-                    terminal_view.update(ctx, |tv, ctx| {
-                        tv.send_diff_hunk_to_cli_agent_or_rich_input(
-                            &file_path,
-                            start_line,
-                            end_line,
-                            lines_added,
-                            lines_removed,
-                            ctx,
-                        )
-                    });
-                }
-                return;
-            }
-
-            let full_path = repo_path.join(&file_path);
-            let start_line = line_range.start.as_usize() + 1;
-            let end_line = line_range.end.as_usize();
-            let path_with_range = format!("{full_path}:{start_line}-{end_line} ");
-            terminal_view.update(ctx, |terminal_view, ctx| {
-                if is_long_running {
-                    terminal_view.handle_file_tree_drop_on_active_command(&path_with_range, ctx);
-                } else {
-                    terminal_view.input().update(ctx, |input, ctx| {
-                        input.append_to_buffer(&path_with_range, ctx);
-                    });
-                }
-            });
-        }
-    }
-
-    /// Extract diff hunk data for the given file and line range
-    fn extract_diff_hunk_data(
-        &self,
-        repo_relative_path: &str,
-        line_range: &Range<warp_editor::render::model::LineCount>,
-    ) -> Option<(DiffHunk, u32, u32)> {
-        if let CodeReviewViewState::Loaded(state) = self.state() {
-            // Find the file state that matches the given file path
-            let file_state = state.file_states.get(repo_relative_path)?;
-
-            let file_diff = &file_state.file_diff;
-
-            // Convert editor line range to 1-indexed, exclusive line numbers
-            let requested_start = line_range.start.as_usize() + 1;
-            let requested_end = line_range.end.as_usize() + 1;
-
-            // Find the diff hunk that contains this line range
-            for hunk in file_diff.hunks.iter() {
-                // Check if this hunk overlaps with the requested line range
-                let hunk_start = hunk.new_start_line;
-                let hunk_end = hunk_start + hunk.lines.len();
-
-                if requested_start <= hunk_end && requested_end >= hunk_start {
-                    // Filter the hunk lines to only include those within the requested range
-                    let mut filtered_lines = Vec::new();
-                    let mut current_line = hunk.new_start_line;
-                    let mut lines_added = 0u32;
-                    let mut lines_removed = 0u32;
-
-                    for line in &hunk.lines {
-                        // For additions and context lines, check if they're in the requested range
-                        let include_line = match line.line_type {
-                            DiffLineType::Add | DiffLineType::Context => {
-                                current_line >= requested_start && current_line < requested_end
-                            }
-                            DiffLineType::Delete => {
-                                // Include deletions if they're relevant to the range.
-                                // CODE-1638: Deletion hunks are anchored to the line after the removed line,
-                                // so allow one extra line past requested_end.
-                                current_line >= requested_start && current_line <= requested_end
-                            }
-                            DiffLineType::HunkHeader => false,
-                        };
-
-                        if include_line {
-                            filtered_lines.push(line.clone());
-                            match line.line_type {
-                                DiffLineType::Add => lines_added += 1,
-                                DiffLineType::Delete => lines_removed += 1,
-                                _ => {}
-                            }
-                        }
-
-                        // Advance line counter for non-deletion lines
-                        if !matches!(line.line_type, DiffLineType::Delete) {
-                            current_line += 1;
-                        }
-                    }
-
-                    // Create a filtered hunk with only the relevant lines
-                    let filtered_hunk = DiffHunk {
-                        old_start_line: hunk.old_start_line,
-                        old_line_count: hunk.old_line_count,
-                        new_start_line: requested_start,
-                        new_line_count: filtered_lines.len(),
-                        lines: filtered_lines,
-                        unified_diff_start: hunk.unified_diff_start,
-                        unified_diff_end: hunk.unified_diff_end,
-                    };
-
-                    return Some((filtered_hunk, lines_added, lines_removed));
-                }
-            }
-        }
-        None
-    }
-
-    /// Format a diff hunk into a standard diff format string
     fn save_files(&mut self, paths: &[String], ctx: &mut ViewContext<Self>) {
         for path in paths {
             self.save_file(path, ctx);

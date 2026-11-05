@@ -1,14 +1,13 @@
 use std::path::PathBuf;
 
 use coconut_tools::{Invocation, OutputFormat};
-use string_offset::CharOffset;
 
 use super::{FormatOutcome, edits_between, run_formatters};
 
-fn apply(old: &str, edits: &[(String, std::ops::Range<CharOffset>)]) -> String {
+fn apply(old: &str, edits: &[(String, std::ops::Range<usize>)]) -> String {
     let mut chars: Vec<char> = old.chars().collect();
     for (text, range) in edits {
-        chars.splice(range.start.as_usize()..range.end.as_usize(), text.chars());
+        chars.splice(range.clone(), text.chars());
     }
     chars.into_iter().collect()
 }
@@ -29,6 +28,13 @@ fn edits_reproduce_the_new_text() {
         let edits = edits_between(old, new);
         assert_eq!(apply(old, &edits), new, "old={old:?} new={new:?}");
     }
+}
+
+#[test]
+fn windows_line_endings_are_compared_as_the_buffer_stores_them() {
+    let edits = edits_between("a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n");
+    assert_eq!(edits, vec![("B\n".to_string(), 2..4)]);
+    assert_eq!(apply("a\nb\nc\n", &edits), "a\nB\nc\n");
 }
 
 #[test]
