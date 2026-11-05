@@ -22,6 +22,6 @@ fn a_change_shorter_than_the_controls_keeps_them_on_its_first_line() {
 #[test]
 fn the_span_bar_covers_the_whole_change_between_the_controls_and_the_edge() {
     let bar = span_bar(500., 40., 100.);
-    assert_eq!(bar, RectF::new(vec2f(495., 40.), vec2f(3., 60.)));
+    assert_eq!(bar, RectF::new(vec2f(496., 40.), vec2f(2., 60.)));
     assert!(bar.min_x() > 500. - EDGE_MARGIN);
 }

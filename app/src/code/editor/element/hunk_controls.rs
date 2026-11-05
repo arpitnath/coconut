@@ -28,7 +28,7 @@ const DIVIDER_WIDTH: f32 = 1.;
 /// How much shorter the divider is than the buttons, at each end.
 const DIVIDER_INSET: f32 = 4.;
 /// Width of the bar showing which lines a hovered button acts on.
-const SPAN_BAR_WIDTH: f32 = 3.;
+const SPAN_BAR_WIDTH: f32 = 2.;
 /// Space between the span bar and the right edge of the editor.
 const SPAN_BAR_INSET: f32 = 2.;
 
