@@ -471,25 +471,28 @@ impl ChangesView {
                     Group::Untracked => Discard::Untracked,
                     Group::Conflicts | Group::Changes => Discard::WorkingTree,
                 };
-                let buttons = [
-                    (Icon::File, ChangesAction::OpenFile(row.path.clone())),
-                    (
-                        Icon::ReverseLeft,
-                        ChangesAction::Discard {
-                            root: root.to_path_buf(),
-                            path: row.path.clone(),
-                            discard,
-                        },
-                    ),
-                    (
-                        if unstage { Icon::Minus } else { Icon::Plus },
-                        ChangesAction::Stage {
-                            root: root.to_path_buf(),
-                            path: row.path.clone(),
-                            unstage,
-                        },
-                    ),
-                ];
+                let open = (Icon::File, ChangesAction::OpenFile(row.path.clone()));
+                let discard_button = (
+                    Icon::ReverseLeft,
+                    ChangesAction::Discard {
+                        root: root.to_path_buf(),
+                        path: row.path.clone(),
+                        discard,
+                    },
+                );
+                let stage = (
+                    if unstage { Icon::Minus } else { Icon::Plus },
+                    ChangesAction::Stage {
+                        root: root.to_path_buf(),
+                        path: row.path.clone(),
+                        unstage,
+                    },
+                );
+                let buttons = if group == Group::Conflicts {
+                    vec![open, stage]
+                } else {
+                    vec![open, discard_button, stage]
+                };
                 for ((icon, action), mouse_state) in buttons.into_iter().zip(&row.button_states) {
                     line.add_child(render_row_button(
                         icon,
@@ -554,7 +557,12 @@ impl ChangesView {
         .with_defer_events_to_children()
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| {
-            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone(), kind));
+            let action = if group == Group::Conflicts {
+                ChangesAction::OpenFile(click_path.clone())
+            } else {
+                ChangesAction::Open(click_path.clone(), kind)
+            };
+            ctx.dispatch_typed_action(action);
         })
         .finish()
     }
