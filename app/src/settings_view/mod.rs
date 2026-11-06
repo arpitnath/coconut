@@ -1,18 +1,14 @@
 use std::path::PathBuf;
 
-use about_page::AboutPageView;
 use appearance_page::{AppearancePageAction, AppearanceSettingsPageView};
-use cli_agents_page::{CLIAgentsPageAction, CLIAgentsPageEvent, CLIAgentsPageView};
 use code_editor_review_page::{EditorAndCodeReviewPageAction, EditorAndCodeReviewPageView};
-use code_indexing_page::{CodeIndexingPageAction, CodeIndexingPageEvent};
 use features_page::{FeaturesPageView, FeaturesSettingsPageEvent};
 use itertools::Itertools as _;
 use keybindings::KeybindingsView;
-use nav::{SettingsNavItem, SettingsUmbrella};
+use nav::SettingsNavItem;
 use pathfinder_geometry::vector::Vector2F;
-use privacy_page::{PrivacyPageView, PrivacyPageViewEvent};
 use projects_page::ProjectsPageView;
-use scripting_page::ScriptingSettingsPageView;
+use review_page::{ReviewPageAction, ReviewPageView};
 use settings_file_footer::{SettingsFooterKind, SettingsFooterMouseStates, render_footer};
 use settings_page::{
     HEADER_PADDING, MatchData, SettingsPage, SettingsPageEvent, SettingsPageMeta,
@@ -24,7 +20,6 @@ use warp_core::features::FeatureFlag;
 use warp_core::settings::ToggleableSetting as _;
 use warp_core::ui::theme::color::internal_colors;
 use warp_editor::editor::NavigationKey;
-use warpify_page::{WarpifyPageAction, WarpifyPageView};
 use warpui::elements::{
     Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ClippedScrollable,
     ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DispatchEventResult, Empty,
@@ -49,7 +44,7 @@ use crate::menu::{self, Menu, MenuItem, MenuItemFields};
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, Direction, PaneConfiguration, PaneEvent, SplitPaneState};
-use crate::settings::{AISettings, BlockVisibilitySettings, SettingsFileError};
+use crate::settings::{BlockVisibilitySettings, SettingsFileError};
 use crate::terminal::SizeInfo;
 use crate::terminal::model::blockgrid::BlockGrid;
 use crate::ui_components::icons;
@@ -57,32 +52,21 @@ use crate::util::bindings::{BindingGroup, CustomAction, keybinding_name_to_displ
 use crate::view_components::ToastFlavor;
 use crate::workspace::WorkspaceAction;
 
-mod about_page;
-mod ai_shared;
 mod appearance_page;
-mod cli_agents_page;
 mod code_editor_review_page;
 pub(crate) mod code_editor_toggles;
-mod code_indexing_page;
 mod directory_color_add_picker;
 mod features;
 mod features_page;
 pub mod keybindings;
 mod nav;
 pub mod pane_manager;
-mod privacy;
-mod privacy_page;
 pub(crate) mod projects_page;
-mod scripting_page;
+mod review_page;
 mod settings_file_footer;
 pub(crate) mod settings_page;
-mod warpify_page;
 
-#[cfg(not(target_family = "wasm"))]
-pub use cli_agents_page::cli_agent_settings_widget_id;
-pub use code_indexing_page::CodeIndexingPageView;
 pub use features_page::FeaturesPageAction;
-pub use privacy_page::PrivacyPageAction;
 pub use settings_page::{
     AdditionalInfo, InputListItem, LocalOnlyIconState, ToggleState, render_body_item_label,
     render_info_icon, render_input_list, render_separator,
@@ -188,21 +172,13 @@ pub enum SettingsViewEvent {
 /// Different navigation sections within the settings view
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
-    About,
+    Projects,
+    Code,
+    Review,
+    Terminal,
     #[default]
     Appearance,
-    Features,
     Keybindings,
-    Privacy,
-    Scripting,
-    Warpify,
-    // ── Agents umbrella subpages ──
-    ThirdPartyCLIAgents,
-    // ── Code umbrella subpages ──
-    CodeIndexing,
-    EditorAndCodeReview,
-    Projects,
-    // ── Cloud platform umbrella subpages ──
 }
 
 use std::fmt::{self, Display};
@@ -212,11 +188,7 @@ use crate::util::bindings::custom_tag_to_keystroke;
 impl Display for SettingsSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SettingsSection::Keybindings => write!(f, "Keyboard shortcuts"),
-            SettingsSection::Scripting => write!(f, "Scripting"),
-            SettingsSection::ThirdPartyCLIAgents => write!(f, "Third party CLI agents"),
-            SettingsSection::CodeIndexing => write!(f, "Indexing and projects"),
-            SettingsSection::EditorAndCodeReview => write!(f, "Editor and Code Review"),
+            SettingsSection::Keybindings => write!(f, "Keybindings"),
             _ => write!(f, "{self:?}"),
         }
     }
@@ -238,17 +210,12 @@ impl SettingsSection {
     /// `settings_section_for_simple_subpage`).
     pub fn slug(self) -> &'static str {
         match self {
-            Self::About => "About",
-            Self::Appearance => "Appearance",
-            Self::Features => "Features",
-            Self::Keybindings => "Keyboard shortcuts",
-            Self::Privacy => "Privacy",
-            Self::Scripting => "Scripting",
-            Self::Warpify => "Attach shell",
-            Self::ThirdPartyCLIAgents => "Third party CLI agents",
-            Self::CodeIndexing => "Indexing and projects",
-            Self::EditorAndCodeReview => "Editor and Code Review",
             Self::Projects => "Projects",
+            Self::Code => "Code",
+            Self::Review => "Review",
+            Self::Terminal => "Terminal",
+            Self::Appearance => "Appearance",
+            Self::Keybindings => "Keyboard shortcuts",
         }
     }
 
@@ -261,18 +228,13 @@ impl SettingsSection {
     /// to remember to normalize one before navigating.
     pub fn from_slug(slug: &str) -> Option<Self> {
         let section = match slug {
-            "About" => Self::About,
-            "Appearance" => Self::Appearance,
-            "Features" => Self::Features,
-            "Keyboard shortcuts" => Self::Keybindings,
-            "Privacy" => Self::Privacy,
-            "Scripting" => Self::Scripting,
-            "Attach shell" | "Warpify" => Self::Warpify,
-            "Third party CLI agents" | "ThirdPartyCLIAgents" => Self::ThirdPartyCLIAgents,
-            // "Code" named the combined page before it split in two.
-            "Indexing and projects" | "CodeIndexing" | "Code" => Self::CodeIndexing,
-            "Editor and Code Review" | "EditorAndCodeReview" => Self::EditorAndCodeReview,
             "Projects" => Self::Projects,
+            "Code" | "Editor and Code Review" | "EditorAndCodeReview" => Self::Code,
+            "Review" => Self::Review,
+            "Terminal" | "Features" | "Attach shell" | "Warpify" | "Scripting"
+            | "Third party CLI agents" | "ThirdPartyCLIAgents" => Self::Terminal,
+            "Appearance" | "About" | "Privacy" => Self::Appearance,
+            "Keyboard shortcuts" | "Keybindings" => Self::Keybindings,
             _ => return None,
         };
         Some(section)
@@ -289,13 +251,8 @@ impl SettingsSection {
 pub fn settings_widget_deeplink_target(slug: &str) -> Option<(SettingsSection, &'static str)> {
     match slug {
         "global_hotkey" => Some((
-            SettingsSection::Features,
+            SettingsSection::Terminal,
             features_page::global_hotkey_widget_id(),
-        )),
-        #[cfg(not(target_family = "wasm"))]
-        "cli_agents" => Some((
-            SettingsSection::ThirdPartyCLIAgents,
-            cli_agent_settings_widget_id(),
         )),
         _ => None,
     }
@@ -503,10 +460,8 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
 ) {
     appearance_page::init_actions_from_parent_view(app, context, builder);
     features_page::init_actions_from_parent_view(app, context, builder);
-    warpify_page::init_actions_from_parent_view(app, context, builder);
-    privacy_page::init_actions_from_parent_view(app, context, builder);
-    cli_agents_page::init_actions_from_parent_view(app, context, builder);
     code_editor_review_page::init_actions_from_parent_view(app, context, builder);
+    review_page::init_actions_from_parent_view(app, context, builder);
 
     if ChannelState::enable_debug_features() || cfg!(windows) {
         ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
@@ -806,11 +761,8 @@ pub enum SettingsAction {
     ToggleUmbrella(usize),
     AppearancePageToggle(AppearancePageAction),
     FeaturesPageToggle(FeaturesPageAction),
-    PrivacyPageToggle(PrivacyPageAction),
-    CLIAgents(CLIAgentsPageAction),
-    CodeIndexing(CodeIndexingPageAction),
     EditorAndCodeReview(EditorAndCodeReviewPageAction),
-    WarpifyPageToggle(WarpifyPageAction),
+    Review(ReviewPageAction),
     Tab,
     Split(Direction),
     ToggleMaximizePane,
@@ -953,13 +905,8 @@ macro_rules! update_page {
             SettingsPageViewHandle::Appearance(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::Features(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::Keybindings(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::Warpify(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::Privacy(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::Scripting(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::CLIAgents(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::About(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::Projects(handle) => $ctx.update_view(handle, $update),
-            SettingsPageViewHandle::CodeIndexing(handle) => $ctx.update_view(handle, $update),
+            SettingsPageViewHandle::Review(handle) => $ctx.update_view(handle, $update),
             SettingsPageViewHandle::EditorAndCodeReview(handle) => {
                 $ctx.update_view(handle, $update)
             }
@@ -1013,42 +960,10 @@ impl SettingsView {
             me.handle_features_page_event(event, ctx);
         });
 
-        // About page
-        let about_page_handle = ctx.add_typed_action_view(AboutPageView::new);
         let projects_page_handle = ctx.add_typed_action_view(ProjectsPageView::new);
-
-        // Third party CLI agents page, under the Agents umbrella
-        let cli_agents_page_handle = ctx.add_typed_action_view(CLIAgentsPageView::new);
-        ctx.subscribe_to_view(&cli_agents_page_handle, |me, _, event, ctx| {
-            me.handle_cli_agents_page_event(event, ctx);
-        });
-
-        // Keybindings page
         let keybindings_handle = ctx.add_typed_action_view(KeybindingsView::new);
-
-        // Code umbrella pages
-        let code_indexing_page_handle = ctx.add_typed_action_view(CodeIndexingPageView::new);
-        ctx.subscribe_to_view(&code_indexing_page_handle, |me, _, event, ctx| {
-            me.handle_code_indexing_page_event(event, ctx);
-        });
         let editor_review_page_handle = ctx.add_typed_action_view(EditorAndCodeReviewPageView::new);
-
-        let warpify_page_handle = ctx.add_typed_action_view(WarpifyPageView::new);
-        ctx.subscribe_to_view(&warpify_page_handle, |me, _, event, ctx| {
-            me.handle_warpify_page_event(event, ctx);
-        });
-
-        // Render the privacy page only if telemetry opt-out is enabled.
-        let privacy_page_handle = ctx.add_typed_action_view(PrivacyPageView::new);
-        ctx.subscribe_to_view(&privacy_page_handle, |me, _, event, ctx| {
-            me.handle_privacy_page_event(event, ctx);
-        });
-
-        let scripting_page_handle = if FeatureFlag::WarpControlCli.is_enabled() {
-            Some(ctx.add_typed_action_view(ScriptingSettingsPageView::new))
-        } else {
-            None
-        };
+        let review_page_handle = ctx.add_typed_action_view(ReviewPageView::new);
 
         let font_family = Appearance::as_ref(ctx).ui_font_family();
         let search_editor = ctx.add_typed_action_view(|ctx| {
@@ -1078,63 +993,25 @@ impl SettingsView {
             me.handle_menu_event(event, ctx);
         });
 
-        let mut settings_pages = vec![
-            SettingsPage::new(cli_agents_page_handle),
-            SettingsPage::new(code_indexing_page_handle),
-            SettingsPage::new(editor_review_page_handle),
+        let settings_pages = vec![
             SettingsPage::new(projects_page_handle),
-            SettingsPage::new(appearance_page_handle),
+            SettingsPage::new(editor_review_page_handle),
+            SettingsPage::new(review_page_handle),
             SettingsPage::new(features_page_handle),
+            SettingsPage::new(appearance_page_handle),
             SettingsPage::new(keybindings_handle),
-            SettingsPage::new(warpify_page_handle),
         ];
 
-        if let Some(scripting_page_handle) = scripting_page_handle {
-            settings_pages.push(SettingsPage::new(scripting_page_handle));
-        }
-
-        settings_pages.extend(vec![
-            SettingsPage::new(privacy_page_handle),
-            SettingsPage::new(about_page_handle),
-        ]);
-
-        // Build sidebar nav items. Umbrellas group their subpages here and
-        // nowhere else, so this list is the only place membership is declared.
         let mut nav_items = vec![
-            SettingsNavItem::Umbrella(SettingsUmbrella::new(
-                "Agents",
-                vec![SettingsSection::ThirdPartyCLIAgents],
-            )),
-            SettingsNavItem::Umbrella(SettingsUmbrella::new(
-                "Code",
-                vec![
-                    SettingsSection::CodeIndexing,
-                    SettingsSection::EditorAndCodeReview,
-                ],
-            )),
             SettingsNavItem::Page(SettingsSection::Projects),
+            SettingsNavItem::Page(SettingsSection::Code),
+            SettingsNavItem::Page(SettingsSection::Review),
+            SettingsNavItem::Page(SettingsSection::Terminal),
             SettingsNavItem::Page(SettingsSection::Appearance),
-            SettingsNavItem::Page(SettingsSection::Features),
             SettingsNavItem::Page(SettingsSection::Keybindings),
-            SettingsNavItem::Page(SettingsSection::Warpify),
-            SettingsNavItem::Page(SettingsSection::Privacy),
-            SettingsNavItem::Page(SettingsSection::About),
         ];
 
-        if FeatureFlag::WarpControlCli.is_enabled() {
-            let privacy_index = nav_items
-                .iter()
-                .position(|item| matches!(item, SettingsNavItem::Page(SettingsSection::Privacy)))
-                .unwrap_or(nav_items.len());
-            nav_items.insert(privacy_index, SettingsNavItem::Page(SettingsSection::Scripting));
-        }
-
-        let initial_page = match page {
-            Some(SettingsSection::Scripting) if !FeatureFlag::WarpControlCli.is_enabled() => {
-                SettingsSection::default()
-            }
-            other => other.unwrap_or_default(),
-        };
+        let initial_page = page.unwrap_or_default();
 
         // Auto-expand the umbrella if the initial page is one of its subpages.
         for item in &mut nav_items {
@@ -1428,36 +1305,6 @@ impl SettingsView {
         }
     }
 
-    fn handle_warpify_page_event(
-        &mut self,
-        event: &SettingsPageEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            SettingsPageEvent::FocusModal => ctx.focus(&self.search_editor),
-        }
-    }
-
-    fn handle_privacy_page_event(
-        &mut self,
-        event: &PrivacyPageViewEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            PrivacyPageViewEvent::LaunchNetworkLogging => {
-                ctx.emit(SettingsViewEvent::LaunchNetworkLogging);
-            }
-            PrivacyPageViewEvent::ShowAddRegexModal => {
-                // Modal rendering is handled in get_modal_content_for_page
-                ctx.notify();
-            }
-            PrivacyPageViewEvent::HideAddRegexModal => {
-                // Modal rendering is handled in get_modal_content_for_page
-                ctx.notify();
-            }
-        }
-    }
-
     pub fn search_for_keybinding(&mut self, keybinding_name: &str, ctx: &mut ViewContext<Self>) {
         self.set_and_refresh_current_page(SettingsSection::Keybindings, ctx);
 
@@ -1467,30 +1314,6 @@ impl SettingsView {
             view_handle.update(ctx, |view, ctx| {
                 view.search_for_binding(keybinding_name, ctx);
             })
-        }
-    }
-
-    fn handle_cli_agents_page_event(
-        &mut self,
-        event: &CLIAgentsPageEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            CLIAgentsPageEvent::FocusModal => ctx.focus(&self.search_editor),
-        }
-    }
-
-    fn handle_code_indexing_page_event(
-        &mut self,
-        event: &CodeIndexingPageEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            CodeIndexingPageEvent::OpenLspLogs { log_path } => {
-                ctx.emit(SettingsViewEvent::OpenLspLogs {
-                    log_path: log_path.clone(),
-                });
-            }
         }
     }
 
@@ -1585,13 +1408,8 @@ impl SettingsView {
             SettingsPageViewHandle::Keybindings(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::Features(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::Appearance(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::About(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::Projects(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::Privacy(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::Warpify(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::Scripting(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::CLIAgents(v) => v.as_ref(app).should_render(app),
-            SettingsPageViewHandle::CodeIndexing(v) => v.as_ref(app).should_render(app),
+            SettingsPageViewHandle::Review(v) => v.as_ref(app).should_render(app),
             SettingsPageViewHandle::EditorAndCodeReview(v) => v.as_ref(app).should_render(app),
         }
     }
@@ -1623,7 +1441,7 @@ impl SettingsView {
     }
 
     pub fn refresh_preferred_graphics_backend_dropdown(&mut self, ctx: &mut ViewContext<Self>) {
-        if let Some(features_page) = self.settings_page(SettingsSection::Features)
+        if let Some(features_page) = self.settings_page(SettingsSection::Terminal)
             && let SettingsPageViewHandle::Features(view) = &features_page.view_handle
         {
             view.update(ctx, |view, ctx| {
@@ -1755,12 +1573,8 @@ impl SettingsView {
         page_handle: &SettingsPageViewHandle,
         app: &AppContext,
     ) -> Option<Box<dyn Element>> {
-        match page_handle {
-            SettingsPageViewHandle::Privacy(view) => {
-                view.read(app, |view, _| view.get_modal_content())
-            }
-            _ => None,
-        }
+        let _ = (page_handle, app);
+        None
     }
 
     fn render_search_editor(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -2093,7 +1907,7 @@ impl TypedActionView for SettingsView {
                 }
             }
             SettingsAction::FeaturesPageToggle(feature_action) => {
-                if let Some(features_page) = self.settings_page(SettingsSection::Features)
+                if let Some(features_page) = self.settings_page(SettingsSection::Terminal)
                     && let SettingsPageViewHandle::Features(view) = &features_page.view_handle
                 {
                     view.update(ctx, |view, ctx| {
@@ -2101,35 +1915,8 @@ impl TypedActionView for SettingsView {
                     })
                 }
             }
-            SettingsAction::PrivacyPageToggle(privacy_action) => {
-                if let Some(privacy_page) = self.settings_page(SettingsSection::Privacy)
-                    && let SettingsPageViewHandle::Privacy(view) = &privacy_page.view_handle
-                {
-                    view.update(ctx, |view, ctx| {
-                        view.handle_action(privacy_action, ctx);
-                    })
-                }
-            }
-            SettingsAction::CLIAgents(cli_agents_action) => {
-                if let Some(page) = self.settings_page(SettingsSection::ThirdPartyCLIAgents)
-                    && let SettingsPageViewHandle::CLIAgents(view) = &page.view_handle
-                {
-                    view.update(ctx, |view, ctx| {
-                        view.handle_action(cli_agents_action, ctx);
-                    })
-                }
-            }
-            SettingsAction::CodeIndexing(code_action) => {
-                if let Some(page) = self.settings_page(SettingsSection::CodeIndexing)
-                    && let SettingsPageViewHandle::CodeIndexing(view) = &page.view_handle
-                {
-                    view.update(ctx, |view, ctx| {
-                        view.handle_action(code_action, ctx);
-                    })
-                }
-            }
             SettingsAction::EditorAndCodeReview(action) => {
-                if let Some(page) = self.settings_page(SettingsSection::EditorAndCodeReview)
+                if let Some(page) = self.settings_page(SettingsSection::Code)
                     && let SettingsPageViewHandle::EditorAndCodeReview(view) = &page.view_handle
                 {
                     view.update(ctx, |view, ctx| {
@@ -2137,12 +1924,12 @@ impl TypedActionView for SettingsView {
                     })
                 }
             }
-            SettingsAction::WarpifyPageToggle(warpify_action) => {
-                if let Some(warpify_page) = self.settings_page(SettingsSection::Warpify)
-                    && let SettingsPageViewHandle::Warpify(view) = &warpify_page.view_handle
+            SettingsAction::Review(action) => {
+                if let Some(page) = self.settings_page(SettingsSection::Review)
+                    && let SettingsPageViewHandle::Review(view) = &page.view_handle
                 {
                     view.update(ctx, |view, ctx| {
-                        view.handle_action(warpify_action, ctx);
+                        view.handle_action(action, ctx);
                     })
                 }
             }

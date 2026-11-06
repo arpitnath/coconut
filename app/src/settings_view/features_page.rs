@@ -691,7 +691,7 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     app.register_fixed_bindings([FixedBinding::empty(
         "Configure Global Hotkey",
         WorkspaceAction::ScrollToSettingsWidget {
-            page: SettingsSection::Features,
+            page: SettingsSection::Terminal,
             widget_id: GlobalHotkeyWidget::static_widget_id(),
         },
         id!("Workspace"),
@@ -3853,7 +3853,7 @@ impl FeaturesPageView {
 
 impl SettingsPageMeta for FeaturesPageView {
     fn section() -> SettingsSection {
-        SettingsSection::Features
+        SettingsSection::Terminal
     }
 
     fn should_render(&self, _ctx: &AppContext) -> bool {

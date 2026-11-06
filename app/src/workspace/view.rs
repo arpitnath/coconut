@@ -9610,7 +9610,7 @@ impl Workspace {
             return ShowTabBar::Stacked;
         }
 
-        if !FeatureFlag::FullScreenZenMode.is_enabled() {
+        if !FeatureFlag::FullScreenZenMode.is_enabled() || !self.tabs.is_empty() {
             return ShowTabBar::default();
         }
 

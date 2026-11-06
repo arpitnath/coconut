@@ -4420,7 +4420,7 @@ impl TerminalView {
     ) {
         match event {
             WarpifySuccessBlockEvent::OpenWarpifySettings => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Warpify));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
         }
     }
@@ -6212,7 +6212,7 @@ impl TerminalView {
                 ctx.emit(Event::RemoteServerSkipRequested { session_id });
             }
             SshRemoteServerChoiceViewEvent::OpenWarpifySettings => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Warpify));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
         });
 
@@ -12961,7 +12961,7 @@ impl TerminalView {
                 ctx.notify();
             }
             Configure => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Features));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
             Close => {
                 // Update settings to mark notifications as dismissed to prevent banner from showing again
@@ -14014,7 +14014,7 @@ impl TypedActionView for TerminalView {
             } => self.set_marked_text_on_terminal(marked_text, selected_range, ctx),
             ClearMarkedText => self.clear_marked_text_on_terminal(ctx),
             ShowInitializationBlock => self.show_initialization_block(),
-            ShowWarpifySettings => ctx.emit(Event::OpenSettings(SettingsSection::Warpify)),
+            ShowWarpifySettings => ctx.emit(Event::OpenSettings(SettingsSection::Terminal)),
             AttachFile => {
                 if !self.can_attach_file(ctx) {
                     return;

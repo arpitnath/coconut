@@ -1520,6 +1520,11 @@ impl AppearanceSettingsPageView {
             vec![Box::new(AltScreenPaddingWidget::default())],
         ));
 
+        categories.push(Category::new(
+            "About",
+            vec![Box::new(AboutWidget::default())],
+        ));
+
         PageType::new_categorized(categories, None)
     }
 
@@ -2665,6 +2670,51 @@ fn render_group(
     .with_margin_top(-4.)
     .with_margin_bottom(HEADER_PADDING)
     .finish()
+}
+
+#[derive(Default)]
+struct AboutWidget {
+    copy_version_button_mouse_state: MouseStateHandle,
+}
+
+impl SettingsWidget for AboutWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "about coconut version copyright"
+    }
+
+    fn render(
+        &self,
+        _view: &AppearanceSettingsPageView,
+        appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        let ui_builder = appearance.ui_builder();
+        let version = ChannelState::app_version().unwrap_or("v#.##.###");
+        Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                ui_builder
+                    .span(format!("Coconut {version}  ·  Copyright 2026 Coconut"))
+                    .build()
+                    .finish(),
+            )
+            .with_child(
+                Container::new(
+                    ui_builder
+                        .copy_button(16., self.copy_version_button_mouse_state.clone())
+                        .build()
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(WorkspaceAction::CopyVersion(version));
+                        })
+                        .finish(),
+                )
+                .with_padding_left(6.)
+                .finish(),
+            )
+            .finish()
+    }
 }
 
 #[derive(Default)]
