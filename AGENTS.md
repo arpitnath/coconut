@@ -41,7 +41,7 @@ Run the full presubmit only when the user, task, or approved spec explicitly req
 
 ## Architecture Overview
 
-This is a Rust-based terminal emulator with a custom UI framework called **WarpUI**..
+This is a Rust-based terminal emulator with a custom UI framework called **WarpUI**.
 
 ### Front-end
 
