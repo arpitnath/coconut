@@ -2,9 +2,7 @@ pub mod docker_sandbox;
 pub mod terminal_manager;
 mod terminal_view_adaptor;
 
-pub use terminal_manager::{TerminalManager, get_shell_starter};
-#[cfg(feature = "tui")]
-pub use terminal_manager::{TerminalManagerInit, TerminalSurfaceInit, TerminalSurfaceResult};
+pub use terminal_manager::TerminalManager;
 #[cfg(windows)]
 pub use terminal_view_adaptor::shutdown_all_pty_event_loops;
 #[cfg(all(feature = "local_tty", not(feature = "remote_tty")))]

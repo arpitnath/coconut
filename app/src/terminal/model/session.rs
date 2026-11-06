@@ -1548,14 +1548,9 @@ impl Session {
         &self.info.environment_variable_names
     }
 
-    #[cfg(feature = "integration_tests")]
-    pub fn external_commands(&self) -> &OnceCell<HashSet<SmolStr>> {
-        &self.external_commands
-    }
-
     /// Returns a reference to the session's command executor for integration
     /// test assertions (e.g. to verify `RemoteServerCommandExecutor` is wired).
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn command_executor(&self) -> Arc<dyn CommandExecutor> {
         self.command_executor.read().clone()
     }

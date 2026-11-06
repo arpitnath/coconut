@@ -368,7 +368,7 @@ impl CommandSearchView {
             let was_immediately_executed = match &result_action {
                 ExecuteHistory(_) => true,
 
-                AcceptHistory(_) | AcceptWorkflow(_) | AcceptEnvVarCollection(_) => false,
+                AcceptHistory(_) | AcceptWorkflow(_) => false,
             };
 
             let (a11y_content, a11y_help_content) = if was_immediately_executed {
@@ -799,20 +799,6 @@ impl View for CommandSearchView {
                 ctx.dispatch_typed_action(CommandSearchAction::Close);
             })
             .finish()
-    }
-}
-
-#[cfg(feature = "integration_tests")]
-impl CommandSearchView {
-    pub fn search_bar(&self) -> &ViewHandle<SearchBar<CommandSearchItemAction>> {
-        &self.search_bar
-    }
-
-    pub fn has_search_results(&self, app: &AppContext) -> bool {
-        self.search_bar_state
-            .as_ref(app)
-            .query_result_renderers()
-            .is_some_and(|results| !results.is_empty())
     }
 }
 

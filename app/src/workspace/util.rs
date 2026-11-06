@@ -5,7 +5,6 @@ use warpui::{AppContext, EntityId, SingletonEntity, ViewContext, ViewHandle, Win
 use crate::appearance::Appearance;
 use crate::menu::{MenuItem, MenuItemFields};
 use crate::pane_group::PaneId;
-use crate::server::ids::ServerId;
 use crate::terminal::TerminalView;
 use crate::ui_components::icons::Icon;
 use crate::window_settings::WindowSettings;
@@ -56,12 +55,9 @@ pub struct WorkspaceState {
     pub is_launch_config_save_modal_open: bool,
     pub is_command_search_open: bool,
     pub is_agent_management_popup_open: bool,
-    pub is_auth_override_modal_open: bool,
-    pub is_require_login_modal_open: bool,
     pub is_prompt_editor_open: bool,
     pub is_agent_toolbar_editor_open: bool,
     pub is_header_toolbar_editor_open: bool,
-    pub is_close_session_confirmation_dialog_open: bool,
     pub is_native_quit_modal_open: bool,
     pub is_notification_mailbox_open: bool,
     pub is_process_monitor_open: bool,
@@ -128,8 +124,6 @@ impl WorkspaceState {
         self.is_prompt_editor_open = false;
         self.is_agent_toolbar_editor_open = false;
         self.is_header_toolbar_editor_open = false;
-        self.is_auth_override_modal_open = false;
-        self.is_require_login_modal_open = false;
         self.is_tab_config_params_modal_open = false;
         self.is_session_config_modal_open = false;
         self.is_new_worktree_modal_open = false;

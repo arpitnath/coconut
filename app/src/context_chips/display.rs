@@ -55,9 +55,6 @@ pub struct PromptDisplay {
 
     /// Whether the pane this prompt belongs to is currently focused.
     pane_is_focused: bool,
-
-    /// Whether this terminal is viewing a shared session.
-    is_shared_session_viewer: bool,
 }
 
 const PROMPT_CHIP_DISPLAY_ID: &str = "PromptChipDisplay";
@@ -85,7 +82,6 @@ impl PromptDisplay {
         session_context: Option<SessionContext>,
         current_repo_path: Option<PathBuf>,
         model_events: ModelHandle<ModelEventDispatcher>,
-        is_shared_session_viewer: bool,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
         ctx.observe(&prompt, |me, _, ctx| me.handle_prompt_change(ctx));
@@ -99,7 +95,6 @@ impl PromptDisplay {
             current_repo_path,
             model_events,
             pane_is_focused: true,
-            is_shared_session_viewer,
         }
     }
 
@@ -156,8 +151,6 @@ impl PromptDisplay {
                 .peek()
                 .map(|chip_result| chip_result.kind.clone());
 
-            let is_shared_session_viewer = self.is_shared_session_viewer;
-
             let view_handle = ctx.add_typed_action_view(|ctx| {
                 let mut chip = DisplayChip::new(
                     ctx,
@@ -169,7 +162,6 @@ impl PromptDisplay {
                         session_context: self.session_context.clone(),
                         current_repo_path: self.current_repo_path.clone(),
                         model_events: self.model_events.clone(),
-                        is_shared_session_viewer,
                     },
                 );
                 chip.maybe_set_git_line_changes_info(git_line_changes_info.clone());
@@ -232,36 +224,9 @@ impl PromptDisplay {
         }
     }
 
-    /// Update whether this terminal is viewing a shared session
-    pub fn update_shared_session_viewer_status(
-        &mut self,
-        is_viewer: bool,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        if self.is_shared_session_viewer != is_viewer {
-            self.is_shared_session_viewer = is_viewer;
-
-            // Re-render chips to show/hide the shared session viewer-specific chips
-            let new_chips = self.collect_chips(ctx);
-            self.reset_chips(&new_chips, ctx);
-            ctx.notify();
-        }
-    }
-
     /// The current prompt text.
     pub fn text(&self, ctx: &AppContext) -> String {
         self.prompt.as_ref(ctx).prompt_as_string(ctx)
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn git_branch(&self, ctx: &AppContext) -> Option<String> {
-        self.prompt.read(ctx, |prompt, ctx| {
-            prompt
-                .chips(ctx)
-                .iter()
-                .find(|chip_result| matches!(chip_result.kind, ContextChipKind::ShellGitBranch))
-                .and_then(|chip_result| chip_result.value.as_ref().map(|v| v.to_string()))
-        })
     }
 
     pub fn close_all_chip_menus(&mut self, ctx: &mut ViewContext<Self>) {

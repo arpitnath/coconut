@@ -73,7 +73,7 @@ pub fn shell_labels(window_id: WindowId, ctx: &AppContext) -> HashMap<u32, Strin
     };
     let Some(workspace) = root
         .try_as_ref(ctx)
-        .and_then(|root| root.workspace_view().cloned())
+        .map(|root| root.workspace_view().clone())
     else {
         return labels;
     };

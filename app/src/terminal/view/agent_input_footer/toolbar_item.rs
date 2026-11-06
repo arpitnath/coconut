@@ -4,7 +4,6 @@ use warpui::SingletonEntity;
 use crate::context_chips::{ContextChipKind, available_chips};
 use crate::features::FeatureFlag;
 use crate::settings::CodeSettings;
-use crate::terminal::shared_session::SharedSessionStatus;
 use crate::ui_components::icons::Icon;
 
 /// A configurable item
@@ -34,31 +33,17 @@ pub enum AgentToolbarItemKind {
     // Renamed from ImageAttach; alias preserves existing user toolbar configs.
     #[serde(alias = "ImageAttach")]
     FileAttach,
-    ShareSession,
     /// Opens settings to the Coding Agents section.
     Settings,
 }
 
 impl AgentToolbarItemKind {
-    /// Whether this item should be visible to session viewers.
-    /// Items that control host settings or initiate actions on the host's
-    /// behalf are hidden from viewers.
-    pub fn available_to_session_viewer(&self, status: &SharedSessionStatus) -> bool {
-        match self {
-            Self::Settings | Self::ShareSession | Self::FileExplorer | Self::FileAttach => {
-                !status.is_viewer()
-            }
-            Self::ContextChip(_) | Self::RichInput => true,
-        }
-    }
-
     pub fn display_label(&self) -> &'static str {
         match self {
             Self::ContextChip(_) => "Context Chip",
             Self::FileAttach => "Attach File",
             Self::FileExplorer => "File Explorer",
             Self::RichInput => "Rich Input",
-            Self::ShareSession => "/remote-control",
             Self::Settings => "Settings",
         }
     }
@@ -69,7 +54,6 @@ impl AgentToolbarItemKind {
             Self::FileAttach => Some(Icon::Plus),
             Self::FileExplorer => Some(Icon::FileCopy),
             Self::RichInput => Some(Icon::TextInput),
-            Self::ShareSession => Some(Icon::Phone01),
             Self::Settings => Some(Icon::Settings),
         }
     }
@@ -106,13 +90,8 @@ impl AgentToolbarItemKind {
         let mut items = vec![
             Self::FileAttach,
             Self::ContextChip(ContextChipKind::GitDiffStats),
+            Self::FileExplorer,
         ];
-        if FeatureFlag::CreatingSharedSessions.is_enabled()
-            && FeatureFlag::HOARemoteControl.is_enabled()
-        {
-            items.push(Self::ShareSession);
-        }
-        items.push(Self::FileExplorer);
         if FeatureFlag::CLIAgentRichInput.is_enabled() {
             items.push(Self::RichInput);
         }
@@ -140,11 +119,6 @@ impl AgentToolbarItemKind {
             Self::FileAttach,
             Self::Settings,
         ]);
-        if FeatureFlag::CreatingSharedSessions.is_enabled()
-            && FeatureFlag::HOARemoteControl.is_enabled()
-        {
-            items.push(Self::ShareSession);
-        }
         items
     }
 }

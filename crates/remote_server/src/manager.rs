@@ -1337,13 +1337,6 @@ impl RemoteServerManager {
         }
     }
 
-    pub fn update_codebase_index_limits(
-        &mut self,
-        codebase_index_limits: Option<CodebaseIndexLimits>,
-    ) {
-        self.codebase_index_limits = codebase_index_limits;
-    }
-
     /// Returns a connected client for the given host by picking an arbitrary
     /// session from the host's session pool.
     pub fn client_for_host(&self, host_id: &HostId) -> Option<&Arc<RemoteServerClient>> {

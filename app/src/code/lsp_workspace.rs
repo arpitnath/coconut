@@ -27,8 +27,6 @@ use warpui::{Entity, ModelContext, SingletonEntity};
 #[cfg(feature = "local_fs")]
 use crate::code::language_server_shutdown_manager::LanguageServerShutdownManager;
 use crate::persistence::ModelEvent;
-#[cfg(feature = "local_fs")]
-use crate::server::server_api::ServerApiProvider;
 use crate::settings::CodeSettings;
 #[cfg(feature = "local_fs")]
 use crate::terminal::local_shell::LocalShellState;
@@ -233,11 +231,7 @@ impl PersistedWorkspace {
         // We pass skip_cached=true so workspaces with persisted entries are still
         // re-scanned to discover newly relevant server types.
         #[cfg(feature = "local_fs")]
-        if !cfg!(any(
-            test,
-            feature = "fast_dev",
-            feature = "integration_tests"
-        )) && !startup_workspace_paths.is_empty()
+        if !cfg!(any(test, feature = "fast_dev")) && !startup_workspace_paths.is_empty()
         {
             result.detect_available_servers_for_workspaces(startup_workspace_paths, true, ctx);
         }
@@ -452,7 +446,7 @@ impl PersistedWorkspace {
         let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
             shell_state.get_interactive_path_env_var(ctx)
         });
-        let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+        let http_client = std::sync::Arc::new(http_client::Client::new_external());
 
         ctx.spawn(
             async move {
@@ -650,7 +644,7 @@ impl PersistedWorkspace {
         let repo_root_clone = repo_root.clone();
         let file_path_clone = file_path.clone();
         let executor = lsp::CommandBuilder::new(path_env_var);
-        let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+        let http_client = std::sync::Arc::new(http_client::Client::new_external());
         ctx.spawn(
             async move {
                 let candidate = server_type.candidate(http_client);
@@ -776,7 +770,7 @@ impl PersistedWorkspace {
             );
             let log_relative_path =
                 crate::code::lsp_logs::relative_log_path(server, &workspace_root);
-            let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+            let http_client = std::sync::Arc::new(http_client::Client::new_external());
             let manifest = server.manifest();
             let server_settings = manifest.settings_with(
                 settings::Setting::value(&CodeSettings::as_ref(ctx).lsp)
@@ -929,7 +923,7 @@ impl PersistedWorkspace {
                     shell_state.get_interactive_path_env_var(ctx)
                 });
 
-                let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+                let http_client = std::sync::Arc::new(http_client::Client::new_external());
                 ctx.spawn(
                     async move {
                         // Wait for interactive PATH, then check installation

@@ -1,4 +1,3 @@
-use crate::env_vars::CloudEnvVarCollection;
 use crate::search::mixer::SearchMixer;
 use crate::terminal::history::LinkedWorkflowData;
 use crate::workflows::{WorkflowSource, WorkflowType};
@@ -36,9 +35,6 @@ pub enum CommandSearchItemAction {
 
     /// The user accepted a workflow search item.
     AcceptWorkflow(AcceptedWorkflow),
-
-    /// The user accepted an EVC search item.
-    AcceptEnvVarCollection(Box<CloudEnvVarCollection>),
 }
 
 #[cfg(test)]

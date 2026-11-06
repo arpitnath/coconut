@@ -65,7 +65,6 @@ use crate::notebooks::editor::model::word_unit;
 use crate::notebooks::file::MarkdownDisplayMode;
 use crate::notebooks::link::{LinkTarget, NotebookLinks, ResolveError};
 use crate::notebooks::telemetry::{ActionEntrypoint, BlockInfo, SelectionMode};
-use crate::server::ids::SyncId;
 use crate::settings::{AppEditorSettings, FontSettings, SelectionSettings};
 use crate::terminal::grid_renderer::URL_COLOR;
 use crate::terminal::links::directly_open_link_keybinding_string;
@@ -847,11 +846,8 @@ pub enum EditorViewAction {
     ExitCommandSelection,
     /// Selects the command at the text cursor.
     SelectCommandAtCursor,
-    /// Signal from a child model ([`NotebookCommand`] or [`EmbeddedItemModel`]) to run a
-    /// workflow-like command.
+    /// Signal from a child model ([`NotebookCommand`]) to run a workflow-like command.
     RunWorkflow(NotebookWorkflow),
-    /// Signal from [`NotebookCommand`] to open a workflow.
-    EditWorkflow(SyncId),
     /// Signal from [`NotebookCommand`] that a new code block type has been selected.
     CodeBlockTypeSelectedAtOffset {
         start_anchor: Anchor,
@@ -862,7 +858,6 @@ pub enum EditorViewAction {
         block: BlockInfo,
         entrypoint: ActionEntrypoint,
     },
-    RemoveEmbeddingAt(CharOffset),
     MiddleClickPaste,
     /// Open a file. If open_in_warp is true, open in Warp's code editor; otherwise use external editor.
     OpenFile {
@@ -948,7 +943,6 @@ pub enum EditorViewEvent {
     /// Emitted when the user runs a notebook workflow. The parent `NotebookView` is responsible
     /// for sending it to the active terminal.
     RunWorkflow(NotebookWorkflow),
-    EditWorkflow(SyncId),
     /// The block insertion menu was opened.
     OpenedBlockInsertionMenu(BlockInsertionSource),
     /// The find bar was opened.
@@ -3020,7 +3014,6 @@ impl TypedActionView for RichTextEditorView {
                 self.model
                     .update(ctx, |model, ctx| model.select_command_at_cursor(ctx))
             }
-            EditWorkflow(id) => ctx.emit(EditorViewEvent::EditWorkflow(*id)),
             RunWorkflow(workflow) => ctx.emit(EditorViewEvent::RunWorkflow(workflow.clone())),
             CodeBlockTypeSelectedAtOffset {
                 start_anchor,
@@ -3054,9 +3047,6 @@ impl TypedActionView for RichTextEditorView {
                     entrypoint: *entrypoint,
                 });
             }
-            RemoveEmbeddingAt(offset) => self
-                .model
-                .update(ctx, |model, ctx| model.remove_embedding_at(*offset, ctx)),
             MiddleClickPaste => self.middle_click_paste(ctx),
             OpenMermaidDiagramLightbox { block_start } => {
                 self.open_mermaid_lightbox(*block_start, ctx);
@@ -3288,9 +3278,7 @@ impl TypedActionView for RichTextEditorView {
             | EditorViewAction::MaybeOpenFileOrUrl { .. }
             | EditorViewAction::RunSelectedCommands
             | EditorViewAction::CmdEnter
-            | EditorViewAction::EditWorkflow(_)
             | EditorViewAction::RunWorkflow(_)
-            | EditorViewAction::RemoveEmbeddingAt(_)
             | EditorViewAction::OpenFile { .. }
             | EditorViewAction::MermaidDisplayModeSelected { .. }
             | EditorViewAction::OpenMermaidDiagramLightbox { .. }
@@ -3315,13 +3303,10 @@ impl warp_editor::editor::EditorView for RichTextEditorView {
 
     fn embedded_item_at<'a>(
         &self,
-        block_offset: CharOffset,
-        ctx: &'a AppContext,
+        _block_offset: CharOffset,
+        _ctx: &'a AppContext,
     ) -> Option<&'a dyn EmbeddedItemModel> {
-        self.model
-            .as_ref(ctx)
-            .notebook_embed_for_block(block_offset)
-            .map(|model| model.as_ref(ctx) as &'a dyn EmbeddedItemModel)
+        None
     }
 
     fn text_decorations<'a>(
