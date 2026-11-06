@@ -17,6 +17,7 @@ pub enum CodeEditorToggle {
     TrailingWhitespace,
     TrimTrailingWhitespace,
     StickyScroll,
+    SideBySideDiff,
 }
 
 impl CodeEditorToggle {
@@ -29,6 +30,7 @@ impl CodeEditorToggle {
             Self::TrailingWhitespace => "trailing whitespace marks",
             Self::TrimTrailingWhitespace => "trim trailing whitespace on save",
             Self::StickyScroll => "sticky scroll",
+            Self::SideBySideDiff => "side by side diff",
         }
     }
 
@@ -40,6 +42,7 @@ impl CodeEditorToggle {
             Self::TrailingWhitespace => "Show trailing whitespace",
             Self::TrimTrailingWhitespace => "Trim trailing whitespace on save",
             Self::StickyScroll => "Sticky scroll",
+            Self::SideBySideDiff => "Side by side diff",
         }
     }
 
@@ -63,6 +66,9 @@ impl CodeEditorToggle {
             Self::StickyScroll => {
                 "Pins the first line of the functions, classes and similar blocks you're scrolled inside to the top of the editor."
             }
+            Self::SideBySideDiff => {
+                "Shows diff tabs with the old file on the left and the editable new file on the right, instead of inline."
+            }
         }
     }
 
@@ -74,6 +80,7 @@ impl CodeEditorToggle {
             Self::TrailingWhitespace => "trailing whitespace spaces tabs dots render editor",
             Self::TrimTrailingWhitespace => "trim trailing whitespace save remove spaces editor",
             Self::StickyScroll => "sticky scroll header pinned function class scope editor",
+            Self::SideBySideDiff => "side by side split inline diff changes git editor",
         }
     }
 
@@ -86,6 +93,7 @@ impl CodeEditorToggle {
             Self::TrailingWhitespace => flags::SHOW_TRAILING_WHITESPACE,
             Self::TrimTrailingWhitespace => flags::TRIM_TRAILING_WHITESPACE_ON_SAVE,
             Self::StickyScroll => flags::STICKY_SCROLL,
+            Self::SideBySideDiff => flags::SIDE_BY_SIDE_DIFF,
         }
     }
 
@@ -97,6 +105,7 @@ impl CodeEditorToggle {
             Self::TrailingWhitespace => *settings.show_trailing_whitespace,
             Self::TrimTrailingWhitespace => *settings.trim_trailing_whitespace_on_save,
             Self::StickyScroll => *settings.sticky_scroll,
+            Self::SideBySideDiff => *settings.side_by_side_diff,
         }
     }
 
@@ -125,6 +134,9 @@ impl CodeEditorToggle {
             ),
             Self::StickyScroll => {
                 report_if_error!(settings.sticky_scroll.toggle_and_save_value(ctx))
+            }
+            Self::SideBySideDiff => {
+                report_if_error!(settings.side_by_side_diff.toggle_and_save_value(ctx))
             }
         }
     }

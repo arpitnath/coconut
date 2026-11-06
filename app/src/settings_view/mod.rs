@@ -449,6 +449,7 @@ pub mod flags {
     pub const SHOW_TRAILING_WHITESPACE: &str = "ShowTrailingWhitespace";
     pub const TRIM_TRAILING_WHITESPACE_ON_SAVE: &str = "TrimTrailingWhitespaceOnSave";
     pub const STICKY_SCROLL: &str = "StickyScroll";
+    pub const SIDE_BY_SIDE_DIFF: &str = "SideBySideDiff";
 }
 
 pub fn init_actions_from_parent_view<T: Action + Clone>(

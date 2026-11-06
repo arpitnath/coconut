@@ -201,6 +201,16 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.git_gutter",
         description: "Whether the code editor marks lines changed since the last commit in the gutter.",
     },
+    side_by_side_diff: SideBySideDiff {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.side_by_side_diff",
+        description: "Whether diff tabs show the old and new file side by side instead of inline.",
+    },
     find_regex: FindRegex {
         type: bool,
         default: false,
