@@ -35,7 +35,7 @@ pub fn initialize_settings_for_tests_with_mode(
         EmacsBindingsSettings, FontSettings, GPUSettings, InputModeSettings, InputSettings,
         LocalControlSettings, NativePreferenceSettings, PaneSettings, SameLinePromptBlockSettings,
         ScrollSettings, SelectionSettings, SshSettings,
-        ThemeSettings, TuiVoiceSettings, VimBannerSettings, init_and_register_user_preferences,
+        ThemeSettings, VimBannerSettings, init_and_register_user_preferences,
     };
     use crate::terminal::BlockListSettings;
     use crate::terminal::general_settings::GeneralSettings;
@@ -106,16 +106,10 @@ pub fn initialize_settings_for_tests_with_mode(
     TerminalSettings::register(app);
     PaneSettings::register(app);
     ThemeSettings::register(app);
-    TuiVoiceSettings::register(app);
     UndoCloseSettings::register(app);
     VimBannerSettings::register(app);
     WindowSettings::register(app);
     CodeSettings::register(app);
     crate::settings::ProjectsSettings::register(app);
     SemanticSelection::register(app);
-
-    app.update(|ctx| {
-        // Add settings models that are backed by secure storage, not user preferences.
-        ctx.add_singleton_model(ai::api_keys::ApiKeyManager::new);
-    });
 }

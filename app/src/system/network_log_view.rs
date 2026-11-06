@@ -10,7 +10,7 @@
 //! place.
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::render::element::VerticalExpansionBehavior;
-use warp_server_client::network_logging::NetworkLogModel;
+use crate::system::network_log::NetworkLogModel;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{ChildView, MouseStateHandle};
 use warpui::text_layout::ClipConfig;

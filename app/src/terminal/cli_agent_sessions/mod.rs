@@ -4,6 +4,7 @@ pub mod listener;
 pub(crate) mod notifications;
 pub(crate) mod plugin_manager;
 pub mod registry;
+pub mod skills;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

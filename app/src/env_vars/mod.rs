@@ -1,39 +1,15 @@
-pub use cloud_object_models::{EnvVar, EnvVarCollection, EnvVarValue};
+pub use code_types::EnvVarValue;
 use itertools::Itertools;
 use warp_util::path::ShellFamily;
 
 #[cfg(test)]
 pub mod view {
     pub mod command_dialog {
-        pub use cloud_object_models::EnvVarSecretCommand;
+        pub use code_types::EnvVarSecretCommand;
     }
 }
 
 use crate::terminal::shell::ShellType;
-
-pub trait EnvVarExt {
-    fn get_initialization_string(&self, shell_type: ShellType) -> String;
-}
-
-impl EnvVarExt for EnvVar {
-    fn get_initialization_string(&self, shell_type: ShellType) -> String {
-        let shell_family = ShellFamily::from(shell_type);
-        let name = shell_family.escape(&self.name);
-        let value = get_init_command_for_env_var(&self.value, shell_family);
-
-        match shell_type {
-            ShellType::Bash | ShellType::Zsh => {
-                format!("export {name}={value};")
-            }
-            ShellType::Fish => {
-                format!("set -x {name} {value};")
-            }
-            ShellType::PowerShell => {
-                format!("$env:{name} = {value};")
-            }
-        }
-    }
-}
 
 fn get_init_command_for_env_var(value: &EnvVarValue, shell_family: ShellFamily) -> String {
     match value {
@@ -45,26 +21,6 @@ fn get_init_command_for_env_var(value: &EnvVarValue, shell_family: ShellFamily) 
         EnvVarValue::Secret(secret) => {
             format!("$({})", secret.get_secret_extraction_command(shell_family))
         }
-    }
-}
-
-pub trait EnvVarCollectionExt {
-    fn export_variables_for_shell(&self, shell_type: ShellType) -> String;
-}
-
-impl EnvVarCollectionExt for EnvVarCollection {
-    fn export_variables_for_shell(&self, shell_type: ShellType) -> String {
-        serialize_variables_for_shell(self.key_value_iter(), shell_type)
-    }
-}
-
-trait EnvVarCollectionKeyValueIter {
-    fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)>;
-}
-
-impl EnvVarCollectionKeyValueIter for EnvVarCollection {
-    fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)> {
-        self.vars.iter().map(|var| (var.name.as_str(), &var.value))
     }
 }
 
