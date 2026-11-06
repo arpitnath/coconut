@@ -1,5 +1,4 @@
 pub mod action;
-mod ai_queries;
 pub(crate) mod async_snapshot_data_source;
 pub mod binding_source;
 pub mod command_palette;
@@ -9,7 +8,6 @@ mod filter_chip_renderer;
 mod palette_styles;
 mod search_bar;
 pub mod search_results_menu;
-pub mod slash_command_menu;
 mod workflows;
 
 pub use data_source::QueryFilter;

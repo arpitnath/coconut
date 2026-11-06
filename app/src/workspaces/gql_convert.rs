@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, bail};
 use ordered_float::OrderedFloat;
@@ -7,7 +6,6 @@ use warp_errors::report_error;
 use warp_graphql::billing::{
     AiAutonomyPolicy as GqlAiAutonomyPolicy, AmbientAgentsPolicy as GqlAmbientAgentsPolicy,
     BillingCycleUsageHistory as GqlBillingCycleUsageHistory, BillingMetadata as GqlBillingMetadata,
-    BonusGrant as GqlBonusGrant, BonusGrantScope as GqlBonusGrantScope,
     ByoApiKeyPolicy as GqlByoApiKeyPolicy, ByoEndpointPolicy as GqlByoEndpointPolicy,
     ChargeUnit as GqlChargeUnit, CodebaseContextPolicy as GqlCodebaseContextPolicy,
     CustomerType as GqlCustomerType, DelinquencyStatus as GqlDelinquencyStatus,
@@ -26,7 +24,6 @@ use warp_graphql::billing::{
     UsageVisibilityGranularity as GqlUsageVisibilityGranularity,
     UsageVisibilityPolicy as GqlUsageVisibilityPolicy, WarpAiPolicy as GqlWarpAiPolicy,
 };
-use warp_graphql::queries::get_conversation_usage as gql_usage;
 use warp_graphql::queries::get_workspaces_metadata_for_user::User as GqlUser;
 use warp_graphql::subscriptions::get_warp_drive_updates::WarpDriveUpdate;
 use warp_graphql::user::{
@@ -35,21 +32,15 @@ use warp_graphql::user::{
 };
 use warp_graphql::workspace::{
     AddonCreditsSettings as GqlAddonCreditsSettings,
-    AdminEnablementSetting as GqlAdminEnablementSetting, AiAutonomyValue as GqlAiAutonomyValue,
-    AiPermissionsSettings as GqlAiPermissionsSettings,
-    ByoEndpointMetadata as GqlByoEndpointMetadata,
-    ByoEndpointModelMetadata as GqlByoEndpointModelMetadata,
-    ByoFirstPartyKey as GqlByoFirstPartyKey,
-    ComputerUseAutonomyValue as GqlComputerUseAutonomyValue, EmailInvite as GqlEmailInvite,
-    FeatureModelChoice, HostEnablementSetting as GqlHostEnablementSetting,
+    AdminEnablementSetting as GqlAdminEnablementSetting,
+    AiPermissionsSettings as GqlAiPermissionsSettings, EmailInvite as GqlEmailInvite,
     InviteLinkDomainRestriction as GqlInviteLinkDomainRestriction,
     MembershipRole as GqlMembershipRole, StringListSettingInfo as GqlStringListSettingInfo,
-    Team as GqlTeam, TeamByoSettings as GqlTeamByoSettings, TeamMember as GqlTeamMember,
+    Team as GqlTeam, TeamMember as GqlTeamMember,
     TeamSettings as GqlTeamSettings, TeamVisibility as GqlTeamVisibility,
     UgcCollectionEnablementSetting as GqlUgcCollectionEnablementSetting, Workspace as GqlWorkspace,
     WorkspaceMember as GqlWorkspaceMember, WorkspaceMemberUsageInfo as GqlWorkspaceMemberUsageInfo,
     WorkspaceSettings as GqlWorkspaceSettings,
-    WriteToPtyAutonomyValue as GqlWriteToPtyAutonomyValue,
 };
 
 use super::team::{
@@ -57,27 +48,19 @@ use super::team::{
 };
 use super::user_workspaces::WorkspacesMetadataResponse;
 use super::workspace::{
-    AIAutonomyPolicy, AddonCreditsSettings, AdminEnablementSetting, AiAutonomySettings,
-    AiPermissionsSettings, AmbientAgentsPolicy, BillingCycleUsageData, BillingCycleUsageEntry,
-    BillingCycleUsageSummary, BillingMetadata, ByoEndpointMetadata, ByoEndpointModelMetadata,
-    ByoFirstPartyKey, CloudConversationStorageSettings, CodebaseContextSettings, CustomerType,
-    DelinquencyStatus, EmailInvite, EnforceableSetting, EnterpriseSecretRegex,
-    HostEnablementSetting, InstanceShape, InviteLinkDomainRestriction, LinkSharingSettings,
-    LlmSettings, MaxPriorCycles, SandboxedAgentSettings, SecretRedactionSettings,
-    SessionSharingPolicy, SharedNotebooksPolicy, SharedWorkflowsPolicy, SplitListSetting,
-    TeamAiAutonomySettings, TeamAiPermissionsSettings, TeamByoSettings, TeamLinkSharingSettings,
+    AIAutonomyPolicy, AddonCreditsSettings, AdminEnablementSetting, AiPermissionsSettings,
+    AmbientAgentsPolicy, BillingCycleUsageData, BillingCycleUsageEntry, BillingCycleUsageSummary,
+    BillingMetadata, CloudConversationStorageSettings, CodebaseContextSettings, CustomerType,
+    DelinquencyStatus, EmailInvite, EnforceableSetting, EnterpriseSecretRegex, InstanceShape,
+    InviteLinkDomainRestriction, LinkSharingSettings, LlmSettings, MaxPriorCycles,
+    SandboxedAgentSettings, SecretRedactionSettings, SessionSharingPolicy, SharedNotebooksPolicy,
+    SharedWorkflowsPolicy, SplitListSetting, TeamAiPermissionsSettings, TeamLinkSharingSettings,
     TeamSandboxedAgentSettings, TeamSecretRedactionSettings, TeamSettings,
     TelemetryDataCollectionPolicy, TelemetrySettings, Tier, UgcCollectionEnablementSetting,
     UgcCollectionSettings, UgcDataCollectionPolicy, UsageBasedPricingPolicy,
     UsageVisibilityGranularity, UsageVisibilityPolicy, WarpAiPolicy, Workspace, WorkspaceMember,
     WorkspaceMemberUsageInfo, WorkspaceSettings, WorkspaceSizePolicy,
 };
-use crate::ai::blocklist::usage::conversation_usage_view::ConversationUsageInfo;
-use crate::ai::execution_profiles::{
-    ActionPermission, ComputerUsePermission, WriteToPtyPermission,
-};
-use crate::ai::llms::ModelsByFeature;
-use crate::ai::{BonusGrant, BonusGrantScope};
 use crate::auth::UserUid;
 use crate::convert_to_server_experiment;
 use crate::server::cloud_objects::listener::ObjectUpdateMessage;
@@ -149,56 +132,6 @@ impl From<GqlManagedByokByoePolicy> for ManagedByokByoePolicy {
     fn from(gql_managed_byok_byoe_policy: GqlManagedByokByoePolicy) -> ManagedByokByoePolicy {
         Self {
             enabled: gql_managed_byok_byoe_policy.enabled,
-        }
-    }
-}
-
-impl From<GqlTeamByoSettings> for TeamByoSettings {
-    fn from(gql_team_byo: GqlTeamByoSettings) -> TeamByoSettings {
-        Self {
-            first_party_enabled: gql_team_byo.first_party_enabled,
-            endpoints_enabled: gql_team_byo.endpoints_enabled,
-            allow_user_keys: gql_team_byo.allow_user_keys,
-            allow_user_endpoints: gql_team_byo.allow_user_endpoints,
-            first_party_keys: gql_team_byo
-                .first_party_keys
-                .into_iter()
-                .map(From::from)
-                .collect(),
-            endpoints: gql_team_byo.endpoints.into_iter().map(From::from).collect(),
-        }
-    }
-}
-
-impl From<GqlByoFirstPartyKey> for ByoFirstPartyKey {
-    fn from(gql_key: GqlByoFirstPartyKey) -> ByoFirstPartyKey {
-        Self {
-            provider: gql_key.provider.into(),
-            credential_uid: gql_key.credential_uid.into_inner(),
-        }
-    }
-}
-
-impl From<GqlByoEndpointMetadata> for ByoEndpointMetadata {
-    fn from(gql_endpoint: GqlByoEndpointMetadata) -> ByoEndpointMetadata {
-        Self {
-            uid: gql_endpoint.uid.into_inner(),
-            name: gql_endpoint.name,
-            enabled: gql_endpoint.enabled,
-            credential_uid: gql_endpoint.credential_uid.into_inner(),
-            models: gql_endpoint.models.into_iter().map(From::from).collect(),
-        }
-    }
-}
-
-impl From<GqlByoEndpointModelMetadata> for ByoEndpointModelMetadata {
-    fn from(gql_model: GqlByoEndpointModelMetadata) -> ByoEndpointModelMetadata {
-        Self {
-            config_key: gql_model.config_key,
-            slug: gql_model.slug,
-            alias: gql_model.alias,
-            display_name: gql_model.display_name,
-            enabled: gql_model.enabled,
         }
     }
 }
@@ -385,39 +318,6 @@ impl From<GqlUgcCollectionEnablementSetting> for UgcCollectionEnablementSetting 
     }
 }
 
-impl From<&gql_usage::ConversationUsage> for ConversationUsageInfo {
-    fn from(gql: &gql_usage::ConversationUsage) -> Self {
-        let usage_metadata =
-            persistence::model::ConversationUsageMetadata::from(&gql.usage_metadata);
-        let total_cost_in_cents = usage_metadata.billed_cost_in_cents();
-        let persistence::model::ConversationUsageMetadata {
-            credits_spent,
-            platform_credits_spent,
-            token_usage: models,
-            tool_usage_metadata: tool,
-            context_window_usage,
-            context_window_segments,
-            ..
-        } = usage_metadata;
-        ConversationUsageInfo {
-            credits_spent,
-            platform_credits_spent,
-            credits_spent_for_last_block: None,
-            tool_calls: tool.total_tool_calls(),
-            models,
-            context_window_usage,
-            context_window_segments,
-            files_changed: tool.apply_file_diff_stats.files_changed,
-            lines_added: tool.apply_file_diff_stats.lines_added,
-            lines_removed: tool.apply_file_diff_stats.lines_removed,
-            commands_executed: tool.run_command_stats.commands_executed,
-            total_cost_in_cents,
-            // The settings usage-history query carries no per-block breakdown.
-            cost_in_cents_for_last_block: None,
-        }
-    }
-}
-
 impl From<GqlAdminEnablementSetting> for AdminEnablementSetting {
     fn from(gql_admin_enablement_setting: GqlAdminEnablementSetting) -> AdminEnablementSetting {
         match gql_admin_enablement_setting {
@@ -438,24 +338,7 @@ impl From<GqlAdminEnablementSetting> for AdminEnablementSetting {
     }
 }
 
-impl From<GqlHostEnablementSetting> for HostEnablementSetting {
-    fn from(gql_host_enablement_setting: GqlHostEnablementSetting) -> HostEnablementSetting {
-        match gql_host_enablement_setting {
-            GqlHostEnablementSetting::Enforce => HostEnablementSetting::Enforce,
-            GqlHostEnablementSetting::RespectUserSetting => {
-                HostEnablementSetting::RespectUserSetting
-            }
-            GqlHostEnablementSetting::Other(value) => {
-                report_error!(
-                    "Invalid HostEnablementSetting. Make sure to update client GraphQL types!",
-                    extra: { "value" => %value },
-                    warp_errors::ReportErrorLogMode::OncePerRun
-                );
-                HostEnablementSetting::RespectUserSetting
-            }
-        }
-    }
-}
+
 impl From<&GqlAiPermissionsSettings> for AiPermissionsSettings {
     fn from(gql_ai_permissions_settings: &GqlAiPermissionsSettings) -> AiPermissionsSettings {
         Self {
@@ -793,65 +676,6 @@ impl From<GqlDelinquencyStatus> for DelinquencyStatus {
     }
 }
 
-fn bonus_grant_scope_from_gql(
-    scope: GqlBonusGrantScope,
-    workspace_uid: Option<WorkspaceUid>,
-) -> BonusGrantScope {
-    match (scope, workspace_uid) {
-        (GqlBonusGrantScope::User, _) => BonusGrantScope::User,
-        (GqlBonusGrantScope::Team, Some(uid)) => BonusGrantScope::Team(uid),
-        (GqlBonusGrantScope::Workspace, Some(uid)) => BonusGrantScope::Workspace(uid),
-        // A team/workspace-scoped grant is always fetched under a workspace, so a
-        // missing uid means an unexpected server shape; fall back to user scope.
-        (GqlBonusGrantScope::Team | GqlBonusGrantScope::Workspace, None) => {
-            report_error!(
-                anyhow!(
-                    "Team/Workspace-scoped bonus grant fetched without a workspace uid; treating as user scope"
-                ),
-                warp_errors::ReportErrorLogMode::OncePerRun
-            );
-            BonusGrantScope::User
-        }
-        // Unknown scope from a newer server: preserve the pre-scope behavior by
-        // attributing it to the workspace it was fetched under when available.
-        (GqlBonusGrantScope::Other, Some(uid)) => BonusGrantScope::Workspace(uid),
-        (GqlBonusGrantScope::Other, None) => BonusGrantScope::User,
-    }
-}
-
-impl BonusGrant {
-    pub fn from_gql_user_bonus_grant(bonus_grant: GqlBonusGrant) -> Self {
-        Self::from_gql_bonus_grant(bonus_grant, None)
-    }
-
-    pub fn from_gql_workspace_or_team_bonus_grant(
-        bonus_grant: GqlBonusGrant,
-        workspace_uid: WorkspaceUid,
-    ) -> Self {
-        Self::from_gql_bonus_grant(bonus_grant, Some(workspace_uid))
-    }
-
-    fn from_gql_bonus_grant(
-        bonus_grant: GqlBonusGrant,
-        workspace_uid: Option<WorkspaceUid>,
-    ) -> Self {
-        let scope = bonus_grant_scope_from_gql(bonus_grant.scope, workspace_uid);
-        Self {
-            created_at: bonus_grant.created_at.utc(),
-            cost_cents: bonus_grant.cost_cents,
-            expiration: bonus_grant.expiration.map(|exp| exp.utc()),
-            grant_type: bonus_grant.grant_type,
-            reason: bonus_grant.reason,
-            user_facing_message: bonus_grant.user_facing_message,
-            request_credits_granted: bonus_grant.request_credits_granted,
-            request_credits_remaining: bonus_grant.request_credits_remaining,
-            usage_cents_granted: bonus_grant.usage_cents_granted,
-            usage_cents_remaining: bonus_grant.usage_cents_remaining,
-            scope,
-        }
-    }
-}
-
 impl From<GqlBillingMetadata> for BillingMetadata {
     fn from(gql_billing_metadata: GqlBillingMetadata) -> BillingMetadata {
         Self {
@@ -902,63 +726,6 @@ impl TryFrom<&BillingMetadata> for StripeSubscriptionPlan {
     }
 }
 
-fn convert_gql_ai_autonomy_value_to_action_permission(
-    gql_ai_autonomy_value: GqlAiAutonomyValue,
-) -> Option<ActionPermission> {
-    match gql_ai_autonomy_value {
-        GqlAiAutonomyValue::AgentDecides => Some(ActionPermission::AgentDecides),
-        GqlAiAutonomyValue::AlwaysAllow => Some(ActionPermission::AlwaysAllow),
-        GqlAiAutonomyValue::AlwaysAsk => Some(ActionPermission::AlwaysAsk),
-        GqlAiAutonomyValue::RespectUserSetting => None,
-        GqlAiAutonomyValue::Other(value) => {
-            report_error!(
-                "Invalid AiAutonomyValue. Make sure to update client GraphQL types!",
-                extra: { "value" => %value },
-                warp_errors::ReportErrorLogMode::OncePerRun
-            );
-            None
-        }
-    }
-}
-
-fn convert_gql_write_to_pty_autonomy_value_to_write_to_pty_permission(
-    gql_write_to_pty_autonomy_value: GqlWriteToPtyAutonomyValue,
-) -> Option<WriteToPtyPermission> {
-    match gql_write_to_pty_autonomy_value {
-        GqlWriteToPtyAutonomyValue::AlwaysAllow => Some(WriteToPtyPermission::AlwaysAllow),
-        GqlWriteToPtyAutonomyValue::AlwaysAsk => Some(WriteToPtyPermission::AlwaysAsk),
-        GqlWriteToPtyAutonomyValue::AskOnFirstWrite => Some(WriteToPtyPermission::AskOnFirstWrite),
-        GqlWriteToPtyAutonomyValue::RespectUserSetting => None,
-        GqlWriteToPtyAutonomyValue::Other(value) => {
-            report_error!(
-                "Invalid WriteToPtyAutonomyValue. Make sure to update client GraphQL types!",
-                extra: { "value" => %value },
-                warp_errors::ReportErrorLogMode::OncePerRun
-            );
-            None
-        }
-    }
-}
-
-fn convert_gql_computer_use_autonomy_value_to_computer_use_permission(
-    gql_computer_use_autonomy_value: GqlComputerUseAutonomyValue,
-) -> Option<ComputerUsePermission> {
-    match gql_computer_use_autonomy_value {
-        GqlComputerUseAutonomyValue::Never => Some(ComputerUsePermission::Never),
-        GqlComputerUseAutonomyValue::AlwaysAsk => Some(ComputerUsePermission::AlwaysAsk),
-        GqlComputerUseAutonomyValue::AlwaysAllow => Some(ComputerUsePermission::AlwaysAllow),
-        GqlComputerUseAutonomyValue::RespectUserSetting => None,
-        GqlComputerUseAutonomyValue::Other(value) => {
-            report_error!(
-                "Invalid ComputerUseAutonomyValue. Make sure to update client GraphQL types!",
-                extra: { "value" => %value },
-                warp_errors::ReportErrorLogMode::OncePerRun
-            );
-            None
-        }
-    }
-}
-
 pub(crate) trait ToAgentModeCommandExecutionPredicates {
     fn to_predicates(self) -> Vec<AgentModeCommandExecutionPredicate>;
 }
@@ -981,65 +748,10 @@ impl ToAgentModeCommandExecutionPredicates for Vec<String> {
     }
 }
 
-pub(crate) trait ToPathBufs {
-    fn to_path_bufs(self) -> Vec<PathBuf>;
-}
-
-impl ToPathBufs for Vec<String> {
-    fn to_path_bufs(self) -> Vec<PathBuf> {
-        self.into_iter().map(PathBuf::from).collect()
-    }
-}
-impl From<warp_graphql::workspace::LlmModelHost> for crate::ai::llms::LLMModelHost {
-    fn from(gql_host: warp_graphql::workspace::LlmModelHost) -> Self {
-        use warp_graphql::workspace::LlmModelHost as GqlLlmModelHost;
-        match gql_host {
-            GqlLlmModelHost::DirectApi => Self::DirectApi,
-            GqlLlmModelHost::AwsBedrock => Self::AwsBedrock,
-            GqlLlmModelHost::CustomEndpoint => Self::CustomEndpoint,
-            GqlLlmModelHost::GeminiEnterprise => Self::GeminiEnterprise,
-            GqlLlmModelHost::Other(value) => {
-                log::warn!(
-                    "Unknown LlmModelHost '{value}'. Make sure to update client GraphQL types!"
-                );
-                Self::Unknown
-            }
-        }
-    }
-}
-
-impl From<warp_graphql::workspace::LlmHostSettings> for super::workspace::LlmHostSettings {
-    fn from(gql_settings: warp_graphql::workspace::LlmHostSettings) -> Self {
-        Self {
-            enabled: gql_settings.enabled,
-            enablement_setting: gql_settings
-                .enablement_setting
-                .map(Into::into)
-                .unwrap_or_default(),
-            gcp_audience: gql_settings.gcp_audience,
-            gcp_sa_email: gql_settings.gcp_sa_email,
-        }
-    }
-}
-
 impl From<warp_graphql::workspace::LlmSettings> for LlmSettings {
     fn from(gql_settings: warp_graphql::workspace::LlmSettings) -> Self {
-        let mut host_configs = std::collections::HashMap::new();
-        for entry in gql_settings.host_configs {
-            let host: crate::ai::llms::LLMModelHost = entry.host.into();
-            if host_configs
-                .insert(host.clone(), entry.settings.into())
-                .is_some()
-            {
-                log::warn!(
-                    "Duplicate LLMModelHost entry for {:?}, using latest value",
-                    host
-                );
-            }
-        }
         Self {
             enabled: gql_settings.enabled,
-            host_configs,
         }
     }
 }
@@ -1048,7 +760,6 @@ impl From<GqlWorkspaceSettings> for WorkspaceSettings {
     fn from(gql_workspace_settings: GqlWorkspaceSettings) -> WorkspaceSettings {
         Self {
             llm_settings: gql_workspace_settings.llm_settings.into(),
-            team_byo: gql_workspace_settings.team_byo.map(From::from),
             telemetry_settings: TelemetrySettings {
                 force_enabled: gql_workspace_settings.telemetry_settings.force_enabled,
             },
@@ -1095,40 +806,6 @@ impl From<GqlWorkspaceSettings> for WorkspaceSettings {
             },
             is_invite_link_enabled: gql_workspace_settings.is_invite_link_enabled,
             is_discoverable: gql_workspace_settings.is_discoverable,
-            ai_autonomy_settings: AiAutonomySettings {
-                apply_code_diffs_setting: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .apply_code_diffs_setting
-                    .and_then(convert_gql_ai_autonomy_value_to_action_permission),
-                read_files_setting: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .read_files_setting
-                    .and_then(convert_gql_ai_autonomy_value_to_action_permission),
-                read_files_allowlist: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .read_files_allowlist
-                    .map(|allowlist| allowlist.to_path_bufs()),
-                execute_commands_setting: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .execute_commands_setting
-                    .and_then(convert_gql_ai_autonomy_value_to_action_permission),
-                execute_commands_allowlist: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .execute_commands_allowlist
-                    .map(|allowlist| allowlist.to_predicates()),
-                execute_commands_denylist: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .execute_commands_denylist
-                    .map(|denylist| denylist.to_predicates()),
-                write_to_pty_setting: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .write_to_pty_setting
-                    .and_then(convert_gql_write_to_pty_autonomy_value_to_write_to_pty_permission),
-                computer_use_setting: gql_workspace_settings
-                    .ai_autonomy_settings
-                    .computer_use_setting
-                    .and_then(convert_gql_computer_use_autonomy_value_to_computer_use_permission),
-            },
             usage_based_pricing_settings: UsageBasedPricingSettings {
                 enabled: gql_workspace_settings.usage_based_pricing_settings.enabled,
                 max_monthly_spend_cents: gql_workspace_settings
@@ -1248,71 +925,6 @@ impl From<GqlTeamSettings> for TeamSettings {
                     ),
                 },
             },
-            ai_autonomy: TeamAiAutonomySettings {
-                apply_code_diffs: EnforceableSetting {
-                    value: convert_gql_ai_autonomy_value_to_action_permission(
-                        gql_team_settings.ai_autonomy.apply_code_diffs.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .apply_code_diffs
-                        .is_enforced_by_workspace,
-                },
-                read_files: EnforceableSetting {
-                    value: convert_gql_ai_autonomy_value_to_action_permission(
-                        gql_team_settings.ai_autonomy.read_files.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .read_files
-                        .is_enforced_by_workspace,
-                },
-                create_plans: EnforceableSetting {
-                    value: convert_gql_ai_autonomy_value_to_action_permission(
-                        gql_team_settings.ai_autonomy.create_plans.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .create_plans
-                        .is_enforced_by_workspace,
-                },
-                execute_commands: EnforceableSetting {
-                    value: convert_gql_ai_autonomy_value_to_action_permission(
-                        gql_team_settings.ai_autonomy.execute_commands.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .execute_commands
-                        .is_enforced_by_workspace,
-                },
-                write_to_pty: EnforceableSetting {
-                    value: convert_gql_write_to_pty_autonomy_value_to_write_to_pty_permission(
-                        gql_team_settings.ai_autonomy.write_to_pty.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .write_to_pty
-                        .is_enforced_by_workspace,
-                },
-                computer_use: EnforceableSetting {
-                    value: convert_gql_computer_use_autonomy_value_to_computer_use_permission(
-                        gql_team_settings.ai_autonomy.computer_use.value,
-                    ),
-                    is_enforced_by_workspace: gql_team_settings
-                        .ai_autonomy
-                        .computer_use
-                        .is_enforced_by_workspace,
-                },
-                read_files_allowlist: split_string_list(
-                    gql_team_settings.ai_autonomy.read_files_allowlist,
-                ),
-                execute_commands_allowlist: split_string_list(
-                    gql_team_settings.ai_autonomy.execute_commands_allowlist,
-                ),
-                execute_commands_denylist: split_string_list(
-                    gql_team_settings.ai_autonomy.execute_commands_denylist,
-                ),
-            },
             link_sharing: TeamLinkSharingSettings {
                 anyone_with_link_sharing_enabled: EnforceableSetting {
                     value: gql_team_settings
@@ -1371,7 +983,6 @@ impl From<GqlTeamSettings> for TeamSettings {
                 .ambient_agent_settings
                 .as_ref()
                 .and_then(|s| s.default_host_slug.clone()),
-            team_byo: gql_team_settings.team_byo.map(From::from),
         }
     }
 }
@@ -1386,16 +997,6 @@ impl From<GqlTeamSettings> for TeamSettings {
 /// unit-testable without constructing a full `GqlWorkspace`.
 pub(crate) fn team_settings_from_gql(team_settings: GqlTeamSettings) -> TeamSettings {
     team_settings.into()
-}
-
-fn feature_model_choice_from_gql(choice: FeatureModelChoice) -> ModelsByFeature {
-    choice.try_into().unwrap_or_else(|e: anyhow::Error| {
-        report_error!(
-            e.context("Failed to convert FeatureModelChoice from server"),
-            ReportErrorLogMode::OncePerRun
-        );
-        ModelsByFeature::default()
-    })
 }
 
 pub(crate) fn team_pending_email_invites_from_gql(
@@ -1441,7 +1042,6 @@ impl Team {
             // Team-effective settings come from the team payload, not from a
             // clone of the workspace settings.
             settings: team_settings_from_gql(gql_team.settings),
-            feature_model_choice: feature_model_choice_from_gql(gql_team.feature_model_choice),
             is_eligible_for_discovery: gql_workspace.is_eligible_for_discovery,
             has_billing_history: gql_workspace.has_billing_history,
             visibility: gql_team.visibility.into(),
@@ -1484,9 +1084,6 @@ impl From<GqlWorkspace> for Workspace {
                 .map(convert_billing_cycle_usage),
             has_billing_history: gql_workspace.has_billing_history,
             settings: gql_workspace.settings.clone().into(),
-            feature_model_choice: feature_model_choice_from_gql(
-                gql_workspace.feature_model_choice.clone(),
-            ),
             invite_link_domain_restrictions: gql_workspace
                 .invite_link_domain_restrictions
                 .clone()
@@ -1566,7 +1163,6 @@ pub fn workspaces_metadata_response_from_gql(
         workspaces,
         joinable_teams,
         experiments,
-        ai_credit_availability: Some(gql_user.ai_credit_availability.into()),
         user_tier,
     }
 }

@@ -65,15 +65,6 @@ impl AgentInputFooter {
                     ctx.emit(AgentInputFooterEvent::OpenCodeReview);
                     ctx.notify();
                 }
-                PromptDisplayChipEvent::OpenAIDocument {
-                    document_id,
-                    document_version,
-                } => {
-                    ctx.emit(AgentInputFooterEvent::OpenAIDocument {
-                        document_id: *document_id,
-                        document_version: *document_version,
-                    });
-                }
                 _ => {
                     ctx.notify();
                 }
@@ -113,69 +104,18 @@ impl AgentInputFooter {
         model: &ModelHandle<PromptType>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let new_left_chips = model
-            .as_ref(ctx)
-            .agent_view_left_chips(ctx)
-            .into_iter()
-            .filter(|chip_result| chip_result.value().is_some())
-            .collect::<Vec<ChipResult>>();
-        let new_right_chips = model
-            .as_ref(ctx)
-            .agent_view_right_chips(ctx)
-            .into_iter()
-            .filter(|chip_result| chip_result.value().is_some())
-            .collect::<Vec<ChipResult>>();
-        let new_chips = model
-            .as_ref(ctx)
-            .agent_view_chips(ctx)
-            .into_iter()
-            .filter(|chip| chip.value().is_some())
-            .collect::<Vec<ChipResult>>();
-        let git_line_changes_info = git_line_changes_from_chips(&new_chips);
-
-        let should_update_left =
-            Self::check_if_chip_values_have_changed(&self.left_display_chips, &new_left_chips, ctx);
-        let should_update_right = Self::check_if_chip_values_have_changed(
-            &self.right_display_chips,
-            &new_right_chips,
-            ctx,
-        );
-
-        if should_update_left {
-            self.left_display_chips =
-                self.create_display_chips(&new_left_chips, git_line_changes_info.clone(), ctx);
-        } else {
-            Self::update_existing_display_chips(
-                &self.left_display_chips,
-                git_line_changes_info.clone(),
-                ctx,
-            );
-        }
-
-        if should_update_right {
-            self.right_display_chips =
-                self.create_display_chips(&new_right_chips, git_line_changes_info.clone(), ctx);
-        } else {
-            Self::update_existing_display_chips(
-                &self.right_display_chips,
-                git_line_changes_info.clone(),
-                ctx,
-            );
-        }
-
-        // Build display chips for the CLI agent footer separately.
-        // The CLI selection may include chips not present in the agent view selection.
         let new_cli_chips = model
             .as_ref(ctx)
             .cli_agent_chips(ctx)
             .into_iter()
             .filter(|chip_result| chip_result.value().is_some())
             .collect::<Vec<ChipResult>>();
+        let git_line_changes_info = git_line_changes_from_chips(&new_cli_chips);
         let should_update_cli =
             Self::check_if_chip_values_have_changed(&self.cli_display_chips, &new_cli_chips, ctx);
         if should_update_cli {
             self.cli_display_chips =
-                self.create_display_chips(&new_cli_chips, git_line_changes_info.clone(), ctx);
+                self.create_display_chips(&new_cli_chips, git_line_changes_info, ctx);
         } else {
             Self::update_existing_display_chips(
                 &self.cli_display_chips,

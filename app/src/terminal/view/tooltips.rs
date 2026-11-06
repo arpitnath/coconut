@@ -105,16 +105,11 @@ impl TerminalView {
     ) {
         let mut element_id = "terminal_view:first_cell_in_link".to_string();
         let mut links = vec![];
-        let mut is_agent_conversation = false;
 
         if let Some(open_secret_tooltip) = &self.open_secret_tool_tip {
             match open_secret_tooltip {
-                SecretTooltip::Grid {
-                    tooltip,
-                    is_agent_mode,
-                } => {
+                SecretTooltip::Grid { tooltip } => {
                     let handle = *tooltip;
-                    is_agent_conversation = *is_agent_mode;
 
                     // Position the tooltip above the first cell in the secret.
                     element_id = format!(
@@ -153,48 +148,6 @@ impl TerminalView {
                     links.push(GridTooltipLink {
                         text: "Copy secret".to_string(),
                         action: TerminalAction::CopyGridSecret(handle),
-                        mouse_state: self.mouse_states.copy_secrets_tooltip.clone(),
-                        detail: None,
-                    });
-                }
-                SecretTooltip::RichContent {
-                    tooltip,
-                    is_agent_mode,
-                } => {
-                    let tooltip_info = tooltip;
-                    // Position the tooltip above the first cell in the secret.
-                    element_id = tooltip_info.position_id.to_owned();
-                    is_agent_conversation = *is_agent_mode;
-
-                    if matches!(get_secret_obfuscation_mode(app), ObfuscateSecrets::Yes) {
-                        let is_obfuscated = tooltip_info.is_obfuscated;
-
-                        if is_obfuscated {
-                            links.push(GridTooltipLink {
-                                text: "Reveal secret".to_string(),
-                                action: TerminalAction::ToggleRichContentSecret {
-                                    rich_content_tooltip_info: tooltip_info.clone(),
-                                    show_secret: true,
-                                },
-                                mouse_state: self.mouse_states.toggle_secrets_tooltip.clone(),
-                                detail: None,
-                            });
-                        } else {
-                            links.push(GridTooltipLink {
-                                text: "Hide secret".to_string(),
-                                action: TerminalAction::ToggleRichContentSecret {
-                                    rich_content_tooltip_info: tooltip_info.clone(),
-                                    show_secret: false,
-                                },
-                                mouse_state: self.mouse_states.toggle_secrets_tooltip.clone(),
-                                detail: None,
-                            })
-                        }
-                    }
-
-                    links.push(GridTooltipLink {
-                        text: "Copy secret".to_string(),
-                        action: TerminalAction::CopyRichContentSecret(tooltip_info.clone()),
                         mouse_state: self.mouse_states.copy_secrets_tooltip.clone(),
                         detail: None,
                     });
@@ -296,20 +249,15 @@ impl TerminalView {
                         .secret_from_handle(tooltip)
                         .map(|secret| secret.secret_level())
                 }
-                SecretTooltip::RichContent { tooltip, .. } => Some(tooltip.secret_level),
             }
         });
 
         let redaction = match (
             self.open_secret_tool_tip.is_some(),
             secret_redaction.should_redact_secret(),
-            is_agent_conversation,
         ) {
-            (true, true, true) => TooltipRedaction::SecretNotSentToLLMMessaging { secret_level },
-            (true, true, false) => {
-                TooltipRedaction::SecretWillNotBeSentToLLMMessaging { secret_level }
-            }
-            (_, _, _) => TooltipRedaction::NoRedaction,
+            (true, true) => TooltipRedaction::Secret { secret_level },
+            (_, _) => TooltipRedaction::NoRedaction,
         };
         stack.add_positioned_overlay_child(
             render_tooltip(links, redaction, appearance, app),

@@ -20,9 +20,6 @@ use super::workspace::{
     AdminEnablementSetting, EnterpriseSecretRegex, UgcCollectionEnablementSetting, Workspace,
     WorkspaceUid,
 };
-use crate::ai::credit_availability::AICreditAvailability;
-use crate::ai::llms::{AvailableLLMs, MODELS_BY_FEATURE_CACHE_KEY, ModelsByFeature};
-use crate::ai::request_usage_model::AIRequestUsageModel;
 use crate::auth::{AuthStateProvider, UserUid};
 use crate::channel::ChannelState;
 use crate::cloud_object::model::persistence::CloudModel;
@@ -37,14 +34,12 @@ use crate::server::server_api::{team::MockTeamClient, workspace::MockWorkspaceCl
 use crate::settings::PrivacySettings;
 #[cfg(test)]
 use crate::workspaces::workspace::{
-    AIAutonomyPolicy, AiAutonomySettings, BillingMetadata, CustomerType, SplitListSetting,
+    AIAutonomyPolicy, BillingMetadata, CustomerType, SplitListSetting,
     WorkspaceMember, WorkspaceSettings,
 };
 use crate::workspaces::workspace::{AiOverages, UsageBasedPricingSettings, UserTier};
 pub(crate) mod billing_workspace_settings;
 pub(crate) mod team_workspace_settings;
-#[cfg(not(target_family = "wasm"))]
-pub(crate) use team_workspace_settings::GeminiEnterpriseBackgroundHost;
 pub(crate) use team_workspace_settings::TeamContextForOperationResolver;
 #[cfg(test)]
 pub(crate) use team_workspace_settings::TeamlessScopeForTest;
@@ -129,10 +124,6 @@ pub struct UserWorkspaces {
     /// The user-level plan terms from the latest workspaces-metadata response; the fallback for
     /// users whose only workspace is the server's placeholder filtered out of `workspaces`.
     user_tier: UserTier,
-    /// The model catalog to fall back to when no current workspace exists: before login, or
-    /// for a logged-in user whose only workspace is the server's placeholder, which is
-    /// filtered out of `workspaces`.
-    workspaceless_models_by_feature: Option<ModelsByFeature>,
     team_client: Arc<dyn TeamClient>,
     workspace_client: Arc<dyn WorkspaceClient>,
 }
@@ -146,9 +137,6 @@ pub struct WorkspacesMetadataResponse {
     pub joinable_teams: Vec<DiscoverableTeam>,
     /// The list of experiments applicable to the user.
     pub experiments: Option<Vec<ServerExperiment>>,
-    /// The server-authoritative AI credit availability decision, piggybacked
-    /// on the metadata query so every refresh keeps the shared state fresh.
-    pub ai_credit_availability: Option<AICreditAvailability>,
     /// The user-level plan terms; the teamless fallback (see
     /// [`UserWorkspaces::purchase_policy`] and [`UserWorkspaces::charge_unit`]).
     pub user_tier: UserTier,
@@ -192,7 +180,6 @@ impl UserWorkspaces {
             window_team_uids: Default::default(),
             joinable_teams: Default::default(),
             user_tier: Default::default(),
-            workspaceless_models_by_feature: None,
             team_client,
             workspace_client,
         }
@@ -226,31 +213,11 @@ impl UserWorkspaces {
             window_team_uids: Default::default(),
             joinable_teams: Default::default(),
             user_tier: Default::default(),
-            workspaceless_models_by_feature: None,
             team_client,
             workspace_client,
         };
 
-        // One-release migration: moving feature_model_choices off of `LLMPreferences` to `Workspace`.
-        // This means that on the first time the user opens a version of warp without a
-        // Workspace.feature_model_choice saved in their sqlite db, we can fall back to reading feature
-        // model choices from the old LLMPreferences cache.
-        // TODO: delete once it's safe to assume every client has fetched at least once since
-        // this migration shipped.
-        if me
-            .current_workspace()
-            .is_some_and(|workspace| workspace.feature_model_choice == ModelsByFeature::default())
-            && let Some(legacy_catalog) = migrate_legacy_feature_model_choices_cache(ctx)
-            && let Some(workspace) = me.current_workspace_mut()
-        {
-            workspace.feature_model_choice = legacy_catalog;
-        }
-
         me
-    }
-
-    pub(crate) fn set_workspaceless_models_by_feature(&mut self, models: ModelsByFeature) {
-        self.workspaceless_models_by_feature = Some(models);
     }
 
     pub fn upgrade_link(user_id: UserUid) -> String {
@@ -863,12 +830,6 @@ impl UserWorkspaces {
                 if let Some(pricing_info) = response.pricing_info {
                     PricingInfoModel::handle(ctx).update(ctx, |model, ctx| {
                         model.update_pricing_info(pricing_info, ctx);
-                    });
-                }
-
-                if let Some(availability) = response.metadata.ai_credit_availability {
-                    AIRequestUsageModel::handle(ctx).update(ctx, |usage_model, ctx| {
-                        usage_model.apply_server_availability(Ok(availability), ctx);
                     });
                 }
 
@@ -1644,18 +1605,6 @@ impl UserWorkspaces {
 }
 
 #[cfg(test)]
-fn split_test_list(values: Option<Vec<String>>) -> SplitListSetting<String> {
-    match values {
-        Some(values) => SplitListSetting {
-            team_entries: values.clone(),
-            values,
-            ..Default::default()
-        },
-        None => Default::default(),
-    }
-}
-
-#[cfg(test)]
 impl UserWorkspaces {
     /// Creates a test workspace with a team and sets it as the current workspace.
     /// Returns the workspace UID and admin UID for use in tests.
@@ -1680,7 +1629,6 @@ impl UserWorkspaces {
                 pending_email_invites: vec![],
                 invite_link_domain_restrictions: vec![],
                 stripe_customer_id: None,
-                feature_model_choice: Default::default(),
                 is_eligible_for_discovery: false,
                 has_billing_history: false,
                 visibility: TeamVisibility::Open,
@@ -1705,7 +1653,6 @@ impl UserWorkspaces {
             billing_cycle_usage: None,
             has_billing_history: false,
             settings: workspace_settings,
-            feature_model_choice: Default::default(),
             invite_link_domain_restrictions: vec![],
             pending_email_invites: vec![],
             is_eligible_for_discovery: false,
@@ -1755,75 +1702,6 @@ impl UserWorkspaces {
             ctx,
         );
     }
-
-    pub fn update_ai_autonomy_settings<F>(&mut self, f: F, ctx: &mut ModelContext<Self>)
-    where
-        F: FnOnce(&mut AiAutonomySettings),
-    {
-        self.update_current_workspace(
-            |workspace| {
-                f(&mut workspace.settings.ai_autonomy_settings);
-                let settings = &workspace.settings.ai_autonomy_settings;
-                let team_settings = &mut workspace
-                    .teams
-                    .first_mut()
-                    .expect("test workspace should have a team")
-                    .settings
-                    .ai_autonomy;
-                team_settings.apply_code_diffs.value = settings.apply_code_diffs_setting;
-                team_settings.read_files.value = settings.read_files_setting;
-                team_settings.execute_commands.value = settings.execute_commands_setting;
-                team_settings.write_to_pty.value = settings.write_to_pty_setting;
-                team_settings.computer_use.value = settings.computer_use_setting;
-                team_settings.read_files_allowlist =
-                    split_test_list(settings.read_files_allowlist.as_ref().map(|items| {
-                        items
-                            .iter()
-                            .map(|path| path.display().to_string())
-                            .collect()
-                    }));
-                team_settings.execute_commands_allowlist = split_test_list(
-                    settings
-                        .execute_commands_allowlist
-                        .as_ref()
-                        .map(|items| items.iter().map(ToString::to_string).collect()),
-                );
-                team_settings.execute_commands_denylist = split_test_list(
-                    settings
-                        .execute_commands_denylist
-                        .as_ref()
-                        .map(|items| items.iter().map(ToString::to_string).collect()),
-                );
-            },
-            ctx,
-        );
-    }
-}
-
-/// Reads the legacy, pre-team-keyed model catalog cache (`MODELS_BY_FEATURE_CACHE_KEY`), for
-/// the one-release migration in [`UserWorkspaces::new`]. Understands both real shapes an older
-/// client could have written: the (more recent) single `ModelsByFeature`, and (older still) a
-/// bare `AvailableLLMs`, which becomes the `agent_mode` field.
-fn migrate_legacy_feature_model_choices_cache(app: &mut AppContext) -> Option<ModelsByFeature> {
-    let value = app
-        .private_user_preferences()
-        .read_value(MODELS_BY_FEATURE_CACHE_KEY)
-        .ok()
-        .flatten()?;
-
-    match serde_json::from_str::<ModelsByFeature>(&value) {
-        Ok(models) => Some(models),
-        Err(e1) => match serde_json::from_str::<AvailableLLMs>(&value) {
-            Ok(agent_mode) => Some(ModelsByFeature {
-                agent_mode,
-                ..Default::default()
-            }),
-            Err(e2) => {
-                log::warn!("Failed to deserialize legacy cached LLMs: {e1}\n{e2}");
-                None
-            }
-        },
-    }
 }
 
 impl Entity for UserWorkspaces {
@@ -1832,7 +1710,3 @@ impl Entity for UserWorkspaces {
 
 /// Mark UserWorkspaces as global application state.
 impl SingletonEntity for UserWorkspaces {}
-
-#[cfg(test)]
-#[path = "user_workspaces_tests.rs"]
-mod user_workspaces_tests;

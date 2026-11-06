@@ -246,7 +246,6 @@ pub fn canonical_directory_key(path: &Path) -> String {
     PartialEq,
     Eq,
     schemars::JsonSchema,
-    settings_value::SettingsValue,
 )]
 #[schemars(
     description = "Configuration for the header toolbar chips in the vertical tab panel header.",
@@ -256,9 +255,70 @@ pub enum HeaderToolbarChipSelection {
     #[default]
     Default,
     Custom {
+        #[serde(deserialize_with = "deserialize_known_header_toolbar_items")]
         left: Vec<super::header_toolbar_item::HeaderToolbarItemKind>,
+        #[serde(deserialize_with = "deserialize_known_header_toolbar_items")]
         right: Vec<super::header_toolbar_item::HeaderToolbarItemKind>,
     },
+}
+
+/// Drops toolbar items that no longer exist (e.g. a persisted `AgentManagement`) so a saved
+/// custom layout keeps loading instead of failing as a whole.
+fn deserialize_known_header_toolbar_items<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<super::header_toolbar_item::HeaderToolbarItemKind>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum MaybeKnown {
+        Known(super::header_toolbar_item::HeaderToolbarItemKind),
+        Unknown(serde::de::IgnoredAny),
+    }
+    let items = <Vec<MaybeKnown> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| match item {
+            MaybeKnown::Known(kind) => Some(kind),
+            MaybeKnown::Unknown(_) => None,
+        })
+        .collect())
+}
+
+fn known_header_toolbar_items_from_file_value(
+    value: &serde_json::Value,
+) -> Option<Vec<super::header_toolbar_item::HeaderToolbarItemKind>> {
+    use settings_value::SettingsValue as _;
+    Some(
+        value
+            .as_array()?
+            .iter()
+            .filter_map(super::header_toolbar_item::HeaderToolbarItemKind::from_file_value)
+            .collect(),
+    )
+}
+
+impl settings_value::SettingsValue for HeaderToolbarChipSelection {
+    fn to_file_value(&self) -> serde_json::Value {
+        match self {
+            Self::Default => serde_json::Value::String("default".to_string()),
+            Self::Custom { left, right } => serde_json::json!({
+                "custom": { "left": left.to_file_value(), "right": right.to_file_value() }
+            }),
+        }
+    }
+
+    fn from_file_value(value: &serde_json::Value) -> Option<Self> {
+        match value {
+            serde_json::Value::String(s) if s == "default" => Some(Self::Default),
+            serde_json::Value::Object(obj) => {
+                let custom = obj.get("custom")?.as_object()?;
+                Some(Self::Custom {
+                    left: known_header_toolbar_items_from_file_value(custom.get("left")?)?,
+                    right: known_header_toolbar_items_from_file_value(custom.get("right")?)?,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl HeaderToolbarChipSelection {

@@ -7,7 +7,6 @@
 use base64::Engine;
 use warpui::clipboard::{ClipboardContent, ImageData};
 
-use crate::ai::agent::ImageContext;
 use crate::terminal::view::agent_input_footer::{
     AgentInputFooter, AgentInputFooterEvent,
 };
@@ -46,7 +45,6 @@ use warpui::{
 };
 
 use super::{RichContentInsertionPosition, TerminalAction, TerminalView};
-use crate::ai::blocklist::block::cli_controller::CLISubagentEvent;
 use crate::cmd_or_ctrl_shift;
 use crate::code_review::diff_state::GitDeltaPreference;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
@@ -191,19 +189,6 @@ impl TerminalView {
                 me.maybe_show_use_agent_footer_in_blocklist(ctx);
             }
         });
-
-        ctx.subscribe_to_model(
-            &self.cli_subagent_controller,
-            |me, _, event, ctx| match event {
-                CLISubagentEvent::SpawnedSubagent { .. } => {
-                    me.hide_use_agent_footer_in_blocklist(ctx);
-                }
-                CLISubagentEvent::UpdatedControl { .. } => {
-                    me.maybe_show_use_agent_footer_in_blocklist(ctx);
-                }
-                _ => (),
-            },
-        );
     }
 
     fn handle_use_agent_footer_event(
@@ -245,9 +230,7 @@ impl TerminalView {
             UseAgentToolbarEvent::StartRemoteControl { scrollback_type } => {
                 self.auto_stop_sharing_on_cli_end =
                     *scrollback_type == SharedSessionScrollbackType::None;
-                let source = SharedSessionSource::user(
-                    self.active_conversation_task_id(ctx).map(|t| t.to_string()),
-                );
+                let source = SharedSessionSource::user(None);
                 self.attempt_to_share_session(
                     *scrollback_type,
                     Some(SharedSessionActionSource::FooterChip),
@@ -274,10 +257,6 @@ impl TerminalView {
                 self.hide_use_agent_footer_in_blocklist(ctx);
                 self.handle_action(&TerminalAction::TriggerSubshellBootstrap, ctx);
             }
-            UseAgentToolbarEvent::UseAgent => {
-                self.hide_use_agent_footer_in_blocklist(ctx);
-                self.handle_action(&TerminalAction::SetInputModeAgent, ctx);
-            }
         }
     }
 
@@ -299,7 +278,6 @@ impl TerminalView {
             return true;
         }
 
-        let active_block = model.block_list().active_block();
         let cli_agent = CLIAgentSessionsModel::as_ref(app)
             .session(self.view_id)
             .map(|s| s.agent);
@@ -320,29 +298,7 @@ impl TerminalView {
             return true;
         }
 
-        // All other footer variants require the global AI setting to be on.
-        if !ai_settings.is_any_ai_enabled(app) {
-            return false;
-        }
-
-        if !active_block.is_eligible_for_agent_handoff() {
-            // For regular commands (not agent handoff), check the "Use Agent" footer setting.
-            // Agent handoff blocks always show the footer regardless of this setting.
-            let is_user_command = active_block.requested_command_action_id().is_none();
-            if is_user_command
-                && (self.use_agent_footer.as_ref(app).did_user_dismiss()
-                    || !*ai_settings.should_render_use_agent_footer_for_user_commands)
-            {
-                return false;
-            }
-        }
-
-        // Don't show the use agent footer during LRCs in setup phase of ambient agent sessions.
-        let is_shared_ambient_session = model.is_shared_ambient_agent_session();
-
-        !self.is_input_box_visible(model, app)
-            && ((active_block.is_eligible_to_tag_in_agent() && !is_shared_ambient_session)
-                || active_block.is_eligible_for_agent_handoff())
+        false
     }
 
     /// Returns the detected CLI agent for the active block's command, if any.
@@ -409,86 +365,6 @@ impl TerminalView {
         CLIAgent::WarpTui.matches_command(&command, escape_char)
     }
 
-    /// Updates the UI during a long running command to agent "tagged-in state".
-    ///
-    /// An agent may be "tagged in" during a _user-executed_ long running command, where being
-    /// 'tagged in' means the input is visible and locked in agent mode, presumably awaiting user
-    /// submission of a prompt for the agent to interact with the command.
-    pub(super) fn tag_in_agent_for_user_long_running_command(
-        &mut self,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        if self
-            .model
-            .lock()
-            .block_list()
-            .active_block()
-            .is_agent_tagged_in()
-            || !self
-                .model
-                .lock()
-                .block_list()
-                .active_block()
-                .is_eligible_to_tag_in_agent()
-        {
-            return;
-        }
-
-        self.model
-            .lock()
-            .block_list_mut()
-            .active_block_mut()
-            .set_is_agent_tagged_in(true);
-
-        if !self.model.lock().is_alt_screen_active() {
-            self.use_agent_footer.update(ctx, |footer, ctx| {
-                footer.clear_warpify(ctx);
-            });
-            self.hide_use_agent_footer_in_blocklist(ctx);
-        }
-
-        self.input.update(ctx, |input, ctx| {
-            input.set_input_mode_agent(true, ctx);
-            input.clear_buffer_and_reset_undo_stack(ctx);
-        });
-        ctx.notify();
-    }
-
-    /// Tags the agent "out". See docs on `tag_in_agent_for_user_long_running_command` for
-    /// 'tagged-in' semantics.
-    ///
-    /// Hides the agent input and re-shows the 'Use agent' footer at the bottom of the block.
-    pub(super) fn tag_out_agent_for_user_long_running_command(
-        &mut self,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        if !self
-            .model
-            .lock()
-            .block_list()
-            .active_block()
-            .is_agent_tagged_in()
-        {
-            return;
-        }
-
-        self.model
-            .lock()
-            .block_list_mut()
-            .active_block_mut()
-            .set_is_agent_tagged_in(false);
-
-        if !self.model.lock().is_alt_screen_active() {
-            self.maybe_show_use_agent_footer_in_blocklist(ctx);
-        }
-
-        self.input.update(ctx, |input, ctx| {
-            input.set_input_mode_terminal(false, ctx);
-        });
-        self.redetermine_terminal_focus(ctx);
-
-        ctx.notify();
-    }
 
     pub(super) fn maybe_show_use_agent_footer_in_blocklist(&mut self, ctx: &mut ViewContext<Self>) {
         // This is a bit of a hack- but it ensures we never show more than one footer in the
@@ -624,21 +500,6 @@ impl TerminalView {
             input.clear_buffer_and_reset_undo_stack(ctx);
         });
 
-        // Extract pending image attachments and clear them from the context
-        // model before submission.
-        let images: Vec<_> = self
-            .ai_context_model
-            .as_ref(ctx)
-            .pending_images()
-            .into_iter()
-            .cloned()
-            .collect();
-        if !images.is_empty() {
-            self.ai_context_model.update(ctx, |model, ctx| {
-                model.clear_pending_images(ctx);
-            });
-        }
-
         // When the input starts with a known mode-switch prefix (e.g. `!` for
         // bash mode, `&` for background mode), write the prefix byte separately
         // with a small delay before the rest of the command. This gives CLI
@@ -653,11 +514,11 @@ impl TerminalView {
             ctx.spawn(
                 Timer::after(CLI_AGENT_PTY_WRITE_DELAY),
                 move |me, _, ctx| {
-                    me.paste_images_then_submit_text(images, rest, strategy, ctx);
+                    me.submit_text_if_input_open(rest, strategy, ctx);
                 },
             );
         } else {
-            self.paste_images_then_submit_text(images, text_bytes, strategy, ctx);
+            self.submit_text_if_input_open(text_bytes, strategy, ctx);
         }
     }
 
@@ -753,18 +614,8 @@ impl TerminalView {
         };
         self.write_user_bytes_to_pty(bytes, ctx);
     }
-    /// Simulates clipboard image paste for each pending image attachment by
-    /// writing the image to the system clipboard and sending Ctrl+V to the PTY.
-    /// After all images are pasted, the text prompt is sent via the normal
-    /// submission strategy.
-    ///
-    /// Uses a single async task that hops back to the view context via
-    /// [`ViewSpawner`] for each image, rather than chaining per-image timers.
-    /// If the rich input session closes mid-paste, the loop exits early so we
-    /// don't leak Ctrl+V bytes into an unrelated PTY context.
-    fn paste_images_then_submit_text(
+    fn submit_text_if_input_open(
         &mut self,
-        images: Vec<ImageContext>,
         text_bytes: Vec<u8>,
         strategy: RichInputSubmitStrategy,
         ctx: &mut ViewContext<Self>,
@@ -773,67 +624,7 @@ impl TerminalView {
         if !self.has_active_cli_agent_input_session(ctx) {
             return;
         }
-
-        if images.is_empty() {
-            self.write_cli_agent_text_then_submit(text_bytes, strategy, ctx);
-            return;
-        }
-
-        let spawner = ctx.spawner();
-        ctx.spawn(
-            async move {
-                for image in images {
-                    // Decode off the main thread; log and skip on failure.
-                    let raw_bytes =
-                        match base64::engine::general_purpose::STANDARD.decode(&image.data) {
-                            Ok(bytes) => bytes,
-                            Err(_) => {
-                                report_error!(
-                                    "Failed to decode base64 image data",
-                                    extra: { "file_name" => %image.file_name }
-                                );
-                                continue;
-                            }
-                        };
-
-                    // Hop back to the view to write the clipboard + Ctrl+V.
-                    // Returns false if the input session has closed, in which
-                    // case we stop pasting and skip the final text submit.
-                    let should_continue = spawner
-                        .spawn(move |me, ctx| {
-                            if !me.has_active_cli_agent_input_session(ctx) {
-                                return false;
-                            }
-                            ctx.clipboard().write(ClipboardContent {
-                                images: Some(vec![ImageData {
-                                    data: raw_bytes,
-                                    mime_type: image.mime_type,
-                                    filename: Some(image.file_name),
-                                }]),
-                                ..Default::default()
-                            });
-                            me.write_user_bytes_to_pty(cli_agent_paste_keystroke_bytes(), ctx);
-                            true
-                        })
-                        .await;
-
-                    if !matches!(should_continue, Ok(true)) {
-                        return false;
-                    }
-
-                    // Give the CLI agent time to read from the clipboard before
-                    // we overwrite it with the next image (or send the text).
-                    Timer::after(CLI_AGENT_IMAGE_PASTE_DELAY).await;
-                }
-                true
-            },
-            move |me, ok, ctx| {
-                if !ok || !me.has_active_cli_agent_input_session(ctx) {
-                    return;
-                }
-                me.write_cli_agent_text_then_submit(text_bytes, strategy, ctx);
-            },
-        );
+        self.write_cli_agent_text_then_submit(text_bytes, strategy, ctx);
     }
 
     /// Mirrors the CLI-agent Cmd+V image-paste path in `TerminalView::paste`
@@ -1033,12 +824,6 @@ pub struct UseAgentToolbar {
     terminal_view_id: EntityId,
     terminal_model: Arc<FairMutex<TerminalModel>>,
 
-    // Standard "Use agent" UI
-    button: ViewHandle<ActionButton>,
-    give_control_back_button: ViewHandle<ActionButton>,
-    dismiss_button: ViewHandle<ActionButton>,
-    dont_show_again_button: ViewHandle<ActionButton>,
-
     // Shared agent input footer (renders CLI agent mode when a CLI session is active).
     agent_input_footer: ViewHandle<AgentInputFooter>,
 
@@ -1060,57 +845,6 @@ impl UseAgentToolbar {
         agent_input_footer: ViewHandle<AgentInputFooter>,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
-        let button_size = ButtonSize::XSmall;
-
-        let button = ctx.add_typed_action_view(|ctx| {
-            ActionButton::new(
-                "Use agent",
-                AgentFooterButtonTheme::new(Some(terminal_model.clone())),
-            )
-            .with_icon(Icon::Agent)
-            .with_keybinding(KeystrokeSource::Fixed(USE_AGENT_KEYSTROKE.clone()), ctx)
-            .with_size(button_size)
-            .with_tooltip("Ask the Warp agent to assist")
-            .with_tooltip_alignment(TooltipAlignment::Left)
-            .on_click(|ctx| {
-                ctx.dispatch_typed_action(TerminalAction::SetInputModeAgent);
-            })
-        });
-        let give_control_back_button = ctx.add_typed_action_view(|ctx| {
-            ActionButton::new(
-                "Give control back to agent",
-                AgentFooterButtonTheme::new(Some(terminal_model.clone())),
-            )
-            .with_icon(Icon::Agent)
-            .with_keybinding(KeystrokeSource::Fixed(USE_AGENT_KEYSTROKE.clone()), ctx)
-            .with_size(button_size)
-            .with_tooltip("Ask the Warp agent to resume")
-            .with_tooltip_alignment(TooltipAlignment::Left)
-            .on_click(|ctx| {
-                ctx.dispatch_typed_action(TerminalAction::SetInputModeAgent);
-            })
-        });
-        let dismiss_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new(
-                "Dismiss",
-                AgentFooterButtonTheme::new(Some(terminal_model.clone())),
-            )
-            .on_click(|ctx| {
-                ctx.dispatch_typed_action(UseAgentToolbarAction::Dismiss { permanently: false });
-            })
-            .with_size(button_size)
-        });
-        let dont_show_again_button = ctx.add_typed_action_view(|_| {
-            ActionButton::new(
-                "Don't show again",
-                AgentFooterButtonTheme::new(Some(terminal_model.clone())),
-            )
-            .on_click(|ctx| {
-                ctx.dispatch_typed_action(UseAgentToolbarAction::Dismiss { permanently: true });
-            })
-            .with_size(button_size)
-        });
-
         // Subscribe to agent input footer events to forward CLI-relevant ones.
         ctx.subscribe_to_view(&agent_input_footer, |me, _, event, ctx| {
             me.handle_agent_input_footer_event(event, ctx);
@@ -1141,10 +875,6 @@ impl UseAgentToolbar {
 
         Self {
             terminal_view_id,
-            button,
-            give_control_back_button,
-            dismiss_button,
-            dont_show_again_button,
             agent_input_footer,
             warpify_footer_view,
             terminal_model,
@@ -1205,9 +935,6 @@ impl UseAgentToolbar {
             WarpifyFooterViewEvent::Warpify => {
                 ctx.emit(UseAgentToolbarEvent::Warpify);
             }
-            WarpifyFooterViewEvent::UseAgent => {
-                ctx.emit(UseAgentToolbarEvent::UseAgent);
-            }
             WarpifyFooterViewEvent::Dismiss => {
                 ctx.emit(UseAgentToolbarEvent::Dismiss);
             }
@@ -1218,12 +945,6 @@ impl UseAgentToolbar {
         ctx.notify();
         self.agent_input_footer.update(ctx, |_, ctx| ctx.notify());
         self.warpify_footer_view.update(ctx, |_, ctx| ctx.notify());
-        self.button.update(ctx, |_, ctx| ctx.notify());
-        self.give_control_back_button
-            .update(ctx, |_, ctx| ctx.notify());
-        self.dismiss_button.update(ctx, |_, ctx| ctx.notify());
-        self.dont_show_again_button
-            .update(ctx, |_, ctx| ctx.notify());
     }
 
     /// Returns whether the user has dismissed this footer.
@@ -1287,8 +1008,6 @@ pub enum UseAgentToolbarEvent {
     HideRichInput,
     /// User chose to warpify the subshell.
     Warpify,
-    /// User chose to use the agent.
-    UseAgent,
 }
 
 impl Entity for UseAgentToolbar {
@@ -1335,47 +1054,7 @@ impl View for UseAgentToolbar {
             return container.finish();
         }
 
-        let terminal_model = self.terminal_model.lock();
-
-        let active_block = terminal_model.block_list().active_block();
-        let show_give_control_back_button = active_block.is_eligible_for_agent_handoff();
-        let show_dismiss_actions = active_block.requested_command_action_id().is_none();
-
-        let mut button_row = Flex::row()
-            .with_spacing(4.)
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(
-                ChildView::new(if show_give_control_back_button {
-                    &self.give_control_back_button
-                } else {
-                    &self.button
-                })
-                .finish(),
-            );
-
-        if show_dismiss_actions {
-            button_row = button_row
-                .with_child(Expanded::new(1., Empty::new().finish()).finish())
-                .with_child(ChildView::new(&self.dismiss_button).finish());
-
-            if !show_give_control_back_button {
-                button_row =
-                    button_row.with_child(ChildView::new(&self.dont_show_again_button).finish());
-            }
-        }
-
-        let mut container = Container::new(button_row.finish())
-            .with_horizontal_padding(*super::PADDING_LEFT)
-            .with_vertical_padding(4.);
-
-        if terminal_model.is_alt_screen_active()
-            && let Some(bg_color) = terminal_model.alt_screen().inferred_bg_color()
-        {
-            container = container.with_background(bg_color);
-        }
-
-        container.finish()
+        Empty::new().finish()
     }
 }
 

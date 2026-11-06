@@ -1,23 +1,21 @@
 use settings::Setting;
 use warpui::elements::{
-    Border, ChildView, Container, CornerRadius, DropTarget, Element, Flex, Hoverable,
-    ParentElement, Radius, SavePosition, Stack,
+    Border, Container, CornerRadius, DropTarget, Element, Flex, Hoverable, ParentElement, Radius,
+    SavePosition, Stack,
 };
 use warpui::{AppContext, SingletonEntity};
 
 use super::Input;
 use super::common::{
     add_command_xray_overlay, add_input_suggestions_overlays, add_vim_status_to_stack,
-    add_voltron_overlay, add_workflow_info_overlay, maybe_add_buy_credits_banner,
+    add_voltron_overlay, add_workflow_info_overlay,
     wrap_input_with_terminal_padding_and_focus_handler,
 };
-use crate::ai::blocklist::InputType;
 use crate::appearance::Appearance;
 use crate::context_chips::spacing;
 use crate::features::FeatureFlag;
 use crate::settings::{AppEditorSettings, InputModeSettings};
-use crate::terminal::block_list_viewport::InputMode;
-use crate::terminal::input::{InputAction, InputDropTargetData};
+use crate::terminal::input::InputDropTargetData;
 use crate::terminal::settings::TerminalSettings;
 use crate::terminal::view::TerminalAction;
 use crate::themes::theme::color::internal_colors;
@@ -52,31 +50,7 @@ impl Input {
         let is_compact_mode = false;
         let mut column = Flex::column();
 
-        if matches!(input_mode, InputMode::PinnedToBottom | InputMode::Waterfall)
-            && let Some(banner) =
-                self.render_input_banner(appearance, app, input_mode, is_compact_mode)
-        {
-            column.add_child(
-                Container::new(banner)
-                    .with_margin_top(spacing::UDI_CHIP_MARGIN)
-                    .finish(),
-            );
-        }
-
         column.add_child(prompt_row.finish());
-
-        let ai_input_model = self.ai_input_model.as_ref(app);
-
-        if FeatureFlag::ImageAsContext.is_enabled()
-            && matches!(ai_input_model.input_type(), InputType::AI)
-            && let Some(images) = self.render_attachment_chips(appearance)
-        {
-            column.add_child(
-                Container::new(images)
-                    .with_margin_top(spacing::UDI_CHIP_MARGIN)
-                    .finish(),
-            );
-        }
 
         let terminal_spacing = TerminalSettings::as_ref(app)
             .terminal_input_spacing(appearance.line_height_ratio(), app);
@@ -88,18 +62,6 @@ impl Input {
                 )
                 .finish(),
         );
-        column.add_child(ChildView::new(&self.universal_developer_input_button_bar).finish());
-
-        if matches!(input_mode, InputMode::PinnedToTop)
-            && let Some(banner) =
-                self.render_input_banner(appearance, app, input_mode, is_compact_mode)
-        {
-            column.add_child(
-                Container::new(banner)
-                    .with_margin_bottom(spacing::UDI_CHIP_MARGIN)
-                    .finish(),
-            );
-        }
 
         if let Some(vim_state) = vim_state.as_ref()
             && show_vim_status
@@ -145,17 +107,6 @@ impl Input {
             );
         }
 
-        maybe_add_buy_credits_banner(
-            &mut stack,
-            &self.buy_credits_banner,
-            self.is_pane_focused(app),
-            self.terminal_view_id,
-            self.is_input_at_top(&model, app),
-            &self.team_scope(app),
-            &model,
-            app,
-        );
-
         // If the file tree is enabled, don't include the top margin for UDI so that the UDI is flush with the
         // file tree.
         let margin_top = if FeatureFlag::FileTree.is_enabled() && self.is_input_at_top(&model, app)
@@ -193,24 +144,11 @@ impl Input {
         .finish();
 
         let input = Hoverable::new(self.hoverable_handle.clone(), |_| drop_target)
-            .on_hover(|is_hovered, ctx, _app, _position| {
-                ctx.dispatch_typed_action(InputAction::SetUDIHovered(is_hovered));
-            })
             .on_middle_click(|ctx, _app, _position| {
                 ctx.dispatch_typed_action(TerminalAction::MiddleClickOnInput)
             })
             .finish();
 
-        let mut column = Flex::column();
-
-        if input_mode.is_pinned_to_top() {
-            column.add_child(input);
-            column.add_child(ChildView::new(&self.agent_status_view).finish());
-        } else {
-            column.add_child(ChildView::new(&self.agent_status_view).finish());
-            column.add_child(input);
-        }
-
-        SavePosition::new(column.finish(), &self.save_position_id()).finish()
+        SavePosition::new(input, &self.save_position_id()).finish()
     }
 }

@@ -3142,7 +3142,7 @@ impl FeaturesPageView {
                 }
 
                 let ai_settings = AISettings::as_ref(ctx);
-                let current_mode = ai_settings.default_session_mode(ctx);
+                let current_mode = ai_settings.default_session_mode();
                 let current_tab_config_path = ai_settings.default_tab_config_path().to_string();
 
                 // Build items: built-in modes (skip TabConfig since configs are listed individually,

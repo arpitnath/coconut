@@ -13,8 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use instant::Instant;
 use parking_lot::FairMutex;
 use session_sharing_protocol::common::{
-    ActivePrompt, ActivePromptUpdate, AddGuestsResponse, AgentAttachment, AgentPromptFailureReason,
-    AgentPromptRequest, AgentPromptRequestId, CommandExecutionFailureReason, ControlAction,
+    ActivePrompt, ActivePromptUpdate, AddGuestsResponse, AgentAttachment, AgentPromptRequest, AgentPromptRequestId, CommandExecutionFailureReason, ControlAction,
     ControlActionFailureReason, FeatureSupport, InputOperationId, InputOperationSeqNo, InputUpdate,
     LinkAccessLevelUpdateResponse, ParticipantId, ParticipantList, ParticipantPresenceUpdate,
     RemoveGuestResponse, Role, RoleRequestId, RoleRequestResponse, Selection, SelectionUpdate,
@@ -730,12 +729,8 @@ impl Network {
             DownstreamMessage::CommandExecutionRequestFailed { reason, .. } => {
                 ctx.emit(NetworkEvent::CommandExecutionRequestFailed { reason });
             }
-            DownstreamMessage::AgentPromptRequestInFlight(id) => {
-                ctx.emit(NetworkEvent::AgentPromptRequestInFlight(id));
-            }
-            DownstreamMessage::AgentPromptRequestFailed { reason } => {
-                ctx.emit(NetworkEvent::AgentPromptRequestFailed { reason });
-            }
+            DownstreamMessage::AgentPromptRequestInFlight(_)
+            | DownstreamMessage::AgentPromptRequestFailed { .. } => {}
             DownstreamMessage::WriteToPtyRequestFailed { reason } => {
                 ctx.emit(NetworkEvent::WriteToPtyRequestFailed { reason });
             }
@@ -1158,21 +1153,6 @@ pub fn write_to_pty_failure_reason_string(reason: &WriteToPtyFailureReason) -> S
     }
 }
 
-/// Converts AgentPromptFailureReason to a user-facing string
-pub fn agent_prompt_failure_reason_string(reason: &AgentPromptFailureReason) -> String {
-    match reason {
-        AgentPromptFailureReason::InsufficientPermissions => {
-            "Insufficient permissions. Please request edit access.".to_owned()
-        }
-        AgentPromptFailureReason::InvalidConversation => {
-            "Invalid conversation. Please try again.".to_owned()
-        }
-        AgentPromptFailureReason::CommandInProgress => {
-            "A long running command is currently in progress. Please wait for it to complete before sending an agent prompt.".to_owned()
-        }
-    }
-}
-
 /// Converts ControlActionFailureReason to a user-facing string
 pub fn control_action_failure_reason_string(reason: &ControlActionFailureReason) -> String {
     match reason {
@@ -1219,10 +1199,6 @@ pub enum NetworkEvent {
     RoleRequestResponse(RoleRequestResponse),
     CommandExecutionRequestFailed {
         reason: CommandExecutionFailureReason,
-    },
-    AgentPromptRequestInFlight(AgentPromptRequestId),
-    AgentPromptRequestFailed {
-        reason: AgentPromptFailureReason,
     },
     WriteToPtyRequestFailed {
         reason: WriteToPtyFailureReason,
