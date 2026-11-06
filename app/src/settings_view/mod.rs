@@ -450,6 +450,7 @@ pub mod flags {
     pub const TRIM_TRAILING_WHITESPACE_ON_SAVE: &str = "TrimTrailingWhitespaceOnSave";
     pub const STICKY_SCROLL: &str = "StickyScroll";
     pub const SIDE_BY_SIDE_DIFF: &str = "SideBySideDiff";
+    pub const SHOW_BLAME_GUTTER: &str = "ShowBlameGutter";
 }
 
 pub fn init_actions_from_parent_view<T: Action + Clone>(

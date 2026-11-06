@@ -52,8 +52,41 @@ pub type LineAnnotations = Vec<Option<Arc<Annotation>>>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlameGutter {
     pub lines: Arc<LineAnnotations>,
+    /// The newest and oldest commit times in the file.
     pub span: Option<(DateTime<Utc>, DateTime<Utc>)>,
     pub now: DateTime<Utc>,
+    /// Characters the column is wide enough for.
+    pub label_chars: usize,
+}
+
+const MAX_GUTTER_CHARS: usize = 32;
+
+impl BlameGutter {
+    pub fn new(lines: Arc<LineAnnotations>, now: DateTime<Utc>) -> Self {
+        let span = time_span(&lines);
+        let label_chars = lines
+            .iter()
+            .map(|line| gutter_text(line.as_deref(), now).chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(MAX_GUTTER_CHARS);
+        Self {
+            lines,
+            span,
+            now,
+            label_chars,
+        }
+    }
+
+    /// How bright the text for `line` is, from 0 to 1.
+    pub fn fade(&self, line: Option<&Annotation>) -> f32 {
+        match (line, self.span) {
+            (Some(annotation), Some((newest, oldest))) => {
+                age_fade(annotation.time, newest, oldest, self.now)
+            }
+            _ => 1.,
+        }
+    }
 }
 
 /// A file's annotations as of the text they were computed from.

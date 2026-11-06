@@ -2663,6 +2663,9 @@ impl LocalCodeEditorView {
     /// Shows hunk marks against the file's committed version, kept current as `HEAD` moves.
     pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
         self.git_gutter = true;
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.push_blame_gutter(ctx)
+        });
         if self.file_loaded(ctx) {
             self.refresh_git_base(ctx);
         }
@@ -2907,16 +2910,23 @@ impl LocalCodeEditorView {
 
     /// Carries the saved blame over to the buffer as it is now.
     fn remap_blame(&mut self, ctx: &mut ViewContext<Self>) {
-        let Some(blame) = &self.blame else {
-            return;
-        };
         let version = self.editor.as_ref(ctx).buffer_version(ctx);
-        if self.blame_version == Some(version) {
-            return;
+        if let Some(blame) = &self.blame
+            && self.blame_version != Some(version)
+        {
+            let text = self.editor.as_ref(ctx).text(ctx);
+            self.blame_lines = Arc::new(blame::remap(&blame.lines, &blame.text, text.as_str()));
+            self.blame_version = Some(version);
         }
-        let text = self.editor.as_ref(ctx).text(ctx);
-        self.blame_lines = Arc::new(blame::remap(&blame.lines, &blame.text, text.as_str()));
-        self.blame_version = Some(version);
+        self.push_blame_gutter(ctx);
+    }
+
+    /// Gives the editor the blame column to draw, or takes it away when the setting is off.
+    fn push_blame_gutter(&mut self, ctx: &mut ViewContext<Self>) {
+        let gutter = (*CodeSettings::as_ref(ctx).show_blame_gutter && self.blame.is_some())
+            .then(|| Arc::new(blame::BlameGutter::new(self.blame_lines.clone(), chrono::Utc::now())));
+        self.editor
+            .update(ctx, |editor, ctx| editor.set_blame_gutter(gutter, ctx));
     }
 
     /// Puts one change into the git index, or takes it back out, then reloads what's staged.

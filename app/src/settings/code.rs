@@ -211,6 +211,16 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.side_by_side_diff",
         description: "Whether diff tabs show the old and new file side by side instead of inline.",
     },
+    show_blame_gutter: ShowBlameGutter {
+        type: bool,
+        default: false,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.show_blame_gutter",
+        description: "Whether the code editor shows who last changed each line in a column of the gutter.",
+    },
     find_regex: FindRegex {
         type: bool,
         default: false,

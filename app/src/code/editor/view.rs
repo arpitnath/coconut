@@ -73,6 +73,7 @@ use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewE
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
 use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
+use crate::code::blame::BlameGutter;
 use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
     CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, SplitPane, StableEditorLine,
@@ -324,6 +325,8 @@ pub struct CodeEditorView {
     show_find_references_provider: Box<dyn ShowFindReferencesCardProvider>,
     /// The offset where find references card is anchored (if showing).
     find_references_anchor_offset: Option<CharOffset>,
+    /// The blame column down the gutter, when it is on.
+    blame_gutter: Option<Arc<BlameGutter>>,
     window_id: WindowId,
     completion: CompletionMenu,
     /// The character just typed, consumed by the next content change to decide whether to ask
@@ -488,7 +491,15 @@ impl CodeEditorView {
             ),
             show_find_references_provider: render_options.show_find_references_provider,
             find_references_anchor_offset: None,
+            blame_gutter: None,
             window_id: ctx.window_id(),
+        }
+    }
+
+    pub fn set_blame_gutter(&mut self, blame: Option<Arc<BlameGutter>>, ctx: &mut ViewContext<Self>) {
+        if self.blame_gutter != blame {
+            self.blame_gutter = blame;
+            ctx.notify();
         }
     }
 
@@ -673,6 +684,7 @@ impl CodeEditorView {
             Default::default(),
             Default::default(),
             Some(self.line_marks(ctx)),
+            None,
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -2920,6 +2932,7 @@ impl View for CodeEditorView {
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
             Some(self.line_marks(app)),
+            self.blame_gutter.clone(),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,

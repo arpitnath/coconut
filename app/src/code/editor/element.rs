@@ -29,6 +29,7 @@ use warpui::elements::{
 };
 use warpui::event::DispatchedEvent;
 use warpui::fonts::FamilyId;
+use warpui::text_layout::ClipConfig;
 use warpui::ui_components::components::UiComponent;
 use warpui::units::{IntoPixels, Pixels};
 use warpui::{
@@ -38,8 +39,9 @@ use warpui::{
 
 use super::diff::{DiffHunkDisplay, DiffStatus};
 use super::model::DiffNavigationState;
+use crate::code::blame::{self, BlameGutter};
 use crate::code::editor::element::gutter_button::{GutterButton, button_size, icon_inset};
-use crate::code::editor::element::gutter_layout::GutterLayout;
+use crate::code::editor::element::gutter_layout::{BLAME_GAP, GutterLayout};
 use crate::code::editor::element::hunk_controls::HunkControl;
 use crate::code::editor::element::marks::{
     MarkRow, MarkStyle, paint_indent_guides, paint_trailing_whitespace,
@@ -391,6 +393,13 @@ impl LineNumberConfig {
     }
 }
 
+/// One line of the blame column, laid out. Only the first line of a run of the same commit has
+/// text.
+struct BlameRow {
+    y: f32,
+    text: Option<Box<dyn Element>>,
+}
+
 struct CommentBox {
     line_highlight_element: Box<dyn Element>,
     line: EditorLineLocation,
@@ -437,6 +446,8 @@ pub struct EditorWrapper<V: EditorView> {
     /// Column positions, computed at the start of each layout.
     gutter_layout: GutterLayout,
     line_marks: Option<Arc<LineMarks>>,
+    blame_gutter: Option<Arc<BlameGutter>>,
+    blame_rows: Vec<BlameRow>,
     // Todo: kc combine all comment related fields into a struct.
     comment_box: Option<CommentBox>,
     /// Lines with saved comments attached. These lines always have an
@@ -598,6 +609,7 @@ impl<V: EditorView> EditorWrapper<V> {
         revert_hunk_button: Option<RevertHunkButton>,
         comment_button: Option<CommentButton>,
         line_marks: Option<Arc<LineMarks>>,
+        blame_gutter: Option<Arc<BlameGutter>>,
         saved_comments: Vec<SavedComment>,
         expand_diff_indicator_width_on_hover: bool,
         gutter_element_hover_target: GutterHoverTarget,
@@ -623,6 +635,8 @@ impl<V: EditorView> EditorWrapper<V> {
             comment_button,
             gutter_layout: GutterLayout::default(),
             line_marks,
+            blame_gutter,
+            blame_rows: Vec::new(),
             expand_diff_indicator_width_on_hover,
             gutter_element_hover_target,
             comment_box: None,
@@ -660,7 +674,89 @@ impl<V: EditorView> EditorWrapper<V> {
             return GutterLayout::default();
         };
         let char_width = char_advance(app, config.font_family, config.font_size);
-        GutterLayout::new(config.max_line_number, char_width)
+        let blame_chars = self.blame_gutter.as_ref().map_or(0, |blame| blame.label_chars);
+        GutterLayout::new(config.max_line_number, char_width, blame_chars)
+    }
+
+    /// Lays out the blame text of each line that starts a run of the same commit.
+    fn layout_blame_rows(&mut self, ctx: &mut LayoutContext, app: &AppContext) {
+        self.blame_rows.clear();
+        let (Some(blame), Some(elements), Some(config)) = (
+            &self.blame_gutter,
+            &self.gutter_elements,
+            &self.line_number_config,
+        ) else {
+            return;
+        };
+        let theme = Appearance::as_ref(app).theme();
+        let color = theme.sub_text_color(theme.background()).into_solid();
+        let width = (self.gutter_layout.blame_width - BLAME_GAP).max(0.);
+        let mut previous: Option<Option<&str>> = None;
+        let mut rows = Vec::new();
+        for element in elements {
+            let EditorLineLocation::Current { line_number, .. } = &element.line else {
+                continue;
+            };
+            let Some(entry) = blame.lines.get(line_number.as_usize()) else {
+                continue;
+            };
+            let group = entry.as_deref().map(|annotation| annotation.sha());
+            let starts_group = previous != Some(group);
+            previous = Some(group);
+            let text = starts_group.then(|| {
+                let mut color = color;
+                color.a = (color.a as f32 * (0.35 + 0.65 * blame.fade(entry.as_deref()))) as u8;
+                let mut text = ConstrainedBox::new(
+                    Text::new_inline(
+                        blame::gutter_text(entry.as_deref(), blame.now),
+                        config.font_family,
+                        config.font_size,
+                    )
+                    .with_selectable(false)
+                    .with_color(color)
+                    .with_clip(ClipConfig::end())
+                    .finish(),
+                )
+                .with_width(width)
+                .finish();
+                text.layout(
+                    SizeConstraint::new(Vector2F::zero(), vec2f(width, element.height)),
+                    ctx,
+                    app,
+                );
+                text
+            });
+            rows.push(BlameRow {
+                y: element.offset.as_f32(),
+                text,
+            });
+        }
+        self.blame_rows = rows;
+    }
+
+    /// The blame column, with a hairline above each run of the same commit.
+    fn paint_blame_rows(&mut self, origin: Vector2F, gutter_bounds: RectF, ctx: &mut PaintContext, app: &AppContext) {
+        if self.blame_rows.is_empty() {
+            return;
+        }
+        let theme = Appearance::as_ref(app).theme();
+        let layout = self.gutter_layout;
+        ctx.scene
+            .start_layer(ClipBounds::BoundedByActiveLayerAnd(gutter_bounds));
+        for row in &mut self.blame_rows {
+            let Some(text) = &mut row.text else {
+                continue;
+            };
+            let at = origin + vec2f(layout.blame_x, row.y);
+            ctx.scene
+                .draw_rect_without_hit_recording(RectF::new(
+                    at,
+                    vec2f((layout.blame_width - BLAME_GAP).max(0.), 1.),
+                ))
+                .with_background(internal_colors::fg_overlay_2(theme));
+            text.paint(at, ctx, app);
+        }
+        ctx.scene.stop_layer();
     }
 
     /// True iff the diff hunks are expanded in the underlying editor model.
@@ -1497,6 +1593,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
         }
 
         self.gutter_elements = gutter_elements;
+        self.layout_blame_rows(ctx, app);
         self.hunk_controls = self.hunk_controls_range().map(|range| {
             let mut element = self.render_hunk_controls(&range, Appearance::as_ref(app), app);
             let size = element.layout(SizeConstraint::new(Vector2F::zero(), size), ctx, app);
@@ -1722,6 +1819,7 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                 .cache_position_for_one_frame(self.find_references_save_position_id.clone(), rect);
         }
 
+        self.paint_blame_rows(origin, gutter_bounds, ctx, app);
         self.paint_hunk_controls(origin, wrapper_size, ctx, app);
 
         self.child_max_z_index = Some(ctx.scene.max_active_z_index());
