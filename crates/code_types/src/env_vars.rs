@@ -31,13 +31,6 @@ impl ExternalSecret {
             }
         }
     }
-
-    pub fn get_display_name(&self) -> String {
-        match self {
-            ExternalSecret::OnePassword(secret) => secret.name.clone(),
-            ExternalSecret::LastPass(secret) => secret.name.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -46,29 +39,10 @@ pub struct OnePasswordSecret {
     reference: String,
 }
 
-impl OnePasswordSecret {
-    pub fn new(name: String, reference: String) -> Self {
-        Self { name, reference }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LastPassSecret {
     name: String,
     reference: String,
-}
-
-impl LastPassSecret {
-    pub fn new(name: String, reference: String) -> Self {
-        Self { name, reference }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
-pub struct EnvVar {
-    pub name: String,
-    pub value: EnvVarValue,
-    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -81,80 +55,5 @@ pub enum EnvVarValue {
 impl Default for EnvVarValue {
     fn default() -> Self {
         EnvVarValue::Constant(String::new())
-    }
-}
-
-impl EnvVar {
-    pub fn new(name: String, value: String, description: Option<String>) -> Self {
-        Self {
-            name,
-            value: EnvVarValue::Constant(value),
-            description,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
-pub struct EnvVarCollection {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub vars: Vec<EnvVar>,
-}
-
-impl EnvVarCollection {
-    pub fn new(title: Option<String>, description: Option<String>, vars: Vec<EnvVar>) -> Self {
-        Self {
-            title,
-            description,
-            vars,
-        }
-    }
-
-    fn key_value_iter(&self) -> impl Iterator<Item = (&str, &EnvVarValue)> {
-        self.vars.iter().map(|var| (var.name.as_str(), &var.value))
-    }
-
-    pub fn export_variables(&self, delimiter: &str, shell_family: ShellFamily) -> String {
-        serialize_variables_internal(self.key_value_iter(), "", "=", "", delimiter, shell_family)
-    }
-}
-
-pub fn serialize_variables_internal<'s, I: IntoIterator<Item = (&'s str, &'s EnvVarValue)>>(
-    pairs: I,
-    prefix: &str,
-    separator: &str,
-    postfix: &str,
-    delimiter: &str,
-    shell_family: ShellFamily,
-) -> String {
-    pairs
-        .into_iter()
-        .map(|(name, value)| {
-            format!(
-                "{}{}{}{}{}",
-                prefix,
-                shell_family.escape(name),
-                separator,
-                get_init_command_for_env_var_value(value, shell_family),
-                postfix
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(delimiter)
-}
-
-pub fn get_init_command_for_env_var_value(
-    value: &EnvVarValue,
-    shell_family: ShellFamily,
-) -> String {
-    match value {
-        EnvVarValue::Constant(val) => match shell_family {
-            ShellFamily::Posix => shell_family.escape(val).into_owned(),
-            ShellFamily::PowerShell => format!("'{}'", val.replace("'", "''")),
-        },
-        EnvVarValue::Command(cmd) => format!("$({})", cmd.command),
-        EnvVarValue::Secret(secret) => {
-            format!("$({})", secret.get_secret_extraction_command(shell_family))
-        }
     }
 }

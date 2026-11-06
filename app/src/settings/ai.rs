@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde::de::Deserializer;

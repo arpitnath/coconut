@@ -5,10 +5,7 @@ mod review_comments;
 mod workflow;
 mod workspace;
 
-pub use env_vars::{
-    EnvVar, EnvVarCollection, EnvVarSecretCommand, EnvVarValue, ExternalSecret, LastPassSecret,
-    OnePasswordSecret, get_init_command_for_env_var_value, serialize_variables_internal,
-};
+pub use env_vars::{EnvVarSecretCommand, EnvVarValue, ExternalSecret};
 pub use workflow::{Argument, ArgumentType, Workflow};
 
 pub use diff::{DiffDelta, DiffType};
