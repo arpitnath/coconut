@@ -1362,15 +1362,12 @@ impl Input {
             completer_data.completion_session_context(ctx)
         };
 
-        let is_shared_session_viewer = false;
-
         let footer_display_chip_config = DisplayChipConfig {
             terminal_view_id,
             menu_positioning_provider: menu_positioning_provider.clone(),
             session_context: initial_session_context.clone(),
             current_repo_path: current_repo_path.clone(),
             model_events: model_events.clone(),
-            is_shared_session_viewer,
         };
 
         let prompt_view = ctx.add_typed_action_view(|ctx| {
@@ -1381,7 +1378,6 @@ impl Input {
                 initial_session_context.clone(),
                 current_repo_path.clone(),
                 model_events.clone(),
-                is_shared_session_viewer,
                 ctx,
             )
         });
