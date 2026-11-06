@@ -84,7 +84,8 @@ use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::DiffKind;
 use crate::code::split_diff::{self, SplitDiffView};
-use crate::code::{git_base, git_stage};
+use crate::code::{blame, git_base, git_stage};
+use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -100,6 +101,8 @@ const DROP_SHADOW_COLOR: ColorU = ColorU {
 };
 
 const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
+/// How long the cursor rests before the inline blame comes back after typing.
+const BLAME_REST_PERIOD: Duration = Duration::from_millis(400);
 
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
@@ -459,6 +462,15 @@ pub struct LocalCodeEditorView {
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
     /// Status of the file's repository, held to refresh the base when `HEAD` moves.
     git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
+    /// Blame of the file as last saved, reloaded whenever the git base is.
+    blame: Option<blame::FileBlame>,
+    blame_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// The saved blame carried over to the buffer, and the buffer version it was carried to.
+    blame_lines: Arc<blame::LineAnnotations>,
+    blame_version: Option<BufferVersion>,
+    /// False while the user is typing, until the cursor has rested.
+    blame_resting: bool,
+    blame_rest_tx: async_channel::Sender<()>,
 }
 
 impl LocalCodeEditorView {
@@ -487,6 +499,10 @@ impl LocalCodeEditorView {
                     me.shift_diagnostics(deltas, ctx);
                 }
                 let _ = me.lint_debounce_tx.try_send(());
+                if me.blame.is_some() {
+                    me.blame_resting &= !origin.from_user();
+                    let _ = me.blame_rest_tx.try_send(());
+                }
 
                 if origin.from_user() {
                     me.was_edited = true;
@@ -670,6 +686,17 @@ impl LocalCodeEditorView {
             |_, _| {},
         );
 
+        let (blame_rest_tx, blame_rest_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(BLAME_REST_PERIOD, blame_rest_rx),
+            |me, (), ctx| {
+                me.blame_resting = true;
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+            |_, _| {},
+        );
+
         // Re-lint after a typing pause.
         let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
         ctx.spawn_stream_local(
@@ -735,6 +762,12 @@ impl LocalCodeEditorView {
             git_location: None,
             git_base_request: None,
             git_repo_status: None,
+            blame: None,
+            blame_request: None,
+            blame_lines: Default::default(),
+            blame_version: None,
+            blame_resting: true,
+            blame_rest_tx,
         };
 
         if let Some(display_mode) = display_mode {
@@ -2678,7 +2711,8 @@ impl LocalCodeEditorView {
             if me.git_repo_status.is_none() {
                 me.watch_git_repo(base.repo_root.clone(), ctx);
             }
-            me.git_location = Some((base.repo_root, base.path));
+            me.git_location = Some((base.repo_root.clone(), base.path.clone()));
+            me.refresh_blame(base.repo_root.clone(), base.path.clone(), ctx);
             if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
                 me.editor.update(ctx, |editor, ctx| {
                     editor.set_index(base.index.as_deref(), ctx);
@@ -2689,6 +2723,42 @@ impl LocalCodeEditorView {
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    /// Blames the saved file in the background; the buffer's lines follow once it's done.
+    fn refresh_blame(&mut self, repo_root: PathBuf, path: String, ctx: &mut ViewContext<Self>) {
+        if self.git_diff.is_some() {
+            return;
+        }
+        if let Some(previous) = self.blame_request.take() {
+            previous.abort();
+        }
+        let handle = ctx.spawn(
+            async move { blame::load(&repo_root, &path).await },
+            |me, loaded, ctx| {
+                me.blame_request = None;
+                me.blame = loaded;
+                me.blame_version = None;
+                me.blame_lines = Default::default();
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+        );
+        self.blame_request = Some(handle);
+    }
+
+    /// Carries the saved blame over to the buffer as it is now.
+    fn remap_blame(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(blame) = &self.blame else {
+            return;
+        };
+        let version = self.editor.as_ref(ctx).buffer_version(ctx);
+        if self.blame_version == Some(version) {
+            return;
+        }
+        let text = self.editor.as_ref(ctx).text(ctx);
+        self.blame_lines = Arc::new(blame::remap(&blame.lines, &blame.text, text.as_str()));
+        self.blame_version = Some(version);
     }
 
     /// Puts one change into the git index, or takes it back out, then reloads what's staged.
