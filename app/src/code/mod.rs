@@ -34,6 +34,7 @@ pub mod global_buffer_model;
 #[cfg(feature = "local_fs")]
 pub mod language_server_shutdown_manager;
 pub mod lsp_workspace;
+pub mod split_diff;
 #[cfg(not(target_family = "wasm"))]
 pub mod lsp_logs;
 #[cfg(not(target_family = "wasm"))]

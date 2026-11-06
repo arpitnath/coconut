@@ -75,7 +75,7 @@ use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
-    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
+    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, SplitPane, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
 use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
@@ -1471,6 +1471,12 @@ impl CodeEditorView {
         self.model.update(ctx, |model, ctx| {
             model.expand_diffs(ctx);
         });
+    }
+
+    pub fn set_split_pane(&self, pane: Option<SplitPane>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_split_pane(pane, ctx));
+        ctx.notify();
     }
 
     /// Handles [`Appearance`] changes by updating the render model.
