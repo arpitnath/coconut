@@ -4808,7 +4808,7 @@ impl SettingsWidget for CLIAgentsEmbedWidget {
     type View = FeaturesPageView;
 
     fn search_terms(&self) -> &str {
-        "coding agents cli claude codex gemini toolbar rich input notifications"
+        "coding agents cli claude codex gemini toolbar agent toolbar footer quick actions rich input auto show hide status plugin auto open session start auto dismiss prompt submission submit ctrl enter newline commands regex patterns toolbar layout chip chips rearrange notifications"
     }
 
     fn render(
