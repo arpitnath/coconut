@@ -13,10 +13,13 @@ use warp_editor::multiline::{LF, MultilineString};
 use warp_editor::render::element::VerticalExpansionBehavior;
 use warp_editor::render::model::RenderState;
 use warpui::elements::new_scrollable::ScrollableAppearance;
+use pathfinder_geometry::vector::vec2f;
+use warp_editor::render::model::{LineCount, RenderLineLocation};
 use warpui::elements::{
-    ChildView, ConstrainedBox, Container, CrossAxisAlignment, Expanded, Flex, Hoverable,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Rect, SavePosition,
-    ScrollbarWidth, Text,
+    Align, Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Rect, SavePosition, ScrollbarWidth, Stack, Text,
 };
 use warpui::platform::Cursor;
 use warpui::units::IntoPixels;
@@ -28,7 +31,9 @@ use warpui::{
 use self::overview::{Mark, OverviewStrip};
 use super::editor::diff::{SideBySideHunk, add_color, remove_color, replace_color};
 use super::editor::model::SplitPane;
-use super::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
+use super::editor::view::{
+    CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView, CodeEditorViewAction,
+};
 use crate::appearance::Appearance;
 use crate::editor::InteractionState;
 
@@ -36,6 +41,7 @@ const OVERVIEW_WIDTH: f32 = 10.;
 const DIVIDER_WIDTH: f32 = 1.;
 const FILLER_ALPHA: u8 = 18;
 const TOGGLE_FONT_SIZE: f32 = 12.;
+const REVERT_BUTTON_SIZE: f32 = 16.;
 
 /// What one pane of a split diff marks: its changed lines, the changed characters within them
 /// as (first line of the change, characters across its lines), and the empty rows inserted
@@ -171,10 +177,12 @@ pub fn render_layout_toggle<A: Action + Clone>(
     .finish()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SplitDiffAction {
     /// Scroll so this fraction of the document's height is in the middle of the view.
     Reveal(f32),
+    /// Put back the base lines of the change at these current lines.
+    RevertHunk(Range<usize>),
 }
 
 /// A live editor beside a read-only copy of its diff base, line for line: the base on the left,
@@ -185,6 +193,7 @@ pub struct SplitDiffView {
     live_anchor_id: String,
     base_text: Option<Arc<MultilineString<LF>>>,
     hunks: Vec<SideBySideHunk>,
+    revert_mouse_states: Vec<MouseStateHandle>,
     base_lines: usize,
     /// The scroll positions (top, left) of the live and base panes after the last sync.
     synced: [(f32, f32); 2],
@@ -244,6 +253,7 @@ impl SplitDiffView {
             live_anchor_id,
             base_text: None,
             hunks: Vec::new(),
+            revert_mouse_states: Vec::new(),
             base_lines: 0,
             synced: [(0., 0.); 2],
         };
@@ -277,6 +287,8 @@ impl SplitDiffView {
             self.base_text = Some(base_text);
         }
         let (base_side, _) = split_sides(&hunks);
+        self.revert_mouse_states
+            .resize_with(hunks.len(), Default::default);
         self.hunks = hunks;
         self.base.update(ctx, |editor, ctx| {
             editor.set_split_pane(Some(SplitPane::Base(base_side)), ctx)
@@ -386,13 +398,87 @@ impl View for SplitDiffView {
         .finish();
         let live = SavePosition::new(ChildView::new(&self.live).finish(), &self.live_anchor_id)
             .finish();
-        Flex::row()
+        let row = Flex::row()
             .with_child(Expanded::new(1., ChildView::new(&self.base).finish()).finish())
             .with_child(divider)
             .with_child(Expanded::new(1., live).finish())
             .with_child(overview)
-            .finish()
+            .finish();
+        let mut stack = Stack::new().with_child(row);
+        let base_render = render_state(&self.base, app);
+        let base_render = base_render.as_ref(app);
+        let line_height = live_render.styles().base_line_height().as_f32();
+        for (index, hunk) in self.hunks.iter().enumerate() {
+            let top = if hunk.base.is_empty() {
+                live_render.vertical_offset_at_render_location(RenderLineLocation::Current(
+                    LineCount::from(hunk.current.start),
+                ))
+            } else {
+                base_render.vertical_offset_at_render_location(RenderLineLocation::Current(
+                    LineCount::from(hunk.base.start),
+                ))
+            };
+            let Some(top) = top.map(|top| top.as_f32() + (line_height - REVERT_BUTTON_SIZE) / 2.)
+            else {
+                continue;
+            };
+            if top < 0. || top + REVERT_BUTTON_SIZE > viewport_height {
+                continue;
+            }
+            let Some(mouse_state) = self.revert_mouse_states.get(index) else {
+                continue;
+            };
+            stack.add_positioned_child(
+                render_revert_button(hunk.current.clone(), mouse_state.clone(), appearance),
+                OffsetPositioning::offset_from_parent(
+                    // The divider sits half the overview strip's width left of the middle.
+                    vec2f(-OVERVIEW_WIDTH / 2., top),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopMiddle,
+                    ChildAnchor::TopMiddle,
+                ),
+            );
+        }
+        stack.finish()
     }
+}
+
+/// The arrow on the divider that copies a change's base lines over its current ones.
+fn render_revert_button(
+    current: Range<usize>,
+    mouse_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    Hoverable::new(mouse_state, |state| {
+        let background = if state.is_hovered() {
+            theme.surface_3()
+        } else {
+            theme.surface_2()
+        };
+        ConstrainedBox::new(
+            Container::new(
+                Align::new(
+                    Text::new_inline("→", appearance.ui_font_family(), TOGGLE_FONT_SIZE)
+                        .with_color(theme.active_ui_text_color().into_solid())
+                        .finish(),
+                )
+                .finish(),
+            )
+            .with_background(background)
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
+            .finish(),
+        )
+        .with_width(REVERT_BUTTON_SIZE)
+        .with_height(REVERT_BUTTON_SIZE)
+        .finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| {
+        ctx.dispatch_typed_action(SplitDiffAction::RevertHunk(current.clone()))
+    })
+    .finish()
 }
 
 impl TypedActionView for SplitDiffView {
@@ -401,6 +487,13 @@ impl TypedActionView for SplitDiffView {
     fn handle_action(&mut self, action: &SplitDiffAction, ctx: &mut ViewContext<Self>) {
         match action {
             SplitDiffAction::Reveal(fraction) => self.reveal(*fraction, ctx),
+            SplitDiffAction::RevertHunk(current) => {
+                let action = CodeEditorViewAction::RevertDiffHunk {
+                    line_range: LineCount::from(current.start)..LineCount::from(current.end),
+                };
+                self.live
+                    .update(ctx, |editor, ctx| editor.handle_action(&action, ctx));
+            }
         }
     }
 }
