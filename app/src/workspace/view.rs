@@ -15233,12 +15233,6 @@ impl Workspace {
         }
 
         let ai_settings = AISettings::as_ref(app);
-        if ai_settings.is_ai_autodetection_enabled(app) {
-            context.set.insert(flags::AI_INPUT_AUTODETECTION_FLAG);
-        }
-        if ai_settings.is_nld_in_terminal_enabled(app) {
-            context.set.insert(flags::NLD_IN_TERMINAL_FLAG);
-        }
         if ai_settings.is_intelligent_autosuggestions_enabled(app) {
             context.set.insert(flags::INTELLIGENT_AUTOSUGGESTIONS_FLAG);
         }
@@ -15248,12 +15242,6 @@ impl Workspace {
         if ai_settings.is_code_suggestions_enabled(app) {
             context.set.insert(flags::CODE_SUGGESTIONS_FLAG);
         }
-        if ai_settings.is_natural_language_autosuggestions_enabled(app) {
-            context
-                .set
-                .insert(flags::NATURAL_LANGUAGE_AUTOSUGGESTIONS_FLAG);
-        }
-
         if ai_settings.is_shared_block_title_generation_enabled(app) {
             context
                 .set
