@@ -1,5 +1,5 @@
 #[cfg(feature = "local_fs")]
-use ai::skills::SKILL_PROVIDER_DEFINITIONS;
+use crate::terminal::cli_agent_sessions::skills::SKILL_PROVIDER_DEFINITIONS;
 #[cfg(feature = "local_fs")]
 use repo_metadata::RepoMetadataModel;
 use repo_metadata::repositories::DetectedRepositories;

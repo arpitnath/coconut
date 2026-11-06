@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ai::skills::SkillProvider;
+use crate::terminal::cli_agent_sessions::skills::SkillProvider;
 use chrono::Local;
 use pathfinder_color::ColorU;
 use smol_str::SmolStr;
