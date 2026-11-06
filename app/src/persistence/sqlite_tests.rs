@@ -125,9 +125,7 @@ fn sqlite_read_restores_app_state_and_codebase_metadata() {
     let app_state = AppState {
         windows: vec![test_terminal_window_snapshot(false)],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
     let metadata = test_codebase_metadata("/tmp/remote-repo");
@@ -211,21 +209,15 @@ fn test_deduplicate_snapshots() {
     let snapshot_1 = AppState {
         active_window_index: Some(1),
         block_lists: Default::default(),
-        windows: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        windows: Default::default(),    };
     let snapshot_2 = AppState {
         active_window_index: Some(2),
         block_lists: Default::default(),
-        windows: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        windows: Default::default(),    };
     let snapshot_3 = AppState {
         active_window_index: Some(3),
         block_lists: Default::default(),
-        windows: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        windows: Default::default(),    };
 
     let original_events = vec![
         ModelEvent::UpsertNotebook {
@@ -290,13 +282,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
                         shell_type: crate::terminal::shell::ShellType::Zsh,
                     }),
                     is_active: true,
-                    is_read_only: false,
-                    input_config: None,
-                    llm_model_override: None,
-                    active_profile_id: None,
-                    conversation_ids_to_restore: vec![],
-                    active_conversation_id: None,
-                }),
+                    is_read_only: false,                }),
             }),
             default_directory_color: None,
             selected_color: SelectedTabColor::default(),
@@ -320,9 +306,7 @@ fn test_terminal_window_snapshot(vertical_tabs_panel_open: bool) -> WindowSnapsh
         left_panel_open: false,
         vertical_tabs_panel_open,
         left_panel_width: None,
-        right_panel_width: None,
-        agent_management_filters: None,
-        tab_groups: vec![],
+        right_panel_width: None,        tab_groups: vec![],
     }
 }
 
@@ -338,9 +322,7 @@ fn test_sqlite_round_trips_vertical_tabs_panel_open() {
             test_terminal_window_snapshot(true),
         ],
         active_window_index: Some(1),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -372,9 +354,7 @@ fn test_sqlite_round_trips_window_team_uid() {
     let app_state = AppState {
         windows: vec![assigned_window, test_terminal_window_snapshot(true)],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -408,13 +388,7 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
                             shell_type: crate::terminal::shell::ShellType::Zsh,
                         }),
                         is_active: true,
-                        is_read_only: false,
-                        input_config: None,
-                        llm_model_override: None,
-                        active_profile_id: None,
-                        conversation_ids_to_restore: vec![],
-                        active_conversation_id: None,
-                    }),
+                        is_read_only: false,                    }),
                 }),
                 default_directory_color: None,
                 selected_color: SelectedTabColor::default(),
@@ -438,14 +412,10 @@ fn test_sqlite_round_trips_custom_vertical_tabs_title() {
             left_panel_open: false,
             vertical_tabs_panel_open: false,
             left_panel_width: None,
-            right_panel_width: None,
-            agent_management_filters: None,
-            tab_groups: vec![],
+            right_panel_width: None,            tab_groups: vec![],
         }],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -520,14 +490,10 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
             left_panel_open: false,
             vertical_tabs_panel_open: false,
             left_panel_width: None,
-            right_panel_width: None,
-            agent_management_filters: None,
-            tab_groups: vec![],
+            right_panel_width: None,            tab_groups: vec![],
         }],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -580,13 +546,7 @@ fn test_sqlite_round_trips_tab_groups() {
                     shell_type: crate::terminal::shell::ShellType::Zsh,
                 }),
                 is_active: true,
-                is_read_only: false,
-                input_config: None,
-                llm_model_override: None,
-                active_profile_id: None,
-                conversation_ids_to_restore: vec![],
-                active_conversation_id: None,
-            }),
+                is_read_only: false,            }),
         }),
         default_directory_color: None,
         selected_color: SelectedTabColor::default(),
@@ -611,13 +571,7 @@ fn test_sqlite_round_trips_tab_groups() {
                     shell_type: crate::terminal::shell::ShellType::Zsh,
                 }),
                 is_active: false,
-                is_read_only: false,
-                input_config: None,
-                llm_model_override: None,
-                active_profile_id: None,
-                conversation_ids_to_restore: vec![],
-                active_conversation_id: None,
-            }),
+                is_read_only: false,            }),
         }),
         default_directory_color: None,
         selected_color: SelectedTabColor::default(),
@@ -645,9 +599,7 @@ fn test_sqlite_round_trips_tab_groups() {
             left_panel_open: false,
             vertical_tabs_panel_open: false,
             left_panel_width: None,
-            right_panel_width: None,
-            agent_management_filters: None,
-            tab_groups: vec![TabGroupSnapshot {
+            right_panel_width: None,            tab_groups: vec![TabGroupSnapshot {
                 id: group_id,
                 name: Some("Backend".to_string()),
                 color: SelectedTabColor::Color(AnsiColorIdentifier::Blue),
@@ -657,9 +609,7 @@ fn test_sqlite_round_trips_tab_groups() {
             }],
         }],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -711,13 +661,7 @@ fn test_sqlite_round_trips_pinned_state() {
                     shell_type: crate::terminal::shell::ShellType::Zsh,
                 }),
                 is_active: true,
-                is_read_only: false,
-                input_config: None,
-                llm_model_override: None,
-                active_profile_id: None,
-                conversation_ids_to_restore: vec![],
-                active_conversation_id: None,
-            }),
+                is_read_only: false,            }),
         }),
         default_directory_color: None,
         selected_color: SelectedTabColor::default(),
@@ -742,13 +686,7 @@ fn test_sqlite_round_trips_pinned_state() {
                     shell_type: crate::terminal::shell::ShellType::Zsh,
                 }),
                 is_active: false,
-                is_read_only: false,
-                input_config: None,
-                llm_model_override: None,
-                active_profile_id: None,
-                conversation_ids_to_restore: vec![],
-                active_conversation_id: None,
-            }),
+                is_read_only: false,            }),
         }),
         default_directory_color: None,
         selected_color: SelectedTabColor::default(),
@@ -773,13 +711,7 @@ fn test_sqlite_round_trips_pinned_state() {
                     shell_type: crate::terminal::shell::ShellType::Zsh,
                 }),
                 is_active: false,
-                is_read_only: false,
-                input_config: None,
-                llm_model_override: None,
-                active_profile_id: None,
-                conversation_ids_to_restore: vec![],
-                active_conversation_id: None,
-            }),
+                is_read_only: false,            }),
         }),
         default_directory_color: None,
         selected_color: SelectedTabColor::default(),
@@ -807,9 +739,7 @@ fn test_sqlite_round_trips_pinned_state() {
             left_panel_open: false,
             vertical_tabs_panel_open: false,
             left_panel_width: None,
-            right_panel_width: None,
-            agent_management_filters: None,
-            tab_groups: vec![
+            right_panel_width: None,            tab_groups: vec![
                 TabGroupSnapshot {
                     id: pinned_group_id,
                     name: Some("Pinned".to_string()),
@@ -829,9 +759,7 @@ fn test_sqlite_round_trips_pinned_state() {
             ],
         }],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -962,9 +890,7 @@ fn test_sqlite_drops_too_small_bounds_on_save() {
     let app_state = AppState {
         windows: vec![snapshot],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
 
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
@@ -1001,9 +927,7 @@ fn test_sqlite_drops_too_small_bounds_on_read() {
     let app_state = AppState {
         windows: vec![test_terminal_window_snapshot(false)],
         active_window_index: Some(0),
-        block_lists: Default::default(),
-        running_mcp_servers: Default::default(),
-    };
+        block_lists: Default::default(),    };
     save_app_state(&mut conn, &app_state).expect("app state should save");
 
     conn.batch_execute(
@@ -1050,13 +974,11 @@ fn team_member_is_disabled_round_trips_through_sqlite_cache() {
                 is_disabled: true,
             },
         ]),
-        None,
     );
     let workspace = Workspace::from_local_cache(
         format!("{:0>22}", "workspace").into(),
         "Workspace".to_string(),
         Some(vec![team]),
-        None,
     );
 
     let writer = start_writer(conn, database_path.clone()).expect("writer should start");
