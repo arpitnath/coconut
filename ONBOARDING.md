@@ -45,7 +45,7 @@ rebuild (signature help, code actions, rename, inlay hints, crash detection, UTF
 
 ## Setup (macOS)
 
-Do **not** run `./script/bootstrap`; it is Warp-employee tooling and blocks on a gcloud prompt.
+There is no bootstrap script; install Rust, `protoc` and `cargo-bundle` yourself.
 
 ```sh
 # 1. Xcode (full, not just Command Line Tools): the GPU renderer compiles Metal shaders.
@@ -69,12 +69,11 @@ cargo fetch            # optional: downloads all crates up front (~2 GB)
 ## Run
 
 ```sh
-WARP_SKIP_COMMON_SKILLS_INSTALL=1 ./script/run              # debug: first build 20-40 min
-WARP_SKIP_COMMON_SKILLS_INSTALL=1 ./script/run --release    # smooth feel; first build is long
+./script/run              # debug: first build 20-40 min
+./script/run --release    # smooth feel; first build is long
 ```
 
-This builds and launches `WarpOss.app`. It runs as its own channel with its own data in
-`~/.warp-oss`, so it coexists with Warp Stable. Click "Skip for now" on the login screen; the
+This builds and launches `Coconut.app`. Its data lives in `~/.coconut`. Click "Skip for now" on the login screen; the
 terminal, editor and LSP work logged out, and we never log in.
 
 Dev loop: there is no hot reload. Save, Ctrl+C in the run terminal (closes the dev window),
@@ -118,7 +117,7 @@ say what changed and why. Pushes to the personal repo use the account that owns 
 | Tool registry (formatters, linters, detection, overrides) | `crates/coconut_tools/` |
 | LSP client | `crates/lsp/` |
 | Process monitor and panel | `app/src/system/process_*.rs` |
-| Themes (YAML) and theme engine | `~/.warp-oss/themes/`, `crates/warp_core/src/ui/theme/` |
+| Themes (YAML) and theme engine | `~/.coconut/themes/`, `crates/warp_core/src/ui/theme/` |
 | Appearance and fonts | `app/src/appearance.rs`, `app/src/settings/` |
 | UI framework (GPU, elements, views) | `crates/warpui/`, `crates/warpui_core/` |
 | Settings definitions | `app/src/settings/*.rs` (`define_settings_group!`) |
@@ -135,7 +134,7 @@ Product shape: `~/Desktop/refs/next-editor/01-what-it-is.md`.
   read from a tick or event, never during another view's update.
 - Any edit in `app/` recompiles the whole crate. `cargo check` first, build last.
 - Two cargo or rustup commands at once corrupt each other's work. One at a time.
-- Settings for the dev build: `~/.warp-oss/settings.toml`. Formatter and linter overrides go
+- Settings for the dev build: `~/.coconut/settings.toml`. Formatter and linter overrides go
   under `[code.tools.<language>]`; a repo can carry its own in `.coconut/tools.toml`.
 - Tests go in `*_tests.rs` files included with `#[cfg(test)] #[path = "..._tests.rs"] mod tests;`.
 - Comments explain *why*, never what. The formatter wraps at 100 columns.

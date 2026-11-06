@@ -1,17 +1,21 @@
 <p align="center">
-  <img src="app/channels/oss/icon/coconut/512x512.png" width="128" alt="coconut">
+  <img src="app/channels/coconut/icon/no-padding/512x512.png" width="128" alt="coconut">
 </p>
 
-<h1 align="center">coconut</h1>
+<h1 align="center">Coconut</h1>
 
 <p align="center">A terminal IDE for reading and reviewing agent-written code.</p>
 
-Work in progress. Not ready for anyone but us.
+Coconut is a native, GPU-rendered terminal built in Rust. Settings, projects and
+state live in `~/.coconut`.
 
-Run the dev build:
+Prerequisites: Rust (via `rustup`; the pinned toolchain installs itself), `protoc`, and
+`cargo-bundle` (`cargo install cargo-bundle`).
+
+Build and run:
 
 ```sh
-WARP_SKIP_COMMON_SKILLS_INSTALL=1 ./script/run --release
+./script/run
 ```
 
 Forked from [Warp](https://github.com/warpdotdev/warp) (AGPL-3.0, see `LICENSE-AGPL`; the `warpui` crates are MIT, see `LICENSE-MIT`).
