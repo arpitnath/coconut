@@ -97,7 +97,7 @@ fn test_apply_v4a_final_bytes() {
 
 fn mock_model(app: &mut App, text: &str, version: ContentVersion) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, None, ctx);
         let state = InitialBufferState::plain_text(text).with_version(version);
         model.reset_content(state, ctx);
@@ -115,7 +115,7 @@ fn mock_model_with_buffer(
     buffer: ModelHandle<Buffer>,
 ) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, Some(buffer), ctx);
         model.set_language_with_local_path(Path::new("/test.rs"), ctx);
         model
@@ -129,7 +129,7 @@ fn mock_model_with_diff(
     version: ContentVersion,
 ) -> ModelHandle<CodeEditorModel> {
     app.add_model(|ctx| {
-        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx), None);
+        let styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         let mut model = CodeEditorModel::new(styles, None, false, None, ctx);
         let state = InitialBufferState::plain_text(current_text).with_version(version);
         model.reset_content(state, ctx);
@@ -1383,4 +1383,119 @@ fn test_late_base_recomputes_diff_hunks() {
             assert_eq!(editor.diff().as_ref(ctx).diff_hunk_count(), 1);
         });
     })
+}
+
+/// Applies edits made against the buffer's text, the way saving does.
+fn apply_text_edits(
+    app: &mut App,
+    editor: &ModelHandle<CodeEditorModel>,
+    edits: Vec<(String, Range<usize>)>,
+) {
+    let edits =
+        Vec1::try_from_vec(crate::code::format_service::into_buffer_offsets(edits)).unwrap();
+    editor.update(app, |editor, ctx| {
+        let selection_model = editor.selection_model.clone();
+        editor.update_content(
+            |mut content, ctx| {
+                content.apply_edit(
+                    BufferEditAction::InsertAtCharOffsetRanges { edits: &edits },
+                    EditOrigin::UserInitiated,
+                    selection_model,
+                    ctx,
+                );
+            },
+            ctx,
+        );
+    });
+}
+
+#[test]
+fn formatting_and_trimming_edits_land_on_the_right_characters() {
+    use crate::code::editor::trailing_whitespace::trailing_ranges;
+    use crate::code::format_service::edits_between;
+
+    App::test((), |mut app| async move {
+        initialize_deps(&mut app);
+        let old = "const a = 1;\nconst hello = 2;\nconst c = 3;\n";
+        let editor = mock_model(&mut app, old, ContentVersion::new());
+        layout_model(&mut app, &editor).await;
+
+        let formatted = old.replace("hello", "HELLO");
+        apply_text_edits(&mut app, &editor, edits_between(old, &formatted));
+        let text = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());
+        assert_eq!(text, formatted);
+
+        // A Windows file is read with `\r\n` but stored with `\n`.
+        editor.update(&mut app, |editor, ctx| {
+            editor.reset_content(InitialBufferState::plain_text(old), ctx);
+            editor.buffer().update(ctx, |buffer, _| {
+                buffer.set_line_ending_mode(LineEnding::CRLF);
+            });
+        });
+        let crlf = editor.read(&app, |editor, ctx| editor.content_string(ctx).into_string());
+        assert_eq!(crlf, old.replace('\n', "\r\n"));
+        apply_text_edits(
+            &mut app,
+            &editor,
+            edits_between(&crlf, &crlf.replace("hello", "HELLO")),
+        );
+        let text = editor.read(&app, |editor, ctx| {
+            editor.content().as_ref(ctx).text().into_string()
+        });
+        assert_eq!(text, formatted);
+
+        // Trim reads a Windows file with `\n` line endings, as the buffer stores it.
+        editor.update(&mut app, |editor, ctx| {
+            editor.reset_content(InitialBufferState::plain_text("a {  \n\tb;\t\n}\n"), ctx);
+            editor.buffer().update(ctx, |buffer, _| {
+                buffer.set_line_ending_mode(LineEnding::CRLF);
+            });
+        });
+        let untrimmed = editor.read(&app, |editor, ctx| {
+            editor
+                .content_string(ctx)
+                .to_format::<LF>()
+                .as_str()
+                .to_owned()
+        });
+        let edits = trailing_ranges(&untrimmed)
+            .into_iter()
+            .rev()
+            .map(|range| (String::new(), range))
+            .collect();
+        apply_text_edits(&mut app, &editor, edits);
+        let text = editor.read(&app, |editor, ctx| {
+            editor.content().as_ref(ctx).text().into_string()
+        });
+        assert_eq!(text, "a {\n\tb;\n}\n");
+    });
+}
+
+#[test]
+fn undoing_a_revert_keeps_the_cursor_on_the_change() {
+    App::test((), |mut app| async move {
+        initialize_deps(&mut app);
+        let editor = mock_model_with_diff(
+            &mut app,
+            "a\nb\nc\nd\n",
+            "a\nb\nC\nd\n",
+            ContentVersion::new(),
+        );
+        layout_model(&mut app, &editor).await;
+        compute_diff_and_expand(&mut app, &editor).await;
+
+        let cursor_on_change = vec1![SelectionOffsets {
+            head: CharOffset::from(5),
+            tail: CharOffset::from(5),
+        }];
+        editor.update(&mut app, |editor, ctx| {
+            editor.reverse_diff_by_index(0, ctx);
+            assert_eq!(editor.content.as_ref(ctx).text().as_str(), "a\nb\nc\nd\n");
+            assert_eq!(editor.selections(ctx), cursor_on_change);
+
+            editor.undo(ctx);
+            assert_eq!(editor.content.as_ref(ctx).text().as_str(), "a\nb\nC\nd\n");
+            assert_eq!(editor.selections(ctx), cursor_on_change);
+        });
+    });
 }

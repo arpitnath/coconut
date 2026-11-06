@@ -97,6 +97,73 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.format_on_save",
         description: "Whether saving with Cmd+S formats the file first, using the project's own formatters (such as Prettier or ESLint) when configured, otherwise the language server. Auto-save never formats.",
     },
+    // Draws a faint line at each indentation level, brighter for the block around the cursor.
+    show_indent_guides: ShowIndentGuides {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.show_indent_guides",
+        description: "Whether the code editor draws a faint line at each indentation level, with the one around the cursor brighter.",
+    },
+    // Highlights the bracket next to the cursor and its partner.
+    highlight_matching_brackets: HighlightMatchingBrackets {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.highlight_matching_brackets",
+        description: "Whether the code editor highlights the bracket next to the cursor and its matching bracket.",
+    },
+    // Highlights the other places the word under the cursor appears.
+    highlight_occurrences: HighlightOccurrences {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.highlight_occurrences",
+        description: "Whether the code editor highlights every other occurrence of the word under the cursor.",
+    },
+    // Marks spaces and tabs at the ends of lines faintly.
+    show_trailing_whitespace: ShowTrailingWhitespace {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.show_trailing_whitespace",
+        description: "Whether the code editor marks spaces and tabs at the ends of lines with faint dots and lines.",
+    },
+    // Pins the first line of the functions and classes you're scrolled inside.
+    sticky_scroll: StickyScroll {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.sticky_scroll",
+        description: "Whether the code editor pins the first line of the functions, classes and similar blocks you're scrolled inside to the top.",
+    },
+    // Removes spaces and tabs at the ends of lines on an explicit save. Markdown files are left
+    // alone because two trailing spaces there mean a line break.
+    trim_trailing_whitespace_on_save: TrimTrailingWhitespaceOnSave {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.trim_trailing_whitespace_on_save",
+        description: "Whether saving with Cmd+S removes spaces and tabs at the ends of lines. Markdown files and auto-save are left alone.",
+    },
     // Controls whether the Warp text editor automatically saves file changes as the
     // user types (debounced) and when the editor loses focus. Only applies to the
     // Warp text editor, not the command line or AI input.

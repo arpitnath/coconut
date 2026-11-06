@@ -4,18 +4,8 @@ use std::collections::HashMap;
 
 use warpui::{AppContext, WindowId};
 
-use crate::root_view::RootView;
-
 pub use self::table::ProcessTable;
-
-/// Column a process view sorts by. Children are sorted within their parent so the tree holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortKey {
-    Memory,
-    Cpu,
-    Pid,
-    Name,
-}
+use crate::root_view::RootView;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessRow {
@@ -129,12 +119,11 @@ pub fn memory(bytes: u64) -> String {
 
 #[cfg(not(target_family = "wasm"))]
 mod table {
-    use std::cmp::Ordering;
     use std::collections::{BTreeMap, HashMap};
 
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-    use super::{ProcessRow, Snapshot, SortKey};
+    use super::{ProcessRow, Snapshot};
 
     pub struct ProcessTable(System);
 
@@ -144,9 +133,8 @@ mod table {
         }
 
         pub fn refresh(&mut self) {
-            // Warp skips CPU sampling across the whole table on Windows: each sample there is an
-            // inter-processor interrupt and can trip the DPC watchdog (see
-            // `SystemInfo::all_processes_refresh_kind`).
+            // CPU sampling every process on Windows can trip the DPC watchdog. See
+            // `SystemInfo::all_processes_refresh_kind`.
             #[cfg(windows)]
             let kind = ProcessRefreshKind::nothing().with_memory();
             #[cfg(not(windows))]
@@ -159,8 +147,8 @@ mod table {
             );
         }
 
-        /// Flattens the tree rooted at this process, children sorted by `sort` within each parent.
-        pub fn snapshot(&self, labels: &HashMap<u32, String>, sort: SortKey) -> Snapshot {
+        /// Flattens the tree rooted at this process, largest memory first within each parent.
+        pub fn snapshot(&self, labels: &HashMap<u32, String>) -> Snapshot {
             let Ok(root) = sysinfo::get_current_pid() else {
                 return Snapshot::default();
             };
@@ -172,7 +160,7 @@ mod table {
                 }
             }
             for kids in children.values_mut() {
-                kids.sort_by(|a, b| self.compare(*a, *b, sort));
+                kids.sort_by_key(|pid| std::cmp::Reverse(self.memory(*pid)));
             }
 
             let mut snapshot = Snapshot::default();
@@ -180,16 +168,8 @@ mod table {
             snapshot
         }
 
-        fn compare(&self, a: Pid, b: Pid, sort: SortKey) -> Ordering {
-            let (Some(a), Some(b)) = (self.0.process(a), self.0.process(b)) else {
-                return Ordering::Equal;
-            };
-            match sort {
-                SortKey::Memory => b.memory().cmp(&a.memory()),
-                SortKey::Cpu => b.cpu_usage().total_cmp(&a.cpu_usage()),
-                SortKey::Pid => a.pid().cmp(&b.pid()),
-                SortKey::Name => a.name().cmp(b.name()),
-            }
+        fn memory(&self, pid: Pid) -> u64 {
+            self.0.process(pid).map_or(0, |process| process.memory())
         }
 
         fn walk(
@@ -225,7 +205,7 @@ mod table {
 mod table {
     use std::collections::HashMap;
 
-    use super::{Snapshot, SortKey};
+    use super::Snapshot;
 
     pub struct ProcessTable;
 
@@ -236,7 +216,7 @@ mod table {
 
         pub fn refresh(&mut self) {}
 
-        pub fn snapshot(&self, _labels: &HashMap<u32, String>, _sort: SortKey) -> Snapshot {
+        pub fn snapshot(&self, _labels: &HashMap<u32, String>) -> Snapshot {
             Snapshot::default()
         }
     }

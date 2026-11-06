@@ -19,7 +19,7 @@ use crate::editor::InteractionState;
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view::{self, HeaderContent, StandardHeader, StandardHeaderOptions};
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
-use crate::system::process_table::{ProcessTable, SortKey, shell_labels};
+use crate::system::process_table::{ProcessTable, shell_labels};
 
 /// Header text for the process panel pane.
 pub const PROCESS_PANEL_HEADER_TEXT: &str = "Processes";
@@ -116,7 +116,7 @@ impl ProcessPanelView {
             return;
         };
         let labels = shell_labels(ctx.window_id(), ctx);
-        let text = table.snapshot(&labels, SortKey::Memory).plain_text();
+        let text = table.snapshot(&labels).plain_text();
         self.editor.update(ctx, |view, ctx| {
             view.reset(InitialBufferState::plain_text(&text), ctx);
             // ponytail: every tick resets the buffer and scrolls to the top, so a tree taller than

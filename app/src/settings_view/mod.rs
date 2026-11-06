@@ -62,6 +62,7 @@ mod ai_shared;
 mod appearance_page;
 mod cli_agents_page;
 mod code_editor_review_page;
+pub(crate) mod code_editor_toggles;
 mod code_indexing_page;
 mod directory_color_add_picker;
 mod features;
@@ -490,6 +491,12 @@ pub mod flags {
     pub const SHOW_PROJECT_EXPLORER: &str = "ShowProjectExplorer";
     pub const SHOW_GLOBAL_SEARCH: &str = "ShowGlobalSearch";
     pub const SHOW_HIDDEN_FILES: &str = "ShowHiddenFiles";
+    pub const SHOW_INDENT_GUIDES: &str = "ShowIndentGuides";
+    pub const HIGHLIGHT_MATCHING_BRACKETS: &str = "HighlightMatchingBrackets";
+    pub const HIGHLIGHT_OCCURRENCES: &str = "HighlightOccurrences";
+    pub const SHOW_TRAILING_WHITESPACE: &str = "ShowTrailingWhitespace";
+    pub const TRIM_TRAILING_WHITESPACE_ON_SAVE: &str = "TrimTrailingWhitespaceOnSave";
+    pub const STICKY_SCROLL: &str = "StickyScroll";
 }
 
 pub fn init_actions_from_parent_view<T: Action + Clone>(

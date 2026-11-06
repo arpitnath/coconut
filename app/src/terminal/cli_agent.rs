@@ -610,26 +610,6 @@ fn export_review_comment_for_cli_prompt(comment: &str) -> String {
     result
 }
 
-/// Builds a prompt string for a single diff hunk location suitable for writing
-/// to a CLI agent's PTY. Includes change stats (+N -N) and instructs the agent
-/// to run `git diff` for full context.
-///
-/// # Location format
-/// `<path> L<start>-L<end>` where `start` and `end` are 1-indexed and both
-/// ends are **inclusive**.
-pub fn build_diff_hunk_prompt(
-    file_path: &str,
-    start_line: usize,
-    end_line: usize,
-    lines_added: u32,
-    lines_removed: u32,
-) -> String {
-    format!(
-        "{file_path} L{start_line}-L{end_line} (+{lines_added} -{lines_removed}) \
-         -- run `git diff` to see the full context."
-    )
-}
-
 /// Builds a prompt string for a set of diff file context hunks suitable for
 /// writing to a CLI agent's PTY.
 ///

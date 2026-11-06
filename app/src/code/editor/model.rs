@@ -2,7 +2,7 @@
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
 
 use std::future::Future;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use line_ending::LineEnding;
 use num_traits::SaturatingSub;
 use rangemap::{RangeMap, RangeSet};
 use string_offset::CharOffset;
+use syntax_tree::brackets::BracketPair;
 use syntax_tree::{ColorMap, DecorationStateEvent, SyntaxTreeState};
 use vec1::{Vec1, vec1};
 use vim::vim::{
@@ -34,6 +35,7 @@ use vim::{
 use warp_core::platform::SessionPlatform;
 use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::theme::Fill;
+use warp_core::ui::theme::color::internal_colors;
 use warp_editor::content::anchor::Anchor;
 use warp_editor::content::buffer::{
     AutoScrollBehavior, Buffer, BufferEditAction, BufferEvent, BufferSelectAction, EditOrigin,
@@ -45,6 +47,7 @@ use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
 use warp_editor::content::text::{BufferBlockStyle, IndentBehavior, IndentUnit};
+use warp_editor::content::text_index;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer;
 use warp_editor::editor::TextDecoration;
@@ -52,9 +55,9 @@ use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
 use warp_editor::multiline::{AnyMultilineString, LF, MultilineString};
 use warp_editor::render::model::{
     AutoScrollMode, BlockItem, BlockSpacings, BrokenLinkStyle, CheckBoxStyle, ColumnUnit,
-    Decoration, HorizontalRuleStyle, InlineCodeStyle, LineCount, LineDecoration, ParagraphStyles,
-    RenderEvent, RenderLineLocation, RenderState, RichTextStyles, StyleUpdateAction, TableStyle,
-    UpdateDecorationAfterLayout, WidthSetting,
+    Decoration, DecorationLayer as TextDecorationLayer, HorizontalRuleStyle, InlineCodeStyle,
+    LineCount, LineDecoration, ParagraphStyles, RenderEvent, RenderLineLocation, RenderState,
+    RichTextStyles, StyleUpdateAction, TableStyle, UpdateDecorationAfterLayout, WidthSetting,
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
 use warp_util::standardized_path::StandardizedPath;
@@ -76,9 +79,11 @@ use super::diff::{
 use super::line::EditorLineLocation;
 use crate::appearance::Appearance;
 use crate::code::editor::line_iterator::LineIterator;
+use crate::code::editor::occurrences::{word_at, word_occurrences};
 use crate::code_review::comments::{CommentId, CommentOrigin, LineDiffContent};
 use crate::editor::InteractionState;
 use crate::notebooks::editor::model::word_unit;
+use crate::settings::CodeSettings;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::util::link_detection::get_word_range_at_offset;
 
@@ -125,6 +130,9 @@ pub enum DiffNavigationState {
 }
 
 const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
+/// Occurrence highlighting scans the whole buffer whenever the word under the cursor changes, so
+/// very large files skip it. Roughly the size above which syntax highlighting is skipped too.
+const MAX_OCCURRENCE_SEARCH_CHARS: usize = 2_000_000;
 
 enum IndentMode {
     NewlineAbove,
@@ -325,6 +333,17 @@ pub struct CodeEditorModel {
     replaced_version: Option<BufferVersion>,
     /// Pending debounced diff recompute.
     diff_debounce: Option<AbortHandle>,
+    /// What the occurrence highlights were last found for.
+    occurrence_query: Option<OccurrenceQuery>,
+}
+
+/// A cursor move that lands on the same word in the same buffer version gives the same
+/// highlights, so the whole-buffer search is skipped.
+#[derive(Debug, PartialEq)]
+struct OccurrenceQuery {
+    version: BufferVersion,
+    word: String,
+    fill: Fill,
 }
 
 impl CodeEditorModel {
@@ -431,6 +450,13 @@ impl CodeEditorModel {
         let buffer_handle = content.downgrade();
         let syntax_tree =
             ctx.add_model(|_ctx| SyntaxTreeState::new(buffer_handle, buffer_version, color_map));
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.update_cursor_highlights(ctx);
+        });
+        // The highlight colours come from the theme.
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
+            me.update_cursor_highlights(ctx);
+        });
         ctx.subscribe_to_model(&syntax_tree, |me, _, event, ctx| {
             me.handle_syntax_tree_model_event(event, ctx);
         });
@@ -484,6 +510,7 @@ impl CodeEditorModel {
             pending_syntax_tree_bootstrap: false,
             replaced_version: None,
             diff_debounce: None,
+            occurrence_query: None,
         }
     }
 
@@ -667,6 +694,11 @@ impl CodeEditorModel {
 
     /// We need to set the diff model base to the normalized version of the text. This is because the internal text
     /// representation of the content used for syntax tree highlighting and text rendering uses standard LF.
+    pub fn set_index(&mut self, index: Option<&str>, ctx: &mut ModelContext<Self>) {
+        let index = index.map(MultilineString::<LF>::apply);
+        self.diff.update(ctx, |diff, _ctx| diff.set_index(index));
+    }
+
     pub fn set_base(&mut self, base: &str, recompute_diff: bool, ctx: &mut ModelContext<Self>) {
         let normalized_text = MultilineString::<LF>::apply(base);
         self.diff
@@ -895,14 +927,27 @@ impl CodeEditorModel {
             return;
         };
 
+        // TODO(CLD-558).
+        let buffer = self.buffer().as_ref(ctx);
+        let start = Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
+        let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
+
+        // Undo restores the cursor from before this edit and scrolls to it, so put the cursor on
+        // the change first to keep an undo where the change is.
+        self.selection.update(ctx, |selection, ctx| {
+            selection.update_selection(
+                BufferSelectAction::AddCursorAt {
+                    offset: start,
+                    clear_selections: true,
+                },
+                AutoScrollBehavior::None,
+                ctx,
+            );
+        });
+
         let selection_model = self.selection_model.clone();
         self.update_content(
             |mut content, ctx| {
-                // TODO(CLD-558).
-                let buffer = content.buffer();
-                let start =
-                    Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
-                let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
                 let edit = Vec1::new((text, start..end));
                 content.apply_edit(
                     BufferEditAction::InsertAtCharOffsetRanges { edits: &edit },
@@ -1612,6 +1657,8 @@ impl CodeEditorModel {
                     let delay_rendering = self.delay_rendering.take().expect("Checked above");
                     delay_rendering.flush_render(self, ctx);
                 }
+                // A new tree can change which brackets pair up.
+                self.update_bracket_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SyntaxHighlightingUpdated);
             }
         }
@@ -1786,11 +1833,117 @@ impl CodeEditorModel {
                 });
 
                 self.update_cursor_line_highlights(ctx);
+                self.update_cursor_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SelectionChanged);
             }
             // Handled by selection model.
             BufferEvent::AnchorUpdated { .. } => (),
         }
+    }
+
+    /// The bracket pair next to the cursor, when there is a single cursor.
+    fn matching_bracket(&self, ctx: &AppContext) -> Option<BracketPair<CharOffset>> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        if !selection_model.all_single_cursors() {
+            return None;
+        }
+        self.syntax_tree
+            .as_ref(ctx)
+            .matching_bracket(selection_model.first_selection_head(), ctx)
+    }
+
+    /// The bracket and word highlights that follow the cursor.
+    fn update_cursor_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        self.update_bracket_highlights(ctx);
+        self.update_occurrence_highlights(ctx);
+    }
+
+    fn update_bracket_highlights(&self, ctx: &mut ModelContext<Self>) {
+        let enabled = *CodeSettings::as_ref(ctx).highlight_matching_brackets;
+        let decorations: Vec<_> = enabled
+            .then(|| self.matching_bracket(ctx))
+            .flatten()
+            .map(|pair| {
+                let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
+                [pair.open, pair.close]
+                    .into_iter()
+                    .map(|range| Decoration::over_buffer_range(range).with_background(fill))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(TextDecorationLayer::Brackets, decorations, ctx);
+        });
+    }
+
+    /// 0-based line ranges of the functions, classes and similar blocks around `line`, outermost
+    /// first.
+    pub fn enclosing_scopes(&self, line: usize, ctx: &AppContext) -> Vec<RangeInclusive<usize>> {
+        self.syntax_tree.as_ref(ctx).enclosing_scopes(line)
+    }
+
+    /// Highlights the other places the word under the cursor appears.
+    fn update_occurrence_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        let query = self.occurrence_query_at_cursor(ctx);
+        if query == self.occurrence_query {
+            return;
+        }
+        let decorations: Vec<_> = query
+            .as_ref()
+            .map(|query| {
+                let text = self.content().as_ref(ctx).text();
+                word_occurrences(text.as_str(), &query.word)
+                    .into_iter()
+                    .map(|range| Decoration::over_text(range).with_background(query.fill))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.occurrence_query = query;
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(TextDecorationLayer::Occurrences, decorations, ctx);
+        });
+    }
+
+    /// The word to highlight, read from the characters around the cursor, or `None` when
+    /// highlighting is off or doesn't apply.
+    fn occurrence_query_at_cursor(&self, ctx: &AppContext) -> Option<OccurrenceQuery> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        let buffer = self.content().as_ref(ctx);
+        if !*CodeSettings::as_ref(ctx).highlight_occurrences
+            || !selection_model.all_single_cursors()
+            || buffer.max_charoffset().as_usize() > MAX_OCCURRENCE_SEARCH_CHARS
+        {
+            return None;
+        }
+        let char_at = |index| buffer.char_at(text_index::to_offset(index));
+        let cursor = text_index::from_offset(selection_model.first_selection_head());
+        let range = word_at(cursor, char_at)?;
+        Some(OccurrenceQuery {
+            version: buffer.buffer_version(),
+            word: range.filter_map(char_at).collect(),
+            fill: internal_colors::fg_overlay_2(Appearance::as_ref(ctx).theme()),
+        })
+    }
+
+    /// Moves the cursor to the other bracket of the pair it's next to.
+    pub fn go_to_matching_bracket(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(pair) = self.matching_bracket(ctx) else {
+            return;
+        };
+        let head = self.selection_model.as_ref(ctx).first_selection_head();
+        let target = if head == pair.close.start || head == pair.close.end {
+            pair.open.start
+        } else {
+            pair.close.start
+        };
+        self.vim_set_selections(
+            vec1![SelectionOffsets {
+                head: target,
+                tail: target,
+            }],
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
     }
 
     /// Update the line highlights for the current cursor positions.

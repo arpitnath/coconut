@@ -740,7 +740,9 @@ impl PersistedWorkspace {
         path_env_var: Option<String>,
         ctx: &mut ModelContext<Self>,
     ) {
-        let Some(workspace_root) = crate::code::format_service::lsp_root_for(file_path, ctx) else {
+        let Some(workspace_root) =
+            crate::code::format_service::project_root_in_workspace(file_path, self, ctx)
+        else {
             return;
         };
 

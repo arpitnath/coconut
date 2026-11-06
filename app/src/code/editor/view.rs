@@ -1,10 +1,12 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use code_types::DiffDelta;
 use lazy_static::lazy_static;
@@ -43,9 +45,9 @@ use warpui::elements::new_scrollable::{
     AxisConfiguration, DualAxisConfig, NewScrollableElement, ScrollableAppearance,
 };
 use warpui::elements::{
-    ChildAnchor, ChildView, Dismiss, Fill, Flex, Margin, MouseStateHandle, NewScrollable,
-    OffsetPositioning, Padding, ParentAnchor, ParentElement, ParentOffsetBounds, ScrollStateHandle,
-    Shrinkable, Stack,
+    Border, ChildAnchor, ChildView, ConstrainedBox, Container, Dismiss, Fill, Flex, Hoverable,
+    Margin, MouseStateHandle, NewScrollable, OffsetPositioning, Padding, ParentAnchor,
+    ParentElement, ParentOffsetBounds, ScrollStateHandle, Shrinkable, Stack,
 };
 use warpui::event::ModifiersState;
 use warpui::keymap::Keystroke;
@@ -64,18 +66,22 @@ use crate::code::editor::comment_editor::{CommentEditor, CommentEditorEvent};
 use crate::code::editor::comments::PendingComment;
 use crate::code::editor::diff::DiffStatus;
 use crate::code::editor::element::{
-    AddAsContextButton, CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget,
-    GutterRange, InnerEditor, LineNumberConfig, RevertHunkButton,
+    CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget, GutterRange,
+    InnerEditor, LineNumberConfig, RevertHunkButton,
 };
 use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewEvent};
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
+use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
+use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
     CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
 use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
 use crate::code::editor::scroll::{ScrollPosition, ScrollTrigger, ScrollWheelBehavior};
+use crate::code::editor::sticky_scroll::{MAX_STICKY_LINES, sticky_lines};
+use crate::code::editor::trailing_whitespace::TrailingWhitespace;
 use crate::code::{
     NoopCommentEditorProvider, NoopFindReferencesCardProvider, ShowCommentEditorProvider,
     ShowFindReferencesCardProvider,
@@ -84,7 +90,7 @@ use crate::code_review::comments::{CommentId, CommentOrigin};
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
-use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, FontSettings};
+use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, CodeSettings, FontSettings};
 use crate::view_components::find::FindDirection;
 
 mod actions;
@@ -145,13 +151,15 @@ pub enum CodeEditorEvent {
     EscapePressed,
     /// Emitted when diff decorations are updated (line highlights, removed lines, etc.)
     DiffUpdated,
-    /// Emitted when the plus icon is clicked to add diff hunk context
-    DiffHunkContextAdded {
-        #[allow(dead_code)]
-        line_range: Range<LineCount>,
-    },
     /// Emitted when a diff hunk is reverted
     DiffReverted,
+    /// A change should go into the git index, or come back out of it when `unstage`. The ranges
+    /// are lines of the diff base and of the current content.
+    StagingRequested {
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+    },
     /// Emitted when the inline comment editor is opened.
     CommentEditorOpened,
     HiddenSectionExpanded,
@@ -186,6 +194,13 @@ pub enum CodeEditorEvent {
     VimShowHover,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineMarksKey {
+    version: BufferVersion,
+    indent_guides: bool,
+    trailing_whitespace: bool,
+}
+
 /// Store all states related to displaying the editor content.
 #[derive(Default)]
 struct DisplayHandles {
@@ -193,6 +208,9 @@ struct DisplayHandles {
     horizontal_scroll_state: ScrollStateHandle,
     display_state: DisplayStateHandle,
     wrapper_state_handle: EditorWrapperStateHandle,
+    /// Rebuilt only when the buffer or the marks' settings change.
+    line_marks: RefCell<Option<(LineMarksKey, Arc<LineMarks>)>>,
+    sticky_line_mouse_states: [MouseStateHandle; MAX_STICKY_LINES],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,8 +224,6 @@ struct CodeEditorViewDisplayOptions {
     horizontal_scrollbar_appearance: ScrollableAppearance,
     vertical_scrollbar_appearance: ScrollableAppearance,
     show_nav_bar: bool,
-    /// The add as context button, or `None` if it is not currently visible.
-    diff_hunk_as_context: Option<AddAsContextButton>,
     /// The revert diff button, or `None` if it is not currently visible.
     revert_diff_hunk: Option<RevertHunkButton>,
     /// The add comment button, or `None` if it is not currently visible.
@@ -217,7 +233,6 @@ struct CodeEditorViewDisplayOptions {
     // Provides a starting line number for markdown code blocks.
     starting_line_number: Option<usize>,
     gutter_hover_target: GutterHoverTarget,
-    line_height_override: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -244,7 +259,6 @@ impl SavedComment {
 #[derive(Debug)]
 pub struct CodeEditorRenderOptions {
     vertical_expansion_behavior: VerticalExpansionBehavior,
-    line_height_override: Option<f32>,
     lazy_layout: bool,
     show_comment_editor_provider: Box<dyn ShowCommentEditorProvider>,
     show_find_references_provider: Box<dyn ShowFindReferencesCardProvider>,
@@ -254,7 +268,6 @@ impl CodeEditorRenderOptions {
     pub fn new(vertical_expansion_behavior: VerticalExpansionBehavior) -> Self {
         Self {
             vertical_expansion_behavior,
-            line_height_override: None,
             lazy_layout: false,
             show_comment_editor_provider: Box::new(NoopCommentEditorProvider),
             show_find_references_provider: Box::new(NoopFindReferencesCardProvider),
@@ -263,11 +276,6 @@ impl CodeEditorRenderOptions {
 
     pub fn lazy_layout(mut self) -> Self {
         self.lazy_layout = true;
-        self
-    }
-
-    pub fn line_height_override(mut self, line_height: f32) -> Self {
-        self.line_height_override = Some(line_height);
         self
     }
 
@@ -340,7 +348,6 @@ impl CodeEditorView {
         let initial_styles = code_text_styles(
             appearance_handle.as_ref(ctx),
             font_settings_handle.as_ref(ctx),
-            render_options.line_height_override,
         );
         ctx.subscribe_to_model(&appearance_handle, |me, _, _, ctx| {
             me.handle_appearance_or_font_change(ctx);
@@ -350,6 +357,10 @@ impl CodeEditorView {
         });
         let app_editor_settings_handle = AppEditorSettings::handle(ctx);
         ctx.subscribe_to_model(&app_editor_settings_handle, |_, _, _, ctx| {
+            ctx.notify();
+        });
+        // Indent guides, whitespace marks and sticky scroll read these when drawing.
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |_, _, _, ctx| {
             ctx.notify();
         });
 
@@ -446,7 +457,6 @@ impl CodeEditorView {
                 show_line_numbers: true,
                 starting_line_number: None,
                 show_nav_bar: true,
-                diff_hunk_as_context: Default::default(),
                 revert_diff_hunk: Default::default(),
                 comment_button: Default::default(),
                 // By default expand diff indicators on hover.
@@ -464,7 +474,6 @@ impl CodeEditorView {
                     false,
                 ),
                 gutter_hover_target: GutterHoverTarget::GutterElement,
-                line_height_override: render_options.line_height_override,
             },
             pending_scroll: None,
             supports_vim_mode,
@@ -497,25 +506,6 @@ impl CodeEditorView {
 
     pub fn window_id(&self) -> WindowId {
         self.window_id
-    }
-
-    pub fn set_add_diff_hunk_as_context_button(
-        &mut self,
-        enabled: bool,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        let button = Some(AddAsContextButton::new(enabled));
-        if self.display_options.diff_hunk_as_context != button {
-            self.display_options.diff_hunk_as_context = button;
-            ctx.notify();
-        }
-    }
-
-    /// Enables the add context button (plus icon) in diff hunks. Only enable this for code review views.
-    pub fn with_add_context_button(mut self) -> Self {
-        self.display_options.diff_hunk_as_context =
-            Some(AddAsContextButton::new(true /* enabled */));
-        self
     }
 
     /// Enables the "revert" button on diff hunks. Only enable this for code review views.
@@ -636,6 +626,13 @@ impl CodeEditorView {
         });
     }
 
+    /// Sets the file's staged content, so changes show whether they're staged after the next
+    /// diff.
+    pub fn set_index(&self, index: Option<&str>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_index(index, ctx));
+    }
+
     pub fn set_base(&self, base: &str, recompute_diff: bool, ctx: &mut ViewContext<Self>) {
         self.model
             .update(ctx, |model, ctx| model.set_base(base, recompute_diff, ctx));
@@ -675,7 +672,7 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
-            Default::default(),
+            Some(self.line_marks(ctx)),
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -970,7 +967,7 @@ impl CodeEditorView {
         // CodeEditorView also includes a gutter (line numbers). We need to offset
         // the bounds by the gutter width when line numbers are shown.
         let gutter_offset = if self.display_options.show_line_numbers {
-            super::element::GUTTER_WIDTH
+            self.display_states.wrapper_state_handle.gutter_width()
         } else {
             0.0
         };
@@ -1364,6 +1361,8 @@ impl CodeEditorView {
                 text_color: theme.sub_text_color(theme.background()).into(),
                 highlight_text_color: theme.main_text_color(theme.background()).into(),
                 starting_line_number: self.display_options.starting_line_number,
+                max_line_number: self.display_options.starting_line_number.unwrap_or(1)
+                    + self.model.as_ref(ctx).line_count(ctx),
                 mode: *editor_settings.code_editor_line_number_mode.value(),
                 active_line_number: self.active_cursor_line_for_line_numbers(ctx),
                 active_cursor_is_visible: self.is_focused(ctx) && self.is_editable(ctx),
@@ -1479,11 +1478,13 @@ impl CodeEditorView {
             return;
         }
 
+        // A clicked hunk is already on screen, so only scroll when nothing was clicked.
+        let clicked = line_range.is_some();
         let toggle_to_on = self
             .model
             .update(ctx, |model, ctx| model.toggle_diff_nav(line_range, ctx));
 
-        if toggle_to_on {
+        if toggle_to_on && !clicked {
             self.nav_bar.update(ctx, |nav_bar, ctx| {
                 nav_bar.autoscroll(ctx);
             });
@@ -1504,11 +1505,7 @@ impl CodeEditorView {
 
     /// Handles [`Appearance`] changes by updating the render model.
     fn handle_appearance_or_font_change(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_styles = code_text_styles(
-            Appearance::as_ref(ctx),
-            FontSettings::as_ref(ctx),
-            self.display_options.line_height_override,
-        );
+        let new_styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         self.model.update(ctx, move |model, ctx| {
             model.handle_appearance_or_font_change(new_styles, ctx);
         });
@@ -1535,6 +1532,103 @@ impl CodeEditorView {
     pub fn focus(&self, ctx: &mut ViewContext<Self>) {
         ctx.focus_self();
         ctx.emit(CodeEditorEvent::Focused);
+    }
+
+    /// The headers of the scopes the top of the viewport is inside, each clickable to jump to it.
+    /// Only editors that scroll themselves get one.
+    fn render_sticky_header(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        if !*CodeSettings::as_ref(app).sticky_scroll
+            || !matches!(
+                self.display_options.vertical_expansion_behavior,
+                VerticalExpansionBehavior::FillMaxHeight
+            )
+        {
+            return None;
+        }
+        let model = self.model.as_ref(app);
+        let render_state = model.render_state().as_ref(app);
+        let scroll_top = render_state.viewport().scroll_top().as_f32();
+        if scroll_top <= 0. {
+            return None;
+        }
+        let line_height = render_state.styles().base_line_height().as_f32();
+        let content = render_state.content();
+        let lines = sticky_lines(
+            |depth| {
+                content
+                    .block_at_height((scroll_top + depth as f32 * line_height) as f64)
+                    .map_or(usize::MAX, |block| block.start_line.as_usize())
+            },
+            |line| model.enclosing_scopes(line.saturating_add(1), app),
+        );
+        if lines.is_empty() {
+            return None;
+        }
+
+        let mut column = Flex::column();
+        for (line, mouse_state) in lines
+            .into_iter()
+            .zip(&self.display_states.sticky_line_mouse_states)
+        {
+            let line_number = LineCount::from(line);
+            let location = |line_number| EditorLineLocation::Current {
+                line_number,
+                line_range: line_number..line_number + LineCount::from(1),
+            };
+            let row = self.lens_for_line_range(
+                location(line_number)..location(line_number + LineCount::from(1)),
+                app,
+            );
+            // The lens would otherwise take the editor's fill-the-height sizing.
+            let row = ConstrainedBox::new(row).with_height(line_height).finish();
+            column.add_child(
+                Hoverable::new(mouse_state.clone(), move |_| row)
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::RevealLine(line));
+                    })
+                    .finish(),
+            );
+        }
+        let theme = Appearance::as_ref(app).theme();
+        Some(
+            Container::new(column.finish())
+                .with_background(theme.background())
+                .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+    }
+
+    fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
+        let settings = CodeSettings::as_ref(ctx);
+        let key = LineMarksKey {
+            version: self.buffer_version(ctx),
+            indent_guides: *settings.show_indent_guides,
+            trailing_whitespace: *settings.show_trailing_whitespace,
+        };
+        let mut cache = self.display_states.line_marks.borrow_mut();
+        if let Some((cached_key, marks)) = cache.as_ref()
+            && *cached_key == key
+        {
+            return marks.clone();
+        }
+
+        let unit_columns = match self.indent_unit(ctx) {
+            IndentUnit::Tab => TAB_SIZE.into(),
+            IndentUnit::Space(columns) => columns,
+        };
+        let text = self.model.as_ref(ctx).buffer().as_ref(ctx).text();
+        let text = text.as_str();
+        let marks = Arc::new(LineMarks {
+            indent_guides: key
+                .indent_guides
+                .then(|| IndentGuides::new(text, unit_columns, TAB_SIZE.into())),
+            trailing_whitespace: key
+                .trailing_whitespace
+                .then(|| TrailingWhitespace::new(text, TAB_SIZE.into())),
+        });
+        *cache = Some((key, marks.clone()));
+        marks
     }
 
     pub fn indent_unit(&self, ctx: &AppContext) -> IndentUnit {
@@ -2795,9 +2889,9 @@ impl View for CodeEditorView {
             } else {
                 None
             },
-            self.display_options.diff_hunk_as_context,
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
+            Some(self.line_marks(app)),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,
@@ -2864,6 +2958,17 @@ impl View for CodeEditorView {
         let mut stack = Stack::new()
             .with_constrain_absolute_children()
             .with_child(col.finish());
+        if let Some(sticky_header) = self.render_sticky_header(app) {
+            stack.add_positioned_child(
+                sticky_header,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 0.),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
         if let Some(find_bar) = &self.find_bar
             && find_bar.as_ref(app).is_open()
         {
@@ -2981,21 +3086,23 @@ impl View for CodeEditorView {
     }
 }
 
-pub fn code_text_styles(
-    appearance: &Appearance,
-    font_settings: &FontSettings,
-    line_height_override: Option<f32>,
-) -> RichTextStyles {
+/// Columns a tab takes in code editors.
+const TAB_SIZE: u8 = 4;
+
+/// Zed's default ("comfortable") line height, used by every code editor.
+pub const CODE_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.618;
+
+pub fn code_text_styles(appearance: &Appearance, font_settings: &FontSettings) -> RichTextStyles {
     let mut styling = rich_text_styles(appearance, font_settings);
     let theme = appearance.theme();
     styling.base_text = ParagraphStyles {
         font_size: appearance.monospace_font_size(),
-        line_height_ratio: line_height_override.unwrap_or(appearance.line_height_ratio()),
+        line_height_ratio: CODE_EDITOR_LINE_HEIGHT_RATIO,
         font_family: appearance.monospace_font_family(),
         font_weight: Default::default(),
         text_color: theme.main_text_color(theme.background()).into_solid(),
         baseline_ratio: 0.8,
-        fixed_width_tab_size: Some(4),
+        fixed_width_tab_size: Some(TAB_SIZE),
     };
     styling.block_spacings.text = BlockSpacing {
         margin: Margin::uniform(0.).with_left(1.),

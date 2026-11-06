@@ -48,9 +48,7 @@ fn create_default_serialized_block() -> SerializedBlock {
         shell_host: None,
         is_background: false,
         prompt_snapshot: None,
-        ai_metadata: None,
         is_local: None,
-        agent_view_visibility: None,
     }
 }
 
@@ -397,11 +395,7 @@ fn test_restored_blocks_on_different_host() {
                 hostname: "local:host".to_owned(),
             }),
             is_background: false,
-            prompt_snapshot: None,
-            ai_metadata: None,
-            is_local: Some(true),
-            agent_view_visibility: None,
-        }
+            prompt_snapshot: None,            is_local: Some(true),        }
         .into(),
         SerializedBlock {
             id: BlockId::new(),
@@ -435,11 +429,7 @@ fn test_restored_blocks_on_different_host() {
                 hostname: "local:host".to_owned(),
             }),
             is_background: false,
-            prompt_snapshot: None,
-            ai_metadata: None,
-            is_local: Some(true),
-            agent_view_visibility: None,
-        }
+            prompt_snapshot: None,            is_local: Some(true),        }
         .into(),
         SerializedBlock {
             id: BlockId::new(),
@@ -473,11 +463,7 @@ fn test_restored_blocks_on_different_host() {
                 hostname: "webserver".to_owned(),
             }),
             is_background: false,
-            prompt_snapshot: None,
-            ai_metadata: None,
-            is_local: Some(false),
-            agent_view_visibility: None,
-        }
+            prompt_snapshot: None,            is_local: Some(false),        }
         .into(),
         SerializedBlock {
             id: BlockId::new(),
@@ -507,11 +493,7 @@ fn test_restored_blocks_on_different_host() {
             session_id: None,
             shell_host: None,
             is_background: false,
-            prompt_snapshot: None,
-            ai_metadata: None,
-            is_local: Some(true),
-            agent_view_visibility: None,
-        }
+            prompt_snapshot: None,            is_local: Some(true),        }
         .into(),
     ];
     let model = TerminalModel::mock(Some(&restored_blocks), None);
