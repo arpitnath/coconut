@@ -83,6 +83,8 @@ struct RootChanges {
     staged: Vec<ChangeRow>,
     changes: Vec<ChangeRow>,
     untracked: Vec<ChangeRow>,
+    /// Hover state of each group's title row and its two buttons, in `Group::ALL` order.
+    header_states: [(MouseStateHandle, [MouseStateHandle; 2]); 4],
 }
 
 impl RootChanges {
@@ -112,6 +114,16 @@ pub enum ChangesAction {
     Discard {
         root: PathBuf,
         path: PathBuf,
+        discard: Discard,
+    },
+    StageMany {
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        unstage: bool,
+    },
+    DiscardMany {
+        root: PathBuf,
+        paths: Vec<PathBuf>,
         discard: Discard,
     },
     Commit {
@@ -302,40 +314,89 @@ impl ChangesView {
     }
 
     fn render_group_header(
-        title: &str,
-        count: usize,
+        group: Group,
+        section: &RootChanges,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
+        let rows = section.rows(group);
+        let count = rows.len();
+        let title = group.title();
+        let index = Group::ALL.iter().position(|g| *g == group).unwrap_or_default();
+        let (mouse_state, button_states) = &section.header_states[index];
+        let paths: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
+        let root = section.root.clone();
+        let stage = |unstage| ChangesAction::StageMany {
+            root: root.clone(),
+            paths: paths.clone(),
+            unstage,
+        };
+        let discard = |discard| ChangesAction::DiscardMany {
+            root: root.clone(),
+            paths: paths.clone(),
+            discard,
+        };
+        let buttons = match group {
+            Group::Conflicts => vec![(Icon::Plus, stage(false))],
+            Group::Staged => vec![(Icon::Minus, stage(true))],
+            Group::Changes => vec![
+                (Icon::ReverseLeft, discard(Discard::WorkingTree)),
+                (Icon::Plus, stage(false)),
+            ],
+            Group::Untracked => vec![
+                (Icon::ReverseLeft, discard(Discard::Untracked)),
+                (Icon::Plus, stage(false)),
+            ],
+        };
         let theme = appearance.theme();
         let color = ItemHighlightState::None.text_and_icon_color(appearance);
-        let badge = Container::new(
-            Text::new_inline(count.to_string(), appearance.ui_font_family(), BADGE_FONT_SIZE)
-                .with_color(theme.active_ui_text_color().into_solid())
-                .finish(),
-        )
-        .with_horizontal_padding(6.)
-        .with_vertical_padding(1.)
-        .with_background(theme.surface_3())
-        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-        .finish();
-        Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(
-                    Text::new_inline(title.to_string(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+        Hoverable::new(mouse_state.clone(), move |state| {
+            let mut right = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+            if state.is_hovered() {
+                for ((icon, action), mouse_state) in buttons.iter().zip(button_states) {
+                    right.add_child(render_row_button(
+                        *icon,
+                        action.clone(),
+                        mouse_state.clone(),
+                        appearance,
+                    ));
+                }
+            }
+            let badge = Container::new(
+                Text::new_inline(count.to_string(), appearance.ui_font_family(), BADGE_FONT_SIZE)
+                    .with_color(theme.active_ui_text_color().into_solid())
+                    .finish(),
+            )
+            .with_horizontal_padding(6.)
+            .with_vertical_padding(1.)
+            .with_background(theme.surface_3())
+            .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+            .finish();
+            right.add_child(Container::new(badge).with_margin_left(4.).finish());
+            Container::new(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Text::new_inline(
+                            title.to_string(),
+                            appearance.ui_font_family(),
+                            ITEM_FONT_SIZE,
+                        )
                         .with_color(color)
                         .with_style(Properties::default().weight(Weight::Bold))
                         .finish(),
-                )
-                .with_child(badge)
-                .finish(),
-        )
-        .with_padding_top(ITEM_PADDING * 2.)
-        .with_padding_bottom(ITEM_PADDING)
-        .with_padding_left(8.)
-        .with_padding_right(8.)
+                    )
+                    .with_child(right.finish())
+                    .finish(),
+            )
+            .with_padding_top(ITEM_PADDING * 2.)
+            .with_padding_bottom(ITEM_PADDING)
+            .with_padding_left(8.)
+            .with_padding_right(8.)
+            .finish()
+        })
+        .with_defer_events_to_children()
         .finish()
     }
 
@@ -537,11 +598,7 @@ impl View for ChangesView {
                 if rows.is_empty() {
                     continue;
                 }
-                column.add_child(Self::render_group_header(
-                    group.title(),
-                    rows.len(),
-                    appearance,
-                ));
+                column.add_child(Self::render_group_header(group, section, appearance));
                 for row in rows {
                     column.add_child(Self::render_row(row, group, &section.root, appearance));
                 }
@@ -724,7 +781,23 @@ impl TypedActionView for ChangesView {
                 root,
                 path,
                 discard,
-            } => self.confirm_discard(root.clone(), path.clone(), *discard, ctx),
+            } => self.confirm_discard(root.clone(), vec![path.clone()], *discard, ctx),
+            ChangesAction::StageMany {
+                root,
+                paths,
+                unstage,
+            } => {
+                let (root, paths, unstage) = (root.clone(), paths.clone(), *unstage);
+                self.run_git(
+                    async move { git_stage::stage_files(&root, &paths, unstage).await },
+                    ctx,
+                );
+            }
+            ChangesAction::DiscardMany {
+                root,
+                paths,
+                discard,
+            } => self.confirm_discard(root.clone(), paths.clone(), *discard, ctx),
         }
     }
 }
@@ -739,6 +812,7 @@ impl ChangesView {
         ctx.spawn(command, |me, result, ctx| {
             if let Err(err) = result {
                 log::warn!("Git command from the Changes list failed: {err:#}");
+                me.error = Some(format!("{err:#}"));
             }
             me.refresh(ctx);
         });
@@ -747,14 +821,17 @@ impl ChangesView {
     fn confirm_discard(
         &mut self,
         root: PathBuf,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         discard: Discard,
         ctx: &mut ViewContext<Self>,
     ) {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let name = match paths.as_slice() {
+            [path] => path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            _ => format!("{} files", paths.len()),
+        };
         let message = match discard {
             Discard::Untracked => format!("Delete {name}?"),
             Discard::WorkingTree | Discard::All => format!("Discard changes in {name}?"),
@@ -764,7 +841,12 @@ impl ChangesView {
             if let Some(view) = handle.upgrade(app) {
                 view.update(app, |view, ctx| {
                     view.run_git(
-                        async move { git_stage::discard_file(&root, &path, discard).await },
+                        async move {
+                            for path in &paths {
+                                git_stage::discard_file(&root, path, discard).await?;
+                            }
+                            Ok(())
+                        },
                         ctx,
                     )
                 });
