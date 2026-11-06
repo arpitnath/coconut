@@ -509,6 +509,8 @@ pub enum WorkspaceAction {
     OpenProject(crate::projects::ProjectId),
     /// Open the project whose git remote matches a GitHub pull request URL.
     OpenPrUrl(String),
+    /// Tail a language server's log file in a new terminal pane.
+    OpenLspLogs { log_path: std::path::PathBuf },
     /// Open a new window holding a new group for the project.
     OpenProjectInNewWindow(crate::projects::ProjectId),
     /// Pick a folder and append it to the project's roots.
@@ -648,6 +650,7 @@ impl WorkspaceAction {
             | SelectTabConfig(_)
             | OpenProject(_)
             | OpenPrUrl(_)
+            | OpenLspLogs { .. }
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's
             // workspace would most likely require a save, so that if the app gets

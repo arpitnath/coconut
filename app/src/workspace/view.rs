@@ -15703,6 +15703,7 @@ impl TypedActionView for Workspace {
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
             OpenPrUrl(url) => self.open_pr_url(url, ctx),
+            OpenLspLogs { log_path } => self.open_lsp_logs(log_path, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {
                 self.confirm_remove_project_root(id.clone(), root.clone(), ctx)

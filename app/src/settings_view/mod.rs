@@ -59,6 +59,7 @@ mod directory_color_add_picker;
 mod features;
 mod features_page;
 pub mod keybindings;
+mod language_servers_page;
 mod nav;
 pub mod pane_manager;
 pub(crate) mod projects_page;

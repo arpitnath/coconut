@@ -24,6 +24,7 @@ use super::{
     LocalOnlyIconState, SettingsAction, SettingsSection, ToggleSettingActionPair, ToggleState,
     flags,
 };
+use super::language_servers_page::LanguageServersView;
 use crate::appearance::Appearance;
 use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, CodeSettings};
 use crate::view_components::{Dropdown, DropdownItem};
@@ -35,10 +36,12 @@ pub struct EditorAndCodeReviewPageView {
     #[cfg(feature = "local_fs")]
     external_editor_view: Option<ViewHandle<ExternalEditorView>>,
     code_editor_line_number_mode_dropdown: ViewHandle<Dropdown<EditorAndCodeReviewPageAction>>,
+    language_servers: ViewHandle<LanguageServersView>,
 }
 
 impl EditorAndCodeReviewPageView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        let language_servers = ctx.add_typed_action_view(LanguageServersView::new);
         #[cfg(feature = "local_fs")]
         let external_editor_view = Some(ctx.add_typed_action_view(ExternalEditorView::new));
 
@@ -61,6 +64,7 @@ impl EditorAndCodeReviewPageView {
             #[cfg(feature = "local_fs")]
             external_editor_view,
             code_editor_line_number_mode_dropdown,
+            language_servers,
         }
     }
 
@@ -91,6 +95,7 @@ impl EditorAndCodeReviewPageView {
                 switch_state: Default::default(),
             }) as Box<dyn SettingsWidget<View = Self>>
         }));
+        widgets.push(Box::new(LanguageServersEmbedWidget));
 
         PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
     }
@@ -215,6 +220,11 @@ impl SettingsPageMeta for EditorAndCodeReviewPageView {
         SettingsSection::Code
     }
 
+    fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
+        self.language_servers
+            .update(ctx, |view, ctx| view.refresh_language_servers(ctx));
+    }
+
     fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
         self.page.update_filter(query, ctx)
     }
@@ -285,6 +295,25 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         .collect(),
         app,
     );
+}
+
+struct LanguageServersEmbedWidget;
+
+impl SettingsWidget for LanguageServersEmbedWidget {
+    type View = EditorAndCodeReviewPageView;
+
+    fn search_terms(&self) -> &str {
+        "language servers lsp formatter linter restart reinstall logs error"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        _appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        warpui::elements::ChildView::new(&view.language_servers).finish()
+    }
 }
 
 /// A switch for one of the code editor's reading or saving settings.
