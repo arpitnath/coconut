@@ -23,7 +23,6 @@ use std::any::Any;
 use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
-use url::Url;
 use warp_util::remote_path::RemotePath;
 use warpui::elements::{DispatchEventResult, EventHandler, MouseInBehavior};
 use warpui::presenter::ChildView;
@@ -37,8 +36,6 @@ use super::{ActivationReason, LeafContents, PaneGroup, PaneGroupAction};
 #[cfg(feature = "local_fs")]
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::view::CodeView;
-use crate::drive::sharing::ShareableObject;
-use crate::drive::sharing::SharingDialogSource;
 use crate::menu::MenuItem;
 use crate::notebooks::file::FileNotebookView;
 use crate::pane_group::focus_state::PaneFocusHandle;
@@ -52,7 +49,6 @@ use crate::terminal::available_shells::AvailableShell;
 use crate::view_components::action_button::ActionButton;
 
 pub(super) fn init(app: &mut AppContext) {
-    self::view::init(app);
     get_started_view::init(app);
 }
 
@@ -359,22 +355,6 @@ pub enum DetachType {
     Moved,
 }
 
-pub enum ShareableLink {
-    /// The base app url should be used for the browser url bar
-    Base,
-    /// The url for the active pane to use for the browser url bar
-    Pane { url: Url },
-}
-
-#[derive(Debug)]
-pub enum ShareableLinkError {
-    /// An expected error occurred when attempting to get the shareable link of the active pane.
-    /// For example the pane is not yet in a state where it has a shareable link but will soon.
-    Expected,
-    /// An unexpected error while trying to get the shareable link of the active pane.
-    Unexpected(String),
-}
-
 /// The contents of a leaf pane.
 ///
 /// The [`PaneData`] tree references panes by their [`PaneId`], while the [`PaneGroup`] view owns
@@ -435,16 +415,6 @@ pub trait PaneContent: 'static {
 
     /// Focus this pane's contents.
     fn focus(&self, ctx: &mut ViewContext<PaneGroup>);
-
-    /// Get the shareable link for the pane.
-    ///
-    /// This is called when the focused pane changes. It is used to get the link to the
-    /// for the active pane (if there is one). This link is used to update the browser's
-    /// url bar.
-    fn shareable_link(
-        &self,
-        ctx: &mut ViewContext<PaneGroup>,
-    ) -> Result<ShareableLink, ShareableLinkError>;
 
     /// Pane-agnostic state that all panes have.
     fn pane_configuration(&self) -> ModelHandle<PaneConfiguration>;
@@ -635,37 +605,6 @@ impl PaneConfiguration {
         ctx.emit(PaneConfigurationEvent::HeaderContentChanged);
     }
 
-    /// Sets the shareable object in the current pane. If `None`, the share button is removed.
-    pub fn set_shareable_object(
-        &mut self,
-        shareable_object: Option<ShareableObject>,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        ctx.emit(PaneConfigurationEvent::ShareableObjectChanged(
-            shareable_object,
-        ));
-    }
-
-    pub fn toggle_sharing_dialog(
-        &mut self,
-        source: SharingDialogSource,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        ctx.emit(PaneConfigurationEvent::ToggleSharingDialog(source));
-    }
-
-    pub fn open_sharing_qr_code(
-        &mut self,
-        source: SharingDialogSource,
-        ctx: &mut ModelContext<Self>,
-    ) {
-        ctx.emit(PaneConfigurationEvent::OpenSharingQrCode(source));
-    }
-
-    pub fn notify_shared_session_link_changed(&mut self, ctx: &mut ModelContext<Self>) {
-        ctx.emit(PaneConfigurationEvent::SharedSessionLinkChanged);
-    }
-
     /// Notifies that the header content has changed and the pane header should re-render.
     /// Use this when the backing view's state has changed in a way that affects the header
     /// content returned by `render_header_content()`.
@@ -689,10 +628,6 @@ pub enum PaneConfigurationEvent {
     ShowAccentBorderUpdated,
     OpenModalUpdated,
     RefreshPaneHeaderOverflowMenuItems,
-    ShareableObjectChanged(Option<ShareableObject>),
-    ToggleSharingDialog(SharingDialogSource),
-    OpenSharingQrCode(SharingDialogSource),
-    SharedSessionLinkChanged,
     DimEvenIfFocusedUpdated,
     /// The header content has changed and should be re-rendered.
     /// This is used when the backing view's state changes in a way that
@@ -902,7 +837,7 @@ pub trait BackingView: View {
     ///   is responsible for calling `PaneHeader::render_pane_header_draggable()` on appropriate elements
     fn render_header_content(
         &self,
-        ctx: &view::HeaderRenderContext<'_>,
+        ctx: &view::HeaderRenderContext,
         app: &AppContext,
     ) -> view::HeaderContent;
 

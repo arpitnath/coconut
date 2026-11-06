@@ -34,9 +34,8 @@ use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;
 use crate::view_components::DismissibleToast;
 use crate::workspace::ToastStack;
-use crate::workspaces::update_manager::TeamUpdateManager;
 #[cfg(feature = "local_fs")]
-use crate::{server::server_api::ServerApiProvider, terminal::local_shell::LocalShellState};
+use crate::terminal::local_shell::LocalShellState;
 
 const MAIN_SECTION_MARGIN: f32 = 12.;
 const SUB_SECTION_MARGIN: f32 = 8.;
@@ -215,7 +214,7 @@ impl CodeIndexingPageView {
             let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
                 shell_state.get_interactive_path_env_var(ctx)
             });
-            let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+            let http_client = std::sync::Arc::new(http_client::Client::new_external());
             ctx.spawn(
                 async move {
                     let executor = lsp::CommandBuilder::new(path_future.await);
@@ -258,7 +257,7 @@ impl CodeIndexingPageView {
         let path_future = LocalShellState::handle(ctx).update(ctx, |shell_state, ctx| {
             shell_state.get_interactive_path_env_var(ctx)
         });
-        let http_client = ServerApiProvider::as_ref(ctx).get_http_client();
+        let http_client = std::sync::Arc::new(http_client::Client::new_external());
         let window_id = self.window_id;
         ctx.spawn(
             async move {
@@ -309,14 +308,12 @@ impl View for CodeIndexingPageView {
 
 #[derive(Debug, Clone)]
 pub enum CodeIndexingPageEvent {
-    SignupAnonymousUser,
     OpenLspLogs { log_path: PathBuf },
 }
 
 // Define the code page actions.
 #[derive(Debug, Clone)]
 pub enum CodeIndexingPageAction {
-    SignupAnonymousUser,
     /// Toggle an LSP server on/off for a workspace.
     ToggleLspServer {
         workspace_path: PathBuf,
@@ -352,9 +349,6 @@ impl TypedActionView for CodeIndexingPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
-            CodeIndexingPageAction::SignupAnonymousUser => {
-                ctx.emit(CodeIndexingPageEvent::SignupAnonymousUser);
-            }
             CodeIndexingPageAction::ToggleLspServer {
                 workspace_path,
                 server_type,
@@ -1339,11 +1333,6 @@ impl SettingsPageMeta for CodeIndexingPageView {
 
     fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
         self.refresh_language_servers(ctx);
-        // We want to immediately see if the user is part of a workspace rather than wait for the next poll.
-        std::mem::drop(
-            TeamUpdateManager::handle(ctx)
-                .update(ctx, |manager, ctx| manager.refresh_workspace_metadata(ctx)),
-        );
     }
 
     fn scroll_to_widget(&mut self, widget_id: &'static str) {
