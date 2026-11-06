@@ -303,7 +303,7 @@ impl SettingsWidget for LanguageServersEmbedWidget {
     type View = EditorAndCodeReviewPageView;
 
     fn search_terms(&self) -> &str {
-        "language servers lsp formatter linter restart reinstall logs error"
+        "language server language servers lsp formatter linter restart restart server reinstall install installed not installed available for download disable for this project view logs logs error initialized folders repository folder project"
     }
 
     fn render(

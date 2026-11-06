@@ -23,6 +23,8 @@ pub mod workspace_edit;
 #[cfg(not(target_family = "wasm"))]
 pub use local_code_editor::ShowFindReferencesCard;
 pub mod buffer_location;
+#[cfg(feature = "local_fs")]
+pub mod changes_view;
 pub mod diff_viewer;
 pub mod editor;
 pub mod editor_management;

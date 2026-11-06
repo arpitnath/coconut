@@ -1,0 +1,480 @@
+use std::path::{Path, PathBuf};
+
+use pathfinder_geometry::vector::vec2f;
+use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
+use warpui::elements::{
+    ChildAnchor, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment, Empty,
+    Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, ScrollbarWidth, Stack, Text,
+};
+use warpui::fonts::{Properties, Weight};
+use warpui::platform::Cursor;
+use warpui::ui_components::components::UiComponent as _;
+use warpui::{
+    AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
+};
+
+use crate::appearance::Appearance;
+use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
+use crate::ui_components::item_highlight::ItemHighlightState;
+use warp_util::local_or_remote_path::LocalOrRemotePath;
+
+const ITEM_FONT_SIZE: f32 = 14.;
+const ITEM_PADDING: f32 = 4.;
+const LETTER_COLUMN_WIDTH: f32 = 16.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Conflicts,
+    Staged,
+    Changes,
+    Untracked,
+}
+
+impl Group {
+    const ALL: [Group; 4] = [
+        Group::Conflicts,
+        Group::Staged,
+        Group::Changes,
+        Group::Untracked,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Group::Conflicts => "Merge conflicts",
+            Group::Staged => "Staged",
+            Group::Changes => "Changes",
+            Group::Untracked => "Untracked",
+        }
+    }
+}
+
+struct ChangeRow {
+    letter: char,
+    path: PathBuf,
+    name: String,
+    parent: String,
+    mouse_state: MouseStateHandle,
+}
+
+#[derive(Default)]
+struct RootChanges {
+    root: PathBuf,
+    conflicts: Vec<ChangeRow>,
+    staged: Vec<ChangeRow>,
+    changes: Vec<ChangeRow>,
+    untracked: Vec<ChangeRow>,
+}
+
+impl RootChanges {
+    fn rows(&self, group: Group) -> &[ChangeRow] {
+        match group {
+            Group::Conflicts => &self.conflicts,
+            Group::Staged => &self.staged,
+            Group::Changes => &self.changes,
+            Group::Untracked => &self.untracked,
+        }
+    }
+
+    fn count(&self) -> usize {
+        Group::ALL.iter().map(|g| self.rows(*g).len()).sum()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ChangesAction {
+    Open(PathBuf),
+}
+
+pub enum ChangesEvent {
+    OpenFile(PathBuf),
+    CountChanged,
+}
+
+pub struct ChangesView {
+    roots: Vec<PathBuf>,
+    models: Vec<ModelHandle<GitRepoStatusModel>>,
+    sections: Vec<RootChanges>,
+    generation: u64,
+    scroll_state: ClippedScrollStateHandle,
+}
+
+impl Entity for ChangesView {
+    type Event = ChangesEvent;
+}
+
+impl ChangesView {
+    pub fn new(_ctx: &mut ViewContext<Self>) -> Self {
+        Self {
+            roots: Vec::new(),
+            models: Vec::new(),
+            sections: Vec::new(),
+            generation: 0,
+            scroll_state: Default::default(),
+        }
+    }
+
+    pub fn total_count(&self) -> usize {
+        self.sections.iter().map(RootChanges::count).sum()
+    }
+
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>, ctx: &mut ViewContext<Self>) {
+        if roots == self.roots {
+            return;
+        }
+        self.roots = roots;
+
+        let mut models = Vec::new();
+        for root in &self.roots {
+            let handle = GitRepoModels::handle(ctx).update(ctx, |models, ctx| {
+                models.subscribe(&LocalOrRemotePath::Local(root.clone()), ctx)
+            });
+            let Ok(handle) = handle else { continue };
+            if !self.models.iter().any(|m| m.id() == handle.id()) {
+                let id = handle.id();
+                ctx.subscribe_to_model(&handle, move |me, _, _, ctx| {
+                    if me.models.iter().any(|m| m.id() == id) {
+                        me.refresh(ctx);
+                    }
+                });
+            }
+            models.push(handle);
+        }
+        self.models = models;
+        self.refresh(ctx);
+    }
+
+    fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let roots = self.roots.clone();
+        ctx.spawn(
+            async move {
+                let mut sections = Vec::new();
+                for root in roots {
+                    if let Ok(section) = load_root(root).await {
+                        sections.push(section);
+                    }
+                }
+                sections
+            },
+            move |me, sections, ctx| {
+                if me.generation != generation {
+                    return;
+                }
+                me.sections = sections;
+                ctx.emit(ChangesEvent::CountChanged);
+                ctx.notify();
+            },
+        );
+    }
+
+    fn render_group_header(
+        title: &str,
+        count: usize,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let color = ItemHighlightState::None.text_and_icon_color(appearance);
+        Container::new(
+            Text::new_inline(
+                format!("{title}  {count}"),
+                appearance.ui_font_family(),
+                ITEM_FONT_SIZE,
+            )
+            .with_color(color)
+            .with_style(Properties::default().weight(Weight::Bold))
+            .finish(),
+        )
+        .with_padding_top(ITEM_PADDING * 2.)
+        .with_padding_bottom(ITEM_PADDING)
+        .with_padding_left(8.)
+        .with_padding_right(8.)
+        .finish()
+    }
+
+    fn render_row(row: &ChangeRow, root: &Path, appearance: &Appearance) -> Box<dyn Element> {
+        let click_path = row.path.clone();
+        let letter = row.letter;
+        let name = row.name.clone();
+        let parent = row.parent.clone();
+        let tooltip_text = row
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&row.path)
+            .display()
+            .to_string();
+        Hoverable::new(row.mouse_state.clone(), move |mouse_state| {
+            let highlight = ItemHighlightState::new(false, mouse_state);
+            let color = highlight.text_and_icon_color(appearance);
+            let dim = appearance.theme().disabled_ui_text_color();
+
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    ConstrainedBox::new(
+                        Text::new_inline(
+                            letter.to_string(),
+                            appearance.ui_font_family(),
+                            ITEM_FONT_SIZE,
+                        )
+                        .with_color(color)
+                        .finish(),
+                    )
+                    .with_width(LETTER_COLUMN_WIDTH)
+                    .finish(),
+                )
+                .with_child(
+                    Text::new_inline(name.clone(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+                        .with_color(color)
+                        .finish(),
+                );
+            if !parent.is_empty() {
+                line.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            parent.clone(),
+                            appearance.ui_font_family(),
+                            ITEM_FONT_SIZE - 1.,
+                        )
+                        .with_color(dim.into())
+                        .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                );
+            }
+
+            let mut container = Container::new(line.finish())
+                .with_padding_top(ITEM_PADDING)
+                .with_padding_bottom(ITEM_PADDING)
+                .with_padding_left(8.)
+                .with_padding_right(8.);
+            if let Some(background) = highlight.background_color(appearance) {
+                container = container.with_background(background);
+            }
+            if let Some(radius) = highlight.corner_radius() {
+                container = container.with_corner_radius(radius);
+            }
+            let base = container.finish();
+
+            if mouse_state.is_hovered() {
+                let tooltip = appearance
+                    .ui_builder()
+                    .tool_tip(tooltip_text.clone())
+                    .build()
+                    .finish();
+                let mut stack = Stack::new().with_child(base);
+                stack.add_positioned_overlay_child(
+                    tooltip,
+                    OffsetPositioning::offset_from_parent(
+                        vec2f(0., 4.),
+                        ParentOffsetBounds::WindowByPosition,
+                        ParentAnchor::BottomMiddle,
+                        ChildAnchor::TopLeft,
+                    ),
+                );
+                stack.finish()
+            } else {
+                base
+            }
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone()));
+        })
+        .finish()
+    }
+}
+
+impl View for ChangesView {
+    fn ui_name() -> &'static str {
+        "ChangesView"
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let multi_root = self.sections.len() > 1;
+
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for section in &self.sections {
+            if section.count() == 0 {
+                continue;
+            }
+            if multi_root {
+                let name = section
+                    .root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| section.root.display().to_string());
+                column.add_child(
+                    Container::new(
+                        Text::new_inline(name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+                            .with_color(theme.foreground().into())
+                            .with_style(Properties::default().weight(Weight::Bold))
+                            .finish(),
+                    )
+                    .with_padding_top(ITEM_PADDING * 2.)
+                    .with_padding_left(8.)
+                    .finish(),
+                );
+            }
+            for group in Group::ALL {
+                let rows = section.rows(group);
+                if rows.is_empty() {
+                    continue;
+                }
+                column.add_child(Self::render_group_header(
+                    group.title(),
+                    rows.len(),
+                    appearance,
+                ));
+                for row in rows {
+                    column.add_child(Self::render_row(row, &section.root, appearance));
+                }
+            }
+        }
+
+        if self.total_count() == 0 {
+            return Empty::new().finish();
+        }
+
+        Container::new(
+            NewScrollable::vertical(
+                SingleAxisConfig::Clipped {
+                    handle: self.scroll_state.clone(),
+                    child: column.finish(),
+                },
+                theme.nonactive_ui_detail().into(),
+                theme.active_ui_detail().into(),
+                warpui::elements::Fill::None,
+            )
+            .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
+            .finish(),
+        )
+        .with_horizontal_padding(8.)
+        .with_padding_bottom(12.)
+        .finish()
+    }
+}
+
+impl TypedActionView for ChangesView {
+    type Action = ChangesAction;
+
+    fn handle_action(&mut self, action: &ChangesAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            ChangesAction::Open(path) => ctx.emit(ChangesEvent::OpenFile(path.clone())),
+        }
+    }
+}
+
+fn status_letter(code: char) -> char {
+    match code {
+        'T' => 'M',
+        'C' => 'A',
+        other => other,
+    }
+}
+
+fn make_row(top: &Path, rel: &str, letter: char) -> ChangeRow {
+    let path = top.join(rel);
+    let rel_path = Path::new(rel);
+    ChangeRow {
+        letter,
+        name: rel_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| rel.to_string()),
+        parent: rel_path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        path,
+        mouse_state: Default::default(),
+    }
+}
+
+async fn load_root(root: PathBuf) -> anyhow::Result<RootChanges> {
+    let top = warp_util::git::run_git_command(&root, &["rev-parse", "--show-toplevel"]).await?;
+    let top = PathBuf::from(top.trim());
+    let output = warp_util::git::run_git_command(
+        &root,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+    )
+    .await?;
+    Ok(parse_status(root, &top, &output))
+}
+
+fn parse_status(root: PathBuf, top: &Path, output: &str) -> RootChanges {
+    let mut result = RootChanges {
+        root,
+        ..Default::default()
+    };
+    let mut entries = output.split('\0');
+    while let Some(entry) = entries.next() {
+        let kind = entry.chars().next();
+        let (xy, rel) = match kind {
+            Some('1') => {
+                let mut f = entry.splitn(9, ' ');
+                (f.nth(1), f.nth(6))
+            }
+            Some('2') => {
+                let mut f = entry.splitn(10, ' ');
+                let parts = (f.nth(1), f.nth(7));
+                entries.next();
+                parts
+            }
+            Some('u') => {
+                let mut f = entry.splitn(11, ' ');
+                (f.nth(1), f.nth(8))
+            }
+            Some('?') => {
+                if let Some(rel) = entry.get(2..) {
+                    result.untracked.push(make_row(top, rel, 'U'));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let (Some(xy), Some(rel)) = (xy, rel) else {
+            continue;
+        };
+        if kind == Some('u') {
+            result.conflicts.push(make_row(top, rel, 'C'));
+            continue;
+        }
+        let mut codes = xy.chars();
+        let (x, y) = (codes.next().unwrap_or('.'), codes.next().unwrap_or('.'));
+        if x != '.' {
+            result.staged.push(make_row(top, rel, status_letter(x)));
+        }
+        if y != '.' {
+            result.changes.push(make_row(top, rel, status_letter(y)));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_groups() {
+        let out = "1 M. N... 100644 100644 100644 a b src/a.rs\0\
+                   1 .M N... 100644 100644 100644 a b b.rs\0\
+                   1 MM N... 100644 100644 100644 a b c d.rs\0\
+                   2 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0\
+                   u UU N... 1 2 3 4 a b c conflict.rs\0\
+                   ? u.txt\0";
+        let r = parse_status("/r".into(), Path::new("/r"), out);
+        assert_eq!(r.staged.len(), 3);
+        assert_eq!(r.changes.len(), 2);
+        assert_eq!(r.conflicts.len(), 1);
+        assert_eq!(r.untracked.len(), 1);
+        assert_eq!(r.staged[2].letter, 'R');
+        assert_eq!(r.staged[0].parent, "src");
+        assert_eq!(r.changes[1].name, "c d.rs");
+    }
+}
