@@ -18,13 +18,10 @@ use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
-    ViewHandle, WindowId,
+    WindowId,
 };
 
-use super::SettingsSection;
-use super::settings_page::{
-    MatchData, PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
-};
+use super::settings_page::{PageType, SettingsWidget};
 use crate::appearance::Appearance;
 use crate::code::lsp_workspace::{
     EnablementState, LspRepoStatus, PersistedWorkspace, PersistedWorkspaceEvent,
@@ -33,7 +30,7 @@ use crate::ui_components::avatar::{Avatar, AvatarContent, StatusElementTypes};
 use crate::ui_components::buttons::icon_button;
 use crate::ui_components::icons::Icon;
 use crate::view_components::DismissibleToast;
-use crate::workspace::ToastStack;
+use crate::workspace::{ToastStack, WorkspaceAction};
 #[cfg(feature = "local_fs")]
 use crate::terminal::local_shell::LocalShellState;
 
@@ -41,8 +38,7 @@ const MAIN_SECTION_MARGIN: f32 = 12.;
 const SUB_SECTION_MARGIN: f32 = 8.;
 
 const LSP_STATUS_INDICATOR_SIZE: f32 = 8.;
-const PAGE_TITLE: &str = "Language Servers";
-const LANGUAGE_SERVERS_DESCRIPTION: &str = "Built-in servers and the manifests in ~/.coconut/lsp. A manifest with the id of a built-in replaces it. Enable a server per project under its folder below.";
+const LANGUAGE_SERVERS_DESCRIPTION: &str = "Built-in servers and the manifests in ~/.coconut/lsp. A manifest with the id of a built-in replaces it. Enable a server per project under its folder below. Application log: ~/Library/Logs/coconut.log";
 
 #[derive(Clone, Default)]
 struct LspServerRowMouseStates {
@@ -98,7 +94,7 @@ struct InitializedFoldersMouseStates {
     lsp_rows: Vec<LspServerRowMouseStates>,
 }
 
-pub struct CodeIndexingPageView {
+pub struct LanguageServersView {
     page: PageType<Self>,
     window_id: WindowId,
     /// Mouse states for LSP server row buttons. Each workspace/folder can have 0 to multiple
@@ -114,8 +110,8 @@ pub struct CodeIndexingPageView {
     server_statuses: HashMap<ServerId, ServerInstallStatus>,
 }
 
-impl CodeIndexingPageView {
-    pub fn new(ctx: &mut ViewContext<CodeIndexingPageView>) -> Self {
+impl LanguageServersView {
+    pub fn new(ctx: &mut ViewContext<LanguageServersView>) -> Self {
         // Calculate total LSP server count across all workspaces (enabled + disabled + suggested)
         let lsp_server_count = PersistedWorkspace::as_ref(ctx).total_lsp_server_count(true);
 
@@ -199,7 +195,7 @@ impl CodeIndexingPageView {
     }
 
     /// Reloads the registry and re-checks how each server is installed.
-    fn refresh_language_servers(&mut self, ctx: &mut ViewContext<Self>) {
+    pub(super) fn refresh_language_servers(&mut self, ctx: &mut ViewContext<Self>) {
         lsp::reload_registry();
         let ids = ServerId::all();
         self.server_row_mouse_states
@@ -284,19 +280,19 @@ impl CodeIndexingPageView {
     }
 
     fn build_page() -> PageType<Self> {
-        let widget = CodeIndexingPageWidget {
+        let widget = LanguageServersWidget {
             inner: CodePageWidget,
         };
-        PageType::new_monolith(widget, Some(PAGE_TITLE), true)
+        PageType::new_monolith(widget, None, false)
     }
 
 }
 
-impl Entity for CodeIndexingPageView {
-    type Event = CodeIndexingPageEvent;
+impl Entity for LanguageServersView {
+    type Event = ();
 }
 
-impl View for CodeIndexingPageView {
+impl View for LanguageServersView {
     fn ui_name() -> &'static str {
         "CodeIndexingPage"
     }
@@ -306,14 +302,9 @@ impl View for CodeIndexingPageView {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum CodeIndexingPageEvent {
-    OpenLspLogs { log_path: PathBuf },
-}
-
 // Define the code page actions.
 #[derive(Debug, Clone)]
-pub enum CodeIndexingPageAction {
+pub enum LanguageServersAction {
     /// Toggle an LSP server on/off for a workspace.
     ToggleLspServer {
         workspace_path: PathBuf,
@@ -344,12 +335,12 @@ pub enum CodeIndexingPageAction {
     ReinstallLanguageServer(ServerId),
 }
 
-impl TypedActionView for CodeIndexingPageView {
-    type Action = CodeIndexingPageAction;
+impl TypedActionView for LanguageServersView {
+    type Action = LanguageServersAction;
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
-            CodeIndexingPageAction::ToggleLspServer {
+            LanguageServersAction::ToggleLspServer {
                 workspace_path,
                 server_type,
                 currently_enabled,
@@ -378,17 +369,17 @@ impl TypedActionView for CodeIndexingPageView {
                 }
                 ctx.notify();
             }
-            CodeIndexingPageAction::RestartLspServer { server } => {
+            LanguageServersAction::RestartLspServer { server } => {
                 server.update(ctx, |server, ctx| {
                     server.restart(ctx);
                 });
             }
-            CodeIndexingPageAction::OpenLspLogs { log_path } => {
-                ctx.emit(CodeIndexingPageEvent::OpenLspLogs {
+            LanguageServersAction::OpenLspLogs { log_path } => {
+                ctx.dispatch_typed_action_deferred(WorkspaceAction::OpenLspLogs {
                     log_path: log_path.clone(),
                 });
             }
-            CodeIndexingPageAction::InstallAndEnableLspServer {
+            LanguageServersAction::InstallAndEnableLspServer {
                 workspace_path,
                 server_type,
             } => {
@@ -411,12 +402,12 @@ impl TypedActionView for CodeIndexingPageView {
                 let _ = workspace_path;
                 ctx.notify();
             }
-            CodeIndexingPageAction::RestartLanguageServer(id) => {
+            LanguageServersAction::RestartLanguageServer(id) => {
                 for server in server_instances(*id, ctx) {
                     server.update(ctx, |server, ctx| server.restart(ctx));
                 }
             }
-            CodeIndexingPageAction::DisableLanguageServer(id) => {
+            LanguageServersAction::DisableLanguageServer(id) => {
                 let roots: Vec<PathBuf> = server_instances(*id, ctx)
                     .iter()
                     .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf())
@@ -431,13 +422,13 @@ impl TypedActionView for CodeIndexingPageView {
                 }
                 ctx.notify();
             }
-            CodeIndexingPageAction::ReinstallLanguageServer(id) => {
+            LanguageServersAction::ReinstallLanguageServer(id) => {
                 #[cfg(feature = "local_fs")]
                 self.reinstall_language_server(*id, ctx);
                 #[cfg(not(feature = "local_fs"))]
                 let _ = id;
             }
-            CodeIndexingPageAction::EnableSuggestedLspServer {
+            LanguageServersAction::EnableSuggestedLspServer {
                 workspace_path,
                 server_type,
             } => {
@@ -567,7 +558,7 @@ impl CodePageWidget {
     /// The registry's servers: languages, origin, install state, version, Restart and Reinstall.
     fn render_language_servers(
         &self,
-        view: &CodeIndexingPageView,
+        view: &LanguageServersView,
         appearance: &Appearance,
         app: &AppContext,
     ) -> Box<dyn Element> {
@@ -695,7 +686,7 @@ impl CodePageWidget {
                         .with_cursor(Cursor::PointingHand)
                         .on_click(move |ctx, _, _| {
                             ctx.dispatch_typed_action(
-                                CodeIndexingPageAction::DisableLanguageServer(id),
+                                LanguageServersAction::DisableLanguageServer(id),
                             );
                         })
                         .finish(),
@@ -712,7 +703,7 @@ impl CodePageWidget {
                         .with_cursor(Cursor::PointingHand)
                         .on_click(move |ctx, _, _| {
                             ctx.dispatch_typed_action(
-                                CodeIndexingPageAction::RestartLanguageServer(id),
+                                LanguageServersAction::RestartLanguageServer(id),
                             );
                         })
                         .finish(),
@@ -741,7 +732,7 @@ impl CodePageWidget {
                         .with_cursor(Cursor::PointingHand)
                         .on_click(move |ctx, _, _| {
                             ctx.dispatch_typed_action(
-                                CodeIndexingPageAction::ReinstallLanguageServer(id),
+                                LanguageServersAction::ReinstallLanguageServer(id),
                             );
                         })
                         .finish(),
@@ -1028,14 +1019,14 @@ impl CodePageWidget {
                 .on_click(move |ctx, _, _| {
                     if needs_install {
                         ctx.dispatch_typed_action(
-                            CodeIndexingPageAction::InstallAndEnableLspServer {
+                            LanguageServersAction::InstallAndEnableLspServer {
                                 workspace_path: workspace_path_clone.clone(),
                                 server_type,
                             },
                         );
                     } else {
                         ctx.dispatch_typed_action(
-                            CodeIndexingPageAction::EnableSuggestedLspServer {
+                            LanguageServersAction::EnableSuggestedLspServer {
                                 workspace_path: workspace_path_clone.clone(),
                                 server_type,
                             },
@@ -1134,7 +1125,10 @@ impl CodePageWidget {
                 .finish(),
         );
 
-        // Status text
+        let status_text = match server_model.map(|model| model.as_ref(app).state()) {
+            Some(LspState::Failed { error }) => format!("{status_text}: {error}"),
+            _ => status_text.to_string(),
+        };
         let status_text_color = if is_failed {
             Some(status_color)
         } else {
@@ -1177,7 +1171,7 @@ impl CodePageWidget {
                 .build()
                 .with_cursor(Cursor::PointingHand)
                 .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeIndexingPageAction::RestartLspServer {
+                    ctx.dispatch_typed_action(LanguageServersAction::RestartLspServer {
                         server: server_for_action.clone(),
                     });
                 })
@@ -1207,7 +1201,7 @@ impl CodePageWidget {
                     .build()
                     .with_cursor(Cursor::PointingHand)
                     .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(CodeIndexingPageAction::OpenLspLogs {
+                        ctx.dispatch_typed_action(LanguageServersAction::OpenLspLogs {
                             log_path: log_path.clone(),
                         });
                     })
@@ -1226,7 +1220,7 @@ impl CodePageWidget {
                 .check(is_enabled)
                 .build()
                 .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeIndexingPageAction::ToggleLspServer {
+                    ctx.dispatch_typed_action(LanguageServersAction::ToggleLspServer {
                         workspace_path: workspace_path_clone.clone(),
                         server_type: server_type_clone,
                         currently_enabled: is_enabled,
@@ -1283,12 +1277,12 @@ impl CodePageWidget {
     }
 }
 
-struct CodeIndexingPageWidget {
+struct LanguageServersWidget {
     inner: CodePageWidget,
 }
 
-impl SettingsWidget for CodeIndexingPageWidget {
-    type View = CodeIndexingPageView;
+impl SettingsWidget for LanguageServersWidget {
+    type View = LanguageServersView;
 
     fn search_terms(&self) -> &str {
         "code repository folder project lsp language server"
@@ -1318,34 +1312,3 @@ impl SettingsWidget for CodeIndexingPageWidget {
     }
 }
 
-impl SettingsPageMeta for CodeIndexingPageView {
-    fn section() -> SettingsSection {
-        SettingsSection::CodeIndexing
-    }
-
-    fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
-        self.page.update_filter(query, ctx)
-    }
-
-    fn should_render(&self, _ctx: &AppContext) -> bool {
-        true
-    }
-
-    fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
-        self.refresh_language_servers(ctx);
-    }
-
-    fn scroll_to_widget(&mut self, widget_id: &'static str) {
-        self.page.scroll_to_widget(widget_id)
-    }
-
-    fn clear_highlighted_widget(&mut self) {
-        self.page.clear_highlighted_widget();
-    }
-}
-
-impl From<ViewHandle<CodeIndexingPageView>> for SettingsPageViewHandle {
-    fn from(view_handle: ViewHandle<CodeIndexingPageView>) -> Self {
-        SettingsPageViewHandle::CodeIndexing(view_handle)
-    }
-}

@@ -1,4 +1,4 @@
-//! The "Editor and Code Review" settings page, shown under the Code umbrella.
+//! The "Code" settings page.
 
 use enum_iterator::all;
 use warp_core::settings::{Setting as _, ToggleableSetting as _};
@@ -24,23 +24,24 @@ use super::{
     LocalOnlyIconState, SettingsAction, SettingsSection, ToggleSettingActionPair, ToggleState,
     flags,
 };
+use super::language_servers_page::LanguageServersView;
 use crate::appearance::Appearance;
 use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, CodeSettings};
-use crate::terminal::general_settings::GeneralSettings;
 use crate::view_components::{Dropdown, DropdownItem};
-use crate::workspace::tab_settings::TabSettings;
 
-const PAGE_TITLE: &str = "Editor and Code Review";
+const PAGE_TITLE: &str = "Code";
 
 pub struct EditorAndCodeReviewPageView {
     page: PageType<Self>,
     #[cfg(feature = "local_fs")]
     external_editor_view: Option<ViewHandle<ExternalEditorView>>,
     code_editor_line_number_mode_dropdown: ViewHandle<Dropdown<EditorAndCodeReviewPageAction>>,
+    language_servers: ViewHandle<LanguageServersView>,
 }
 
 impl EditorAndCodeReviewPageView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        let language_servers = ctx.add_typed_action_view(LanguageServersView::new);
         #[cfg(feature = "local_fs")]
         let external_editor_view = Some(ctx.add_typed_action_view(ExternalEditorView::new));
 
@@ -63,6 +64,7 @@ impl EditorAndCodeReviewPageView {
             #[cfg(feature = "local_fs")]
             external_editor_view,
             code_editor_line_number_mode_dropdown,
+            language_servers,
         }
     }
 
@@ -81,11 +83,7 @@ impl EditorAndCodeReviewPageView {
         }
 
         widgets.extend([
-            Box::new(AutoOpenCodeReviewPaneCodeWidget::default())
-                as Box<dyn SettingsWidget<View = Self>>,
-            Box::new(CodeReviewPanelToggleWidget::default()),
-            Box::new(CodeReviewDiffStatsToggleWidget::default()),
-            Box::new(ProjectExplorerToggleWidget::default()),
+            Box::new(ProjectExplorerToggleWidget::default()) as Box<dyn SettingsWidget<View = Self>>,
             Box::new(GlobalSearchToggleWidget::default()),
             Box::new(ShowHiddenFilesToggleWidget::default()),
             Box::new(FormatOnSaveToggleWidget::default()),
@@ -97,6 +95,7 @@ impl EditorAndCodeReviewPageView {
                 switch_state: Default::default(),
             }) as Box<dyn SettingsWidget<View = Self>>
         }));
+        widgets.push(Box::new(LanguageServersEmbedWidget));
 
         PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
     }
@@ -154,9 +153,6 @@ impl View for EditorAndCodeReviewPageView {
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditorAndCodeReviewPageAction {
-    ToggleCodeReviewPanel,
-    ToggleShowCodeReviewDiffStats,
-    ToggleAutoOpenCodeReviewPane,
     ToggleProjectExplorer,
     ToggleGlobalSearch,
     ToggleShowHiddenFiles,
@@ -171,22 +167,6 @@ impl TypedActionView for EditorAndCodeReviewPageView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
-            EditorAndCodeReviewPageAction::ToggleCodeReviewPanel => {
-                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(settings.show_code_review_button.toggle_and_save_value(ctx));
-                });
-                ctx.notify();
-            }
-            EditorAndCodeReviewPageAction::ToggleShowCodeReviewDiffStats => {
-                TabSettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .show_code_review_diff_stats
-                            .toggle_and_save_value(ctx)
-                    );
-                });
-                ctx.notify();
-            }
             EditorAndCodeReviewPageAction::ToggleProjectExplorer => {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.show_project_explorer.toggle_and_save_value(ctx));
@@ -221,16 +201,6 @@ impl TypedActionView for EditorAndCodeReviewPageView {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| toggle.toggle(settings, ctx));
                 ctx.notify();
             }
-            EditorAndCodeReviewPageAction::ToggleAutoOpenCodeReviewPane => {
-                GeneralSettings::handle(ctx).update(ctx, |settings, ctx| {
-                    report_if_error!(
-                        settings
-                            .auto_open_code_review_pane_on_first_agent_change
-                            .toggle_and_save_value(ctx)
-                    );
-                });
-                ctx.notify();
-            }
             EditorAndCodeReviewPageAction::SetCodeEditorLineNumberMode(mode) => {
                 AppEditorSettings::handle(ctx).update(ctx, |editor_settings, ctx| {
                     report_if_error!(
@@ -247,7 +217,12 @@ impl TypedActionView for EditorAndCodeReviewPageView {
 
 impl SettingsPageMeta for EditorAndCodeReviewPageView {
     fn section() -> SettingsSection {
-        SettingsSection::EditorAndCodeReview
+        SettingsSection::Code
+    }
+
+    fn on_page_selected(&mut self, _: bool, ctx: &mut ViewContext<Self>) {
+        self.language_servers
+            .update(ctx, |view, ctx| view.refresh_language_servers(ctx));
     }
 
     fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
@@ -291,30 +266,6 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
         vec![
             ToggleSettingActionPair::new(
-                "auto open code review panel",
-                builder(SettingsAction::EditorAndCodeReview(
-                    EditorAndCodeReviewPageAction::ToggleAutoOpenCodeReviewPane,
-                )),
-                context,
-                flags::AUTO_OPEN_CODE_REVIEW_PANE_FLAG,
-            ),
-            ToggleSettingActionPair::new(
-                "code review button",
-                builder(SettingsAction::EditorAndCodeReview(
-                    EditorAndCodeReviewPageAction::ToggleCodeReviewPanel,
-                )),
-                context,
-                flags::SHOW_CODE_REVIEW_BUTTON_FLAG,
-            ),
-            ToggleSettingActionPair::new(
-                "diff stats on code review button",
-                builder(SettingsAction::EditorAndCodeReview(
-                    EditorAndCodeReviewPageAction::ToggleShowCodeReviewDiffStats,
-                )),
-                context,
-                flags::SHOW_CODE_REVIEW_DIFF_STATS_FLAG,
-            ),
-            ToggleSettingActionPair::new(
                 "project explorer",
                 builder(SettingsAction::EditorAndCodeReview(
                     EditorAndCodeReviewPageAction::ToggleProjectExplorer,
@@ -344,6 +295,25 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         .collect(),
         app,
     );
+}
+
+struct LanguageServersEmbedWidget;
+
+impl SettingsWidget for LanguageServersEmbedWidget {
+    type View = EditorAndCodeReviewPageView;
+
+    fn search_terms(&self) -> &str {
+        "language servers lsp formatter linter restart reinstall logs error"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        _appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        warpui::elements::ChildView::new(&view.language_servers).finish()
+    }
 }
 
 /// A switch for one of the code editor's reading or saving settings.
@@ -410,132 +380,6 @@ impl SettingsWidget for ExternalEditorCodeWidget {
         } else {
             Empty::new().finish()
         }
-    }
-}
-
-#[derive(Default)]
-struct AutoOpenCodeReviewPaneCodeWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for AutoOpenCodeReviewPaneCodeWidget {
-    type View = EditorAndCodeReviewPageView;
-
-    fn search_terms(&self) -> &str {
-        "oz auto open code review pane panel agent mode change first time accepted diff view conversation"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let general_settings = GeneralSettings::as_ref(app);
-        render_body_item::<EditorAndCodeReviewPageAction>(
-            "Auto open code review panel".into(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*general_settings.auto_open_code_review_pane_on_first_agent_change)
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(
-                        EditorAndCodeReviewPageAction::ToggleAutoOpenCodeReviewPane,
-                    );
-                })
-                .finish(),
-            Some("When this setting is on, the code review panel will open on the first accepted diff of a conversation".into()),
-        )
-    }
-}
-
-#[derive(Default)]
-struct CodeReviewPanelToggleWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for CodeReviewPanelToggleWidget {
-    type View = EditorAndCodeReviewPageView;
-
-    fn search_terms(&self) -> &str {
-        "code review panel right side diff git"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let tab_settings = TabSettings::as_ref(app);
-
-        render_body_item::<EditorAndCodeReviewPageAction>(
-            "Show code review button".into(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*tab_settings.show_code_review_button)
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(EditorAndCodeReviewPageAction::ToggleCodeReviewPanel);
-                })
-                .finish(),
-            Some(
-                "Show a button in the top right of the window to toggle the code review panel."
-                    .into(),
-            ),
-        )
-    }
-}
-
-#[derive(Default)]
-struct CodeReviewDiffStatsToggleWidget {
-    switch_state: SwitchStateHandle,
-}
-
-impl SettingsWidget for CodeReviewDiffStatsToggleWidget {
-    type View = EditorAndCodeReviewPageView;
-
-    fn search_terms(&self) -> &str {
-        "code review diff stats lines added removed counts"
-    }
-
-    fn render(
-        &self,
-        _view: &Self::View,
-        appearance: &Appearance,
-        app: &AppContext,
-    ) -> Box<dyn Element> {
-        let tab_settings = TabSettings::as_ref(app);
-
-        render_body_item::<EditorAndCodeReviewPageAction>(
-            "Show diff stats on code review button".into(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            appearance
-                .ui_builder()
-                .switch(self.switch_state.clone())
-                .check(*tab_settings.show_code_review_diff_stats)
-                .build()
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(
-                        EditorAndCodeReviewPageAction::ToggleShowCodeReviewDiffStats,
-                    );
-                })
-                .finish(),
-            Some("Show lines added and removed counts on the code review button.".into()),
-        )
     }
 }
 

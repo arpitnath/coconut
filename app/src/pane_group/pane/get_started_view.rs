@@ -1,27 +1,30 @@
-use pathfinder_geometry::vector::vec2f;
+use std::path::Path;
+
+use chrono::Utc;
 use warp_core::ui::appearance::Appearance;
-use warp_core::ui::color::blend::Blend as _;
-use warp_core::ui::{self};
 use warpui::elements::{
-    Align, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, Icon,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement as _, Radius,
+    Align, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex,
+    MouseStateHandle, ParentElement as _, Radius,
 };
 use warpui::keymap::EditableBinding;
 use warpui::platform::Cursor;
-use warpui::ui_components::button::{ButtonVariant, TextAndIcon, TextAndIconAlignment};
+use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, Element, Entity, ModelHandle, SingletonEntity as _, TypedActionView, View,
     ViewContext, ViewHandle,
 };
 
-use crate::coding_entrypoints::project_buttons::{ProjectButtons, ProjectButtonsEvent};
+use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
-use crate::util::bindings::{BindingGroup, CustomAction, keybinding_name_to_display_string};
-use crate::view_components::DismissibleToast;
-use crate::workspace::{ToastStack, WorkspaceAction};
+use crate::projects::{ProjectId, ProjectsModel, format_last_opened};
+use crate::util::bindings::{BindingGroup, CustomAction};
+use crate::workspace::WorkspaceAction;
+
+const PICKER_WIDTH: f32 = 480.;
+const RECENT_LIMIT: usize = 8;
 
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
@@ -36,158 +39,198 @@ pub fn init(app: &mut AppContext) {
     .with_custom_action(CustomAction::NewTab)]);
 }
 
+struct RecentProject {
+    id: ProjectId,
+    label: String,
+    mouse_state: MouseStateHandle,
+}
+
 pub struct GetStartedView {
     pane_configuration: ModelHandle<PaneConfiguration>,
     focus_handle: Option<PaneFocusHandle>,
-    project_buttons: ViewHandle<ProjectButtons>,
+    recent: Vec<RecentProject>,
+    pr_editor: ViewHandle<EditorView>,
+    open_folder_button: MouseStateHandle,
     terminal_session_button: MouseStateHandle,
 }
 
 impl GetStartedView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let pane_configuration = ctx.add_model(|_ctx| PaneConfiguration::new("Get started"));
-        let project_buttons = ctx.add_typed_action_view(ProjectButtons::new);
-        ctx.subscribe_to_view(&project_buttons, Self::handle_project_buttons_event);
+        let pane_configuration = ctx.add_model(|_ctx| PaneConfiguration::new("Coconut"));
+        let pr_editor = ctx.add_typed_action_view(|ctx| {
+            let mut editor = EditorView::single_line(SingleLineEditorOptions::default(), ctx);
+            editor.set_placeholder_text("Open PR URL", ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&pr_editor, |me, _, event, ctx| {
+            if matches!(event, EditorEvent::Enter) {
+                me.open_pr(ctx);
+            }
+        });
+        ctx.subscribe_to_model(&ProjectsModel::handle(ctx), |me, _, _, ctx| {
+            me.refresh_recent(ctx);
+        });
 
-        Self {
+        let mut view = Self {
             pane_configuration,
             focus_handle: None,
-            project_buttons,
+            recent: Vec::new(),
+            pr_editor,
+            open_folder_button: Default::default(),
             terminal_session_button: Default::default(),
-        }
+        };
+        view.refresh_recent(ctx);
+        view
     }
 
-    fn handle_project_buttons_event(
-        &mut self,
-        _: ViewHandle<ProjectButtons>,
-        event: &ProjectButtonsEvent,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match event {
-            ProjectButtonsEvent::OpenRepository(path_result) => match path_result {
-                Ok(path) => {
-                    ctx.dispatch_typed_action(&WorkspaceAction::OpenRepository {
-                        path: Some(path.clone()),
-                    });
-                    self.close(ctx);
+    fn refresh_recent(&mut self, ctx: &mut ViewContext<Self>) {
+        let model = ProjectsModel::as_ref(ctx);
+        let now = Utc::now();
+        self.recent = model
+            .projects_by_last_opened()
+            .into_iter()
+            .take(RECENT_LIMIT)
+            .map(|(id, config)| {
+                let branch = config.primary_root().and_then(current_branch);
+                let opened = model
+                    .last_opened(id)
+                    .map_or_else(|| "never opened".to_string(), |at| format_last_opened(at, now));
+                let mut parts = vec![config.name.clone(), config.role.label().to_string()];
+                parts.extend(branch);
+                parts.push(opened);
+                RecentProject {
+                    id: id.clone(),
+                    label: parts.join("  ·  "),
+                    mouse_state: Default::default(),
                 }
-                Err(err) => {
-                    let window_id = ctx.window_id();
-                    ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
-                        toast_stack.add_ephemeral_toast(
-                            DismissibleToast::error(format!("{err}")),
-                            window_id,
-                            ctx,
-                        );
-                    });
-                }
-            },
+            })
+            .collect();
+        ctx.notify();
+    }
+
+    fn open_pr(&mut self, ctx: &mut ViewContext<Self>) {
+        let url = self.pr_editor.as_ref(ctx).buffer_text(ctx);
+        let url = url.trim();
+        if url.is_empty() {
+            return;
         }
+        ctx.dispatch_typed_action(&WorkspaceAction::OpenPrUrl(url.to_string()));
+        self.close(ctx);
     }
 
     pub fn pane_configuration(&self) -> ModelHandle<PaneConfiguration> {
         self.pane_configuration.clone()
     }
 
+    fn row(
+        &self,
+        label: String,
+        mouse_state: MouseStateHandle,
+        action: GetStartedAction,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        Container::new(
+            Appearance::as_ref(app)
+                .ui_builder()
+                .button(ButtonVariant::Text, mouse_state)
+                .with_text_label(label)
+                .with_style(UiComponentStyles {
+                    padding: Some(Coords::uniform(8.)),
+                    ..Default::default()
+                })
+                .build()
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .with_cursor(Cursor::PointingHand)
+                .finish(),
+        )
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .finish()
+    }
+
+    fn heading(&self, text: &str, app: &AppContext) -> Box<dyn Element> {
+        Container::new(
+            Appearance::as_ref(app)
+                .ui_builder()
+                .paragraph(text.to_string())
+                .with_style(UiComponentStyles {
+                    font_size: Some(12.),
+                    ..Default::default()
+                })
+                .build()
+                .finish(),
+        )
+        .with_margin_top(16.)
+        .with_margin_bottom(4.)
+        .finish()
+    }
+
     fn render_main_content(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
-        let theme = appearance.theme();
-
-        Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_children([
-                Container::new(
-                    ConstrainedBox::new(
-                        Icon::new("bundled/svg/warp-logo-neutral.svg", theme.foreground()).finish(),
-                    )
-                    .with_height(40.)
-                    .with_width(40.)
-                    .finish(),
-                )
-                .with_margin_bottom(12.)
-                .finish(),
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_child(
                 appearance
                     .ui_builder()
-                    .paragraph("Welcome to Coconut")
+                    .paragraph("Coconut".to_string())
                     .with_style(UiComponentStyles {
                         font_size: Some(20.),
                         ..Default::default()
                     })
                     .build()
                     .finish(),
-                Container::new(
-                    appearance
-                        .ui_builder()
-                        .paragraph("The Agentic Development Environment")
-                        .with_style(UiComponentStyles {
-                            font_size: Some(14.),
-                            font_family_id: Some(appearance.monospace_font_family()),
-                            font_color: Some(
-                                theme.disabled_text_color(theme.background()).into_solid(),
-                            ),
-                            ..Default::default()
-                        })
-                        .build()
-                        .finish(),
-                )
-                .with_margin_top(4.)
-                .with_margin_bottom(6.)
+            );
+
+        if !self.recent.is_empty() {
+            column.add_child(self.heading("Recent projects", app));
+            for project in &self.recent {
+                column.add_child(self.row(
+                    project.label.clone(),
+                    project.mouse_state.clone(),
+                    GetStartedAction::OpenProject(project.id.clone()),
+                    app,
+                ));
+            }
+        }
+
+        column.add_child(self.heading("Start", app));
+        column.add_child(self.row(
+            "Open folder".to_string(),
+            self.open_folder_button.clone(),
+            GetStartedAction::OpenFolder,
+            app,
+        ));
+        column.add_child(
+            Container::new(ChildView::new(&self.pr_editor).finish())
+                .with_uniform_padding(8.)
                 .finish(),
-                Container::new(
-                    ConstrainedBox::new(ChildView::new(&self.project_buttons).finish())
-                        .with_max_width(480.)
-                        .with_max_height(70.)
-                        .finish(),
-                )
-                .with_vertical_margin(16.)
-                .finish(),
-                appearance
-                    .ui_builder()
-                    .button(ButtonVariant::Text, self.terminal_session_button.clone())
-                    .with_style(UiComponentStyles {
-                        padding: Some(Coords::uniform(8.)),
-                        ..Default::default()
-                    })
-                    .with_hovered_styles(UiComponentStyles {
-                        border_radius: Some(CornerRadius::with_all(Radius::Pixels(4.))),
-                        background: Some(
-                            theme.background().blend(&theme.surface_overlay_1()).into(),
-                        ),
-                        ..Default::default()
-                    })
-                    .with_text_and_icon_label(TextAndIcon::new(
-                        TextAndIconAlignment::IconFirst,
-                        format!(
-                            " New session in {}  {}",
-                            dirs::home_dir()
-                                .map(|dir| dir.display().to_string())
-                                .unwrap_or("~".to_string()),
-                            keybinding_name_to_display_string("workspace:new_tab", app)
-                                .unwrap_or_default()
-                        ),
-                        ui::Icon::Terminal.to_warpui_icon(theme.foreground()),
-                        MainAxisSize::Min,
-                        MainAxisAlignment::Center,
-                        vec2f(16., 16.),
-                    ))
-                    .build()
-                    .on_click(|ctx, _, _| {
-                        ctx.dispatch_typed_action(GetStartedAction::TerminalSession)
-                    })
-                    .with_cursor(Cursor::PointingHand)
-                    .finish(),
-            ])
+        );
+        column.add_child(self.row(
+            "Terminal".to_string(),
+            self.terminal_session_button.clone(),
+            GetStartedAction::TerminalSession,
+            app,
+        ));
+
+        ConstrainedBox::new(column.finish())
+            .with_max_width(PICKER_WIDTH)
             .finish()
     }
+}
+
+fn current_branch(root: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
+    head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
 }
 
 impl Entity for GetStartedView {
     type Event = PaneEvent;
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum GetStartedAction {
     TerminalSession,
+    OpenFolder,
+    OpenProject(ProjectId),
 }
 
 impl TypedActionView for GetStartedView {
@@ -199,6 +242,13 @@ impl TypedActionView for GetStartedView {
                 ctx.dispatch_typed_action(&WorkspaceAction::AddTerminalTab {
                     hide_homepage: true,
                 });
+                self.close(ctx);
+            }
+            GetStartedAction::OpenFolder => {
+                ctx.dispatch_typed_action(&WorkspaceAction::NewProject);
+            }
+            GetStartedAction::OpenProject(id) => {
+                ctx.dispatch_typed_action(&WorkspaceAction::OpenProject(id.clone()));
                 self.close(ctx);
             }
         }
@@ -225,7 +275,6 @@ impl BackingView for GetStartedView {
         _action: &Self::PaneHeaderOverflowMenuAction,
         _ctx: &mut ViewContext<Self>,
     ) {
-        // TODO
     }
 
     fn close(&mut self, ctx: &mut ViewContext<Self>) {
@@ -233,7 +282,7 @@ impl BackingView for GetStartedView {
     }
 
     fn focus_contents(&mut self, ctx: &mut ViewContext<Self>) {
-        ctx.focus(&self.project_buttons);
+        ctx.focus(&self.pr_editor);
     }
 
     fn render_header_content(
@@ -241,7 +290,7 @@ impl BackingView for GetStartedView {
         _ctx: &view::HeaderRenderContext,
         _app: &AppContext,
     ) -> view::HeaderContent {
-        view::HeaderContent::simple("Get started")
+        view::HeaderContent::simple("Coconut")
     }
 
     fn set_focus_handle(&mut self, focus_handle: PaneFocusHandle, _ctx: &mut ViewContext<Self>) {

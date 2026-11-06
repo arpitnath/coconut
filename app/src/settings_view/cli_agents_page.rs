@@ -30,11 +30,10 @@ use super::ai_shared::{
     update_editor_interaction_state,
 };
 use super::settings_page::{
-    AdditionalInfo, CONTENT_FONT_SIZE, LocalOnlyIconState, MatchData, PageTitle, PageType,
-    SettingsPageMeta, SettingsPageViewHandle, SettingsWidget, ToggleState, build_toggle_element,
-    render_body_item_label,
+    AdditionalInfo, CONTENT_FONT_SIZE, LocalOnlyIconState, PageType, SettingsWidget, ToggleState,
+    build_toggle_element, render_body_item_label,
 };
-use super::{SettingsAction, SettingsSection, ToggleSettingActionPair, flags};
+use super::{SettingsAction, ToggleSettingActionPair, flags};
 use crate::terminal::view::agent_input_footer::editor::{
     AgentToolbarEditorMode, AgentToolbarInlineEditor,
 };
@@ -49,8 +48,6 @@ use crate::terminal::CLIAgent;
 use crate::util::bindings;
 use crate::view_components::dropdown::DropdownAction;
 use crate::view_components::{Dropdown, SubmittableTextInput, SubmittableTextInputEvent};
-
-const PAGE_TITLE: &str = "Third party CLI agents";
 
 pub struct CLIAgentsPageView {
     page: PageType<Self>,
@@ -82,7 +79,7 @@ impl CLIAgentsPageView {
                         settings.add_cli_agent_footer_enabled_command(command, ctx);
                     });
                 }
-                SubmittableTextInputEvent::Escape => ctx.emit(CLIAgentsPageEvent::FocusModal),
+                SubmittableTextInputEvent::Escape => {}
             },
         );
 
@@ -133,7 +130,7 @@ impl CLIAgentsPageView {
             Box::new(CLIAgentCommandsWidget),
             Box::new(CLIAgentToolbarLayoutWidget),
         ];
-        PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
+        PageType::new_monolith(CLIAgentsGroupWidget { widgets }, None, false)
     }
 
     fn create_cli_agent_dropdowns(
@@ -213,7 +210,34 @@ impl CLIAgentsPageView {
 }
 
 impl Entity for CLIAgentsPageView {
-    type Event = CLIAgentsPageEvent;
+    type Event = ();
+}
+
+struct CLIAgentsGroupWidget {
+    widgets: Vec<Box<dyn SettingsWidget<View = CLIAgentsPageView>>>,
+}
+
+impl SettingsWidget for CLIAgentsGroupWidget {
+    type View = CLIAgentsPageView;
+
+    fn search_terms(&self) -> &str {
+        "coding agents cli claude codex gemini toolbar rich input notifications"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        Flex::column()
+            .with_children(
+                self.widgets
+                    .iter()
+                    .map(|widget| widget.render(view, appearance, app)),
+            )
+            .finish()
+    }
 }
 
 impl View for CLIAgentsPageView {
@@ -226,9 +250,6 @@ impl View for CLIAgentsPageView {
     }
 }
 
-pub enum CLIAgentsPageEvent {
-    FocusModal,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CLIAgentsPageAction {
@@ -308,34 +329,6 @@ impl TypedActionView for CLIAgentsPageView {
     }
 }
 
-impl SettingsPageMeta for CLIAgentsPageView {
-    fn section() -> SettingsSection {
-        SettingsSection::ThirdPartyCLIAgents
-    }
-
-    fn should_render(&self, _ctx: &AppContext) -> bool {
-        FeatureFlag::AgentMode.is_enabled()
-    }
-
-    fn update_filter(&mut self, query: &str, ctx: &mut ViewContext<Self>) -> MatchData {
-        self.page.update_filter(query, ctx)
-    }
-
-    fn scroll_to_widget(&mut self, widget_id: &'static str) {
-        self.page.scroll_to_widget(widget_id)
-    }
-
-    fn clear_highlighted_widget(&mut self) {
-        self.page.clear_highlighted_widget();
-    }
-}
-
-impl From<ViewHandle<CLIAgentsPageView>> for SettingsPageViewHandle {
-    fn from(view_handle: ViewHandle<CLIAgentsPageView>) -> Self {
-        SettingsPageViewHandle::CLIAgents(view_handle)
-    }
-}
-
 pub fn init_actions_from_parent_view<T: Action + Clone>(
     app: &mut AppContext,
     context: &ContextPredicate,
@@ -390,14 +383,6 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
         ],
         app,
     );
-}
-
-/// Widget id backing the `cli_agents` deeplink slug. Lives here alongside the
-/// widget itself because the default `widget_id()` is the type's full path,
-/// which changes whenever the widget moves modules.
-#[cfg(not(target_family = "wasm"))]
-pub fn cli_agent_settings_widget_id() -> &'static str {
-    CLIAgentWidget::static_widget_id()
 }
 
 #[derive(Default)]

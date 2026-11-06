@@ -3,6 +3,7 @@ mod crash_recovery;
 pub mod global_search;
 pub(crate) mod left_panel;
 pub(crate) mod right_panel;
+mod project_rail;
 mod startup_directory;
 mod tab_grouping;
 mod tab_views;
@@ -777,6 +778,7 @@ pub struct Workspace {
     left_panel_open: bool,
     vertical_tabs_panel_open: bool,
     vertical_tabs_panel: VerticalTabsPanelState,
+    project_rail: project_rail::ProjectRailState,
     left_panel_view: ViewHandle<LeftPanelView>,
     left_panel_views: Vec<ToolPanelView>,
     right_panel_view: ViewHandle<RightPanelView>,
@@ -2265,6 +2267,7 @@ impl Workspace {
             left_panel_open: false,
             vertical_tabs_panel_open: false,
             vertical_tabs_panel: Default::default(),
+            project_rail: Default::default(),
             left_panel_view,
             left_panel_views,
             right_panel_view,
@@ -2677,6 +2680,9 @@ impl Workspace {
         workspace_setting: NewWorkspaceSource,
         ctx: &mut ViewContext<Self>,
     ) {
+        TabSettings::handle(ctx).update(ctx, |settings, ctx| {
+            let _ = settings.use_vertical_tabs.set_value(true, ctx);
+        });
         self.vertical_tabs_panel_open =
             Self::initial_vertical_tabs_panel_open(&workspace_setting, ctx);
         match workspace_setting {
@@ -2767,15 +2773,7 @@ impl Workspace {
                 self.sync_tab_projects(ctx);
 
                 if self.tab_count() == 0 {
-                    // If we still haven't created any tabs after attempting to restore, create a new tab
-                    // with sensible defaults.
-                    self.add_new_session_tab(
-                        NewSessionSource::Window,
-                        None,  /* previous_active_window */
-                        None,  /* chosen_shell */
-                        false, /* hide_homepage */
-                        ctx,
-                    );
+                    self.add_get_started_tab(ctx);
                 } else if self.left_panel_visibility_across_tabs_enabled(ctx) {
                     self.left_panel_open = restored_left_panel_open;
                 }
@@ -2881,23 +2879,12 @@ impl Workspace {
             FeatureFlag::VerticalTabs.is_enabled() && *TabSettings::as_ref(ctx).use_vertical_tabs;
 
         match workspace_setting {
-            NewWorkspaceSource::Restored {
-                window_snapshot, ..
-            } => {
-                if !should_default_open {
-                    // Stale "panel open" snapshot would leave a click-eating dismiss underlay (#9505).
-                    false
-                } else if *TabSettings::as_ref(ctx).show_vertical_tab_panel_in_restored_windows {
-                    true
-                } else {
-                    window_snapshot.vertical_tabs_panel_open
-                }
-            }
             NewWorkspaceSource::TransferredTab {
                 vertical_tabs_panel_open,
                 ..
             } => *vertical_tabs_panel_open,
-            NewWorkspaceSource::Empty { .. }
+            NewWorkspaceSource::Restored { .. }
+            | NewWorkspaceSource::Empty { .. }
             | NewWorkspaceSource::FromTemplate { .. }
             | NewWorkspaceSource::Session { .. }
             | NewWorkspaceSource::NotebookFromFilePath { .. } => should_default_open,
@@ -2972,6 +2959,10 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         if ContextFlag::CreateNewSession.is_enabled() {
+            if previous_active_window.is_none() && shell.is_none() {
+                self.add_get_started_tab(ctx);
+                return;
+            }
             self.add_new_session_tab(
                 NewSessionSource::Window,
                 previous_active_window,
@@ -4979,6 +4970,52 @@ impl Workspace {
             return;
         }
         self.create_project_group(id, ctx);
+    }
+
+    fn open_pr_url(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        let window_id = ctx.window_id();
+        let mut toast = |toast: DismissibleToast<WorkspaceAction>, ctx: &mut ViewContext<Self>| {
+            ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+            });
+        };
+        let mut segments = url.split("github.com/").nth(1).unwrap_or_default().split('/');
+        let (Some(owner), Some(repo), Some("pull"), Some(number)) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            toast(
+                DismissibleToast::error("Not a GitHub pull request URL".to_owned()),
+                ctx,
+            );
+            return;
+        };
+        let slug = format!("{owner}/{repo}");
+        let project = ProjectsModel::as_ref(ctx)
+            .projects_by_last_opened()
+            .into_iter()
+            .find(|(_, config)| {
+                config.canonical_roots().iter().any(|root| {
+                    std::fs::read_to_string(root.join(".git/config"))
+                        .is_ok_and(|git_config| git_config.contains(&slug))
+                })
+            })
+            .map(|(id, _)| id.clone());
+        match project {
+            Some(id) => {
+                self.open_project(id, ctx);
+                toast(
+                    DismissibleToast::default(format!("Run: gh pr checkout {number}")),
+                    ctx,
+                );
+            }
+            None => toast(
+                DismissibleToast::error(format!("No project has a {slug} remote")),
+                ctx,
+            ),
+        }
     }
 
     /// Creates a group for the project in this window with its default tabs, even when the
@@ -9573,7 +9610,7 @@ impl Workspace {
             return ShowTabBar::Stacked;
         }
 
-        if !FeatureFlag::FullScreenZenMode.is_enabled() {
+        if !FeatureFlag::FullScreenZenMode.is_enabled() || !self.tabs.is_empty() {
             return ShowTabBar::default();
         }
 
@@ -13254,220 +13291,51 @@ impl Workspace {
                 .finish();
         }
 
-        // Check if vertical tabs mode is active
-        let vertical_tabs_active =
-            FeatureFlag::VerticalTabs.is_enabled() && *TabSettings::as_ref(ctx).use_vertical_tabs;
-
-        // Render config-driven left-side toolbar buttons (both horizontal and vertical tabs)
-        let knowledge_center_closed = true;
         let config = TabSettings::as_ref(ctx)
             .header_toolbar_chip_selection
             .clone();
-        if knowledge_center_closed {
-            let left_toolbar_buttons = config
-                .left_items()
-                .into_iter()
-                .filter_map(|item| self.render_header_toolbar_button(&item, appearance, ctx))
-                .collect::<Vec<_>>();
-            let left_toolbar_button_count = left_toolbar_buttons.len();
-            for (index, button) in left_toolbar_buttons.into_iter().enumerate() {
-                let is_last_left_toolbar_button = index + 1 == left_toolbar_button_count;
-                if !vertical_tabs_active && is_last_left_toolbar_button {
-                    tab_bar.add_child(Container::new(button).with_margin_right(8.).finish());
-                } else {
-                    tab_bar.add_child(button);
-                }
-            }
+        for button in config
+            .left_items()
+            .into_iter()
+            .filter_map(|item| self.render_header_toolbar_button(&item, appearance, ctx))
+        {
+            tab_bar.add_child(button);
         }
 
-        if vertical_tabs_active {
-            let mut right_controls = Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_main_axis_size(MainAxisSize::Min);
-
-            self.add_configurable_right_side_tab_bar_controls(
-                &mut right_controls,
-                &config,
-                appearance,
-                ctx,
-            );
-
-            let left_padding = self.compute_tab_bar_left_padding(ctx);
-
-            // The title bar search bar can be hidden via a user setting; when hidden,
-            // an empty flexible slot keeps the right-side controls aligned to the right.
-            let hide_search_bar =
-                *TabSettings::as_ref(ctx).hide_title_bar_search_bar_in_vertical_tabs;
-            let search_bar_slot = if hide_search_bar {
-                Expanded::new(1., Empty::new().finish()).finish()
-            } else {
-                Shrinkable::new(
-                    1.,
-                    Clipped::new(
-                        Container::new(
-                            Align::new(self.render_title_bar_search_bar(appearance)).finish(),
-                        )
-                        .with_padding_left(TITLE_BAR_SEARCH_BAR_SLOT_PADDING)
-                        .with_padding_right(TITLE_BAR_SEARCH_BAR_SLOT_PADDING)
-                        .finish(),
-                    )
-                    .finish(),
-                )
-                .finish()
-            };
-
-            let tab_bar = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(tab_bar.finish())
-                .with_child(search_bar_slot)
-                .with_child(right_controls.finish())
-                .finish();
-
-            return EventHandler::new(
-                Container::new(tab_bar)
-                    .with_padding_left(left_padding)
-                    .with_padding_right(TAB_BAR_PADDING_RIGHT)
-                    .finish(),
-            )
-            .on_right_mouse_down(|ctx, _, position, _| {
-                ctx.dispatch_typed_action(WorkspaceAction::ShowHeaderToolbarContextMenu {
-                    position,
-                });
-                DispatchEventResult::StopPropagation
-            })
-            .finish();
-        } else {
-            // Copy from our saved tab_bar_state to ensure all tabs get rendered with the same state
-            let active_tab_index = if self.current_workspace_state.is_process_monitor_open
-                || self.current_workspace_state.is_agents_panel_open
-            {
-                None
-            } else {
-                Some(self.active_tab_index)
-            };
-
-            let drag_model = CrossWindowTabDrag::as_ref(ctx);
-            let is_any_group_dragging = self
-                .tab_groups
-                .values()
-                .any(|g| g.draggable_state.is_dragging());
-            let tab_bar_state = TabBarState {
-                tab_count: self.tabs.len(),
-                active_tab_index,
-                is_any_tab_renaming: self.current_workspace_state.is_tab_being_renamed(),
-                is_any_tab_dragging: self.current_workspace_state.is_tab_being_dragged
-                    || drag_model.is_active()
-                    || is_any_group_dragging,
-                hover_fixed_width,
-            };
-            // The detached-placeholder slot in this (source) window is
-            // collapsed to zero width only while the dragged tab is actually
-            // away (floating in the preview, or ghosted / handed off to
-            // another window). While the cursor is back over this window's own
-            // tab bar the placeholder is reordered in place like an in-window
-            // drag and must stay full width, otherwise the drop zone vanishes
-            // and the slot oscillates ("fuzzy shake"). See
-            // `CrossWindowTabDrag::collapsed_source_placeholder_index`.
-            let transferred_tab_index =
-                drag_model.collapsed_source_placeholder_index(self.window_id);
-            // Ghost state for cross-window drag hovering over this tab bar.
-            let ghost = drag_model.ghost_state_for_window(self.window_id);
-
-            // Collapse tabs into render slots: each ungrouped tab is a
-            // `Single`, and each contiguous run of same-group tabs is one
-            // `Group`.
-            let slots = self.tab_bar_slots();
-
-            // Render each slot in the tab bar, either an individual tab or tab group.
-            for slot in &slots {
-                let start_index = match slot {
-                    TabBarSlot::Single { index } => *index,
-                    TabBarSlot::Group { first_index, .. } => *first_index,
-                };
-                // Insert ghost slot before this slot's first tab if the drag
-                // would land here.
-                if ghost
-                    .as_ref()
-                    .is_some_and(|g| g.insertion_index == start_index)
-                {
-                    tab_bar.add_child(self.render_ghost_tab_slot(appearance, ctx));
-                }
-
-                match slot {
-                    TabBarSlot::Group {
-                        group_id,
-                        first_index,
-                        run_len,
-                    } => {
-                        // Ungrouped insertion just before the group; a drop into
-                        // the group highlights the group itself instead.
-                        if show_before_indicator(self.hovered_tab_index, *first_index, None) {
-                            tab_bar.add_child(self.render_tab_hover_indicator(appearance));
-                        }
-                        // Filtered above; the group must exist in `tab_groups`.
-                        let group = self.tab_groups[group_id].clone();
-                        tab_bar.add_child(self.render_horizontal_tab_group(
-                            &group,
-                            *first_index,
-                            *run_len,
-                            tab_bar_state,
-                            *first_index == 0,
-                            appearance,
-                            ctx,
-                        ));
-                    }
-                    TabBarSlot::Single { index } => {
-                        let i = *index;
-                        let is_transferred = transferred_tab_index == Some(i);
-                        // Single tabs are ungrouped, so their before-indicator
-                        // only matches an ungrouped insertion.
-                        if !is_transferred && show_before_indicator(self.hovered_tab_index, i, None)
-                        {
-                            tab_bar.add_child(self.render_tab_hover_indicator(appearance));
-                        }
-                        if is_transferred {
-                            tab_bar.add_child(
-                                ConstrainedBox::new(self.render_tab_in_tab_bar(
-                                    i,
-                                    tab_bar_state,
-                                    ctx,
-                                ))
-                                .with_width(0.)
-                                .finish(),
-                            );
-                        } else {
-                            tab_bar.add_child(self.render_tab_in_tab_bar(i, tab_bar_state, ctx));
-                        }
-                    }
-                }
-            }
-
-            // Fencepost: ghost slot or hover indicator after all tabs.
-            if ghost
-                .as_ref()
-                .is_some_and(|g| g.insertion_index == self.tabs.len())
-            {
-                tab_bar.add_child(self.render_ghost_tab_slot(appearance, ctx));
-            } else if show_before_indicator(self.hovered_tab_index, self.tabs.len(), None) {
-                tab_bar.add_child(self.render_tab_hover_indicator(appearance));
-            }
-
-            if ContextFlag::CreateNewSession.is_enabled() {
-                tab_bar.add_child(self.render_new_session_button(ctx));
-            }
-        }
-
-        // Trailing spacer fills only the leftover width. When groups are collapsed
-        // the freed flex is distributed accross the remaining flex items in the tab bar.
-        tab_bar.add_child(Shrinkable::new(0.5, Empty::new().finish()).finish());
-
-        self.add_configurable_right_side_tab_bar_controls(&mut tab_bar, &config, appearance, ctx);
+        let mut right_controls = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_main_axis_size(MainAxisSize::Min);
+        self.add_configurable_right_side_tab_bar_controls(
+            &mut right_controls,
+            &config,
+            appearance,
+            ctx,
+        );
 
         let left_padding = self.compute_tab_bar_left_padding(ctx);
 
+        let info_slot = Shrinkable::new(
+            1.,
+            Clipped::new(
+                Container::new(self.render_top_bar_info(ctx))
+                    .with_padding_left(TITLE_BAR_SEARCH_BAR_SLOT_PADDING)
+                    .with_padding_right(TITLE_BAR_SEARCH_BAR_SLOT_PADDING)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .finish();
+
+        let tab_bar = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(tab_bar.finish())
+            .with_child(info_slot)
+            .with_child(right_controls.finish())
+            .finish();
+
         EventHandler::new(
-            Container::new(tab_bar.finish())
+            Container::new(tab_bar)
                 .with_padding_left(left_padding)
                 .with_padding_right(TAB_BAR_PADDING_RIGHT)
                 .finish(),
@@ -14747,7 +14615,7 @@ impl Workspace {
                 }
                 Some(
                     SavePosition::new(
-                        self.render_vertical_tabs_panel(Self::tabs_panel_side(config), app),
+                        self.render_project_rail(app),
                         VERTICAL_TABS_PANEL_POSITION_ID,
                     )
                     .finish(),
@@ -15191,12 +15059,6 @@ impl Workspace {
         }
 
         let ai_settings = AISettings::as_ref(app);
-        if ai_settings.is_ai_autodetection_enabled(app) {
-            context.set.insert(flags::AI_INPUT_AUTODETECTION_FLAG);
-        }
-        if ai_settings.is_nld_in_terminal_enabled(app) {
-            context.set.insert(flags::NLD_IN_TERMINAL_FLAG);
-        }
         if ai_settings.is_intelligent_autosuggestions_enabled(app) {
             context.set.insert(flags::INTELLIGENT_AUTOSUGGESTIONS_FLAG);
         }
@@ -15206,12 +15068,6 @@ impl Workspace {
         if ai_settings.is_code_suggestions_enabled(app) {
             context.set.insert(flags::CODE_SUGGESTIONS_FLAG);
         }
-        if ai_settings.is_natural_language_autosuggestions_enabled(app) {
-            context
-                .set
-                .insert(flags::NATURAL_LANGUAGE_AUTOSUGGESTIONS_FLAG);
-        }
-
         if ai_settings.is_shared_block_title_generation_enabled(app) {
             context
                 .set
@@ -15586,6 +15442,11 @@ impl TypedActionView for Workspace {
             ActivateTab(index) => self.activate_tab(*index, ctx),
             ActivateTabByNumber(num) => self.activate_tab(num.saturating_sub(1), ctx),
             FocusView(n) => self.focus_view(*n, ctx),
+            OpenGroupView(group_id, kind) => self.open_view_in_group(*group_id, *kind, ctx),
+            ActivateEditorFile {
+                tab_index,
+                file_index,
+            } => self.activate_editor_file(*tab_index, *file_index, ctx),
             ToggleEditorTerminal => self.toggle_editor_terminal(ctx),
             ToggleScratchDrawer => self.toggle_scratch_drawer(ctx),
             SetTabShortcutModifierKey { key_code, pressed } => {
@@ -15841,6 +15702,8 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
+            OpenPrUrl(url) => self.open_pr_url(url, ctx),
+            OpenLspLogs { log_path } => self.open_lsp_logs(log_path, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {
                 self.confirm_remove_project_root(id.clone(), root.clone(), ctx)

@@ -1071,11 +1071,9 @@ impl TypedActionView for AgentInputFooter {
                 ctx.notify();
             }
             AgentInputFooterAction::OpenCodingAgentSettings => {
-                #[cfg(not(target_family = "wasm"))]
-                ctx.dispatch_typed_action_deferred(WorkspaceAction::ScrollToSettingsWidget {
-                    page: SettingsSection::ThirdPartyCLIAgents,
-                    widget_id: crate::settings_view::cli_agent_settings_widget_id(),
-                });
+                ctx.dispatch_typed_action_deferred(WorkspaceAction::ShowSettingsPage(
+                    SettingsSection::Terminal,
+                ));
             }
             AgentInputFooterAction::ShowContextMenu { position } => {
                 ctx.emit(AgentInputFooterEvent::ShowContextMenu {

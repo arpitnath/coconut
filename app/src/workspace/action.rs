@@ -249,6 +249,10 @@ pub enum WorkspaceAction {
     ToggleEditorTerminal,
     /// Jumps to the nth (1-based) view of the active group, or the nth tab outside a group.
     FocusView(usize),
+    /// Activates one view of a group, creating it when the group has none.
+    OpenGroupView(TabGroupId, crate::tab::ViewKind),
+    /// Activates an Editor view's tab and one of its open files.
+    ActivateEditorFile { tab_index: usize, file_index: usize },
     /// Toggles the scratch terminal drawer of the active Editor view.
     ToggleScratchDrawer,
     SetTabShortcutModifierKey {
@@ -503,6 +507,10 @@ pub enum WorkspaceAction {
     NewProject,
     /// Open a project's tab group, creating it with the project's default tabs if needed.
     OpenProject(crate::projects::ProjectId),
+    /// Open the project whose git remote matches a GitHub pull request URL.
+    OpenPrUrl(String),
+    /// Tail a language server's log file in a new terminal pane.
+    OpenLspLogs { log_path: std::path::PathBuf },
     /// Open a new window holding a new group for the project.
     OpenProjectInNewWindow(crate::projects::ProjectId),
     /// Pick a folder and append it to the project's roots.
@@ -569,6 +577,8 @@ impl WorkspaceAction {
             ActivateTab(_)
             | ActivateTabByNumber(_)
             | FocusView(_)
+            | OpenGroupView(..)
+            | ActivateEditorFile { .. }
             | SetTabShortcutModifierKey { .. }
             | ActivatePrevTab
             | ActivateNextTab
@@ -639,6 +649,8 @@ impl WorkspaceAction {
             | OpenRepository { .. }
             | SelectTabConfig(_)
             | OpenProject(_)
+            | OpenPrUrl(_)
+            | OpenLspLogs { .. }
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's
             // workspace would most likely require a save, so that if the app gets

@@ -29,17 +29,12 @@ use warpui::units::Pixels;
 use warpui::{Action, AppContext, SingletonEntity, ViewContext, ViewHandle};
 
 use super::SettingsSection;
-use super::about_page::AboutPageView;
 use super::appearance_page::AppearanceSettingsPageView;
-use super::cli_agents_page::CLIAgentsPageView;
 use super::code_editor_review_page::EditorAndCodeReviewPageView;
-use super::code_indexing_page::CodeIndexingPageView;
 use super::features_page::FeaturesPageView;
 use super::keybindings::KeybindingsView;
-use super::privacy_page::PrivacyPageView;
 use super::projects_page::ProjectsPageView;
-use super::scripting_page::ScriptingSettingsPageView;
-use super::warpify_page::WarpifyPageView;
+use super::review_page::ReviewPageView;
 use crate::appearance::Appearance;
 use crate::themes::theme::Fill;
 use crate::ui_components::blended_colors;
@@ -98,14 +93,9 @@ pub enum SettingsPageViewHandle {
     Appearance(ViewHandle<AppearanceSettingsPageView>),
     Features(ViewHandle<FeaturesPageView>),
     Keybindings(ViewHandle<KeybindingsView>),
-    About(ViewHandle<AboutPageView>),
     Projects(ViewHandle<ProjectsPageView>),
-    CodeIndexing(ViewHandle<CodeIndexingPageView>),
     EditorAndCodeReview(ViewHandle<EditorAndCodeReviewPageView>),
-    Privacy(ViewHandle<PrivacyPageView>),
-    Warpify(ViewHandle<WarpifyPageView>),
-    Scripting(ViewHandle<ScriptingSettingsPageView>),
-    CLIAgents(ViewHandle<CLIAgentsPageView>),
+    Review(ViewHandle<ReviewPageView>),
 }
 
 impl SettingsPageViewHandle {
@@ -115,14 +105,9 @@ impl SettingsPageViewHandle {
             Appearance(view_handle) => ChildView::new(view_handle).finish(),
             Features(view_handle) => ChildView::new(view_handle).finish(),
             Keybindings(view_handle) => ChildView::new(view_handle).finish(),
-            About(view_handle) => ChildView::new(view_handle).finish(),
             Projects(view_handle) => ChildView::new(view_handle).finish(),
-            CodeIndexing(view_handle) => ChildView::new(view_handle).finish(),
             EditorAndCodeReview(view_handle) => ChildView::new(view_handle).finish(),
-            Privacy(view_handle) => ChildView::new(view_handle).finish(),
-            Warpify(view_handle) => ChildView::new(view_handle).finish(),
-            Scripting(view_handle) => ChildView::new(view_handle).finish(),
-            CLIAgents(view_handle) => ChildView::new(view_handle).finish(),
+            Review(view_handle) => ChildView::new(view_handle).finish(),
         }
     }
 }

@@ -92,7 +92,6 @@ use uuid::Uuid;
 use vec1::vec1;
 use warp_completer::meta::Span;
 use warp_core::r#async::debounce;
-use warp_core::channel::ChannelState;
 use warp_core::command::ExitCode;
 use warp_core::context_flag::ContextFlag;
 use warp_core::semantic_selection::SemanticSelection;
@@ -4421,7 +4420,7 @@ impl TerminalView {
     ) {
         match event {
             WarpifySuccessBlockEvent::OpenWarpifySettings => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Warpify));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
         }
     }
@@ -6213,7 +6212,7 @@ impl TerminalView {
                 ctx.emit(Event::RemoteServerSkipRequested { session_id });
             }
             SshRemoteServerChoiceViewEvent::OpenWarpifySettings => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Warpify));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
         });
 
@@ -11575,12 +11574,6 @@ impl TerminalView {
             )
         };
 
-        // On Local and Dev channels, append an indicator when NLD was overridden.
-        // Skip the honor_ps1 case since there's no good place to display the extra text.
-        if !block.honor_ps1() && block.nld_overridden() && ChannelState::enable_debug_features() {
-            prompt.push_str(" (nld overridden)");
-        }
-
         prompt
     }
 
@@ -12968,7 +12961,7 @@ impl TerminalView {
                 ctx.notify();
             }
             Configure => {
-                ctx.emit(Event::OpenSettings(SettingsSection::Features));
+                ctx.emit(Event::OpenSettings(SettingsSection::Terminal));
             }
             Close => {
                 // Update settings to mark notifications as dismissed to prevent banner from showing again
@@ -14021,7 +14014,7 @@ impl TypedActionView for TerminalView {
             } => self.set_marked_text_on_terminal(marked_text, selected_range, ctx),
             ClearMarkedText => self.clear_marked_text_on_terminal(ctx),
             ShowInitializationBlock => self.show_initialization_block(),
-            ShowWarpifySettings => ctx.emit(Event::OpenSettings(SettingsSection::Warpify)),
+            ShowWarpifySettings => ctx.emit(Event::OpenSettings(SettingsSection::Terminal)),
             AttachFile => {
                 if !self.can_attach_file(ctx) {
                     return;
