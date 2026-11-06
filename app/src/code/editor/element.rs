@@ -51,6 +51,8 @@ use crate::settings::CodeEditorLineNumberMode;
 use crate::view_components::action_button::{ActionButtonTheme, SecondaryTheme};
 
 const VERTICAL_DIFF_HUNK_INDICATOR_WIDTH: f32 = 3.;
+/// Space between the line numbers and a split diff's change sign.
+const CHANGE_MARK_GAP: f32 = 3.;
 const VERTICAL_DIFF_HUNK_INDICATOR_HOVERED_WIDTH: f32 = gutter_layout::BAR_COLUMN_WIDTH;
 
 /// How far the cursor moves per character in a monospace font. Unlike `em_width`, this includes
@@ -367,6 +369,8 @@ pub struct LineNumberConfig {
     pub mode: CodeEditorLineNumberMode,
     pub active_line_number: Option<LineCount>,
     pub active_cursor_is_visible: bool,
+    /// A sign drawn after the numbers of these 0-based lines, as a split diff marks its changes.
+    pub change_marks: Option<(&'static str, Vec<Range<usize>>)>,
 }
 impl LineNumberConfig {
     pub fn absolute_line_number(&self, line_count: LineCount) -> usize {
@@ -1350,6 +1354,32 @@ impl<V: EditorView> EditorWrapper<V> {
             layout.number_x,
             0.,
         );
+
+        let change_mark = match line {
+            EditorLineLocation::Current { line_number, .. } => line_number_config
+                .change_marks
+                .as_ref()
+                .filter(|(_, lines)| {
+                    lines
+                        .iter()
+                        .any(|range| range.contains(&line_number.as_usize()))
+                })
+                .map(|(mark, _)| *mark),
+            _ => None,
+        };
+        if let Some(mark) = change_mark {
+            place(
+                Text::new_inline(
+                    mark,
+                    line_number_config.font_family,
+                    line_number_config.font_size,
+                )
+                .with_color(line_number_config.highlight_text_color)
+                .finish(),
+                layout.number_x + layout.number_width + CHANGE_MARK_GAP,
+                0.,
+            );
+        }
 
         // Centre the button on the row's first line.
         let button_y = (line_height - button_size(line_height)) / 2.;

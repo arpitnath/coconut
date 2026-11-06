@@ -293,7 +293,7 @@ impl DelayRendering {
         });
 
         // Refresh the diff state now that the pending render state has been flushed.
-        if model.diff_nav_is_active() {
+        if model.shows_diff_layers() {
             model.refresh_diff_state(ctx);
         }
 
@@ -786,6 +786,11 @@ impl CodeEditorModel {
     /// are collapsed.
     pub fn diff_nav_is_active(&self) -> bool {
         !matches!(self.diff_navigation_state, DiffNavigationState::Collapsed)
+    }
+
+    /// Whether diff blocks and decorations are drawn, and so must be redrawn after layout changes.
+    fn shows_diff_layers(&self) -> bool {
+        self.diff_nav_is_active() || self.split_pane.is_some()
     }
 
     /// Allows programmatic selection updates
@@ -1373,7 +1378,20 @@ impl CodeEditorModel {
     /// Shows this editor as one side of a split diff, or back as a plain editor with `None`.
     pub fn set_split_pane(&mut self, pane: Option<SplitPane>, ctx: &mut ModelContext<Self>) {
         self.split_pane = pane;
-        self.refresh_diff_state(ctx);
+        if self.delay_rendering.is_none() {
+            self.refresh_diff_state(ctx);
+        }
+    }
+
+    /// The sign a split diff side shows beside its changed lines, with those lines.
+    pub fn split_change_marks(&self, ctx: &AppContext) -> Option<(&'static str, Vec<Range<usize>>)> {
+        match self.split_pane.as_ref()? {
+            SplitPane::Live => Some((
+                "+",
+                self.diff.as_ref(ctx).added_or_changed_lines().collect(),
+            )),
+            SplitPane::Base(side) => Some(("-", side.changed.clone())),
+        }
     }
 
     /// Marks the changed lines and words of a split diff side and pads it with filler rows.
@@ -1555,7 +1573,7 @@ impl CodeEditorModel {
                 render_state.add_pending_edit(delta, buffer_version);
             });
 
-            if self.diff_nav_is_active() {
+            if self.shows_diff_layers() {
                 self.refresh_diff_state(ctx);
             }
         }
@@ -1565,7 +1583,7 @@ impl CodeEditorModel {
     /// at the right lines after the rebuild. This should be used over the default implementation of rebuild_layout.
     fn rebuild_layout_and_refresh_diff(&self, ctx: &mut ModelContext<Self>) {
         self.rebuild_layout(ctx);
-        if self.diff_nav_is_active() {
+        if self.shows_diff_layers() {
             self.refresh_diff_state(ctx);
         }
     }
@@ -1683,7 +1701,7 @@ impl CodeEditorModel {
 
                 // Do not refresh diff state if there is an active delayed rendering. We should wait until the delayed rendering
                 // is flushed so we could insert temporary blocks based on the accurate line ranges.
-                if self.delay_rendering.is_none() && self.diff_nav_is_active() {
+                if self.delay_rendering.is_none() && self.shows_diff_layers() {
                     self.refresh_diff_state(ctx);
                 }
 
