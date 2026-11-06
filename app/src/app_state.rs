@@ -221,6 +221,7 @@ pub enum CodeReviewPaneSnapshot {
 pub enum LeftPanelDisplayedTab {
     FileTree,
     GlobalSearch,
+    Changes,
     /// Persisted by older builds; restored as the project explorer.
     WarpDrive,
     ConversationListView,
@@ -230,6 +231,7 @@ impl From<ToolPanelView> for LeftPanelDisplayedTab {
     fn from(view: ToolPanelView) -> Self {
         match view {
             ToolPanelView::ProjectExplorer => LeftPanelDisplayedTab::FileTree,
+            ToolPanelView::Changes => LeftPanelDisplayedTab::Changes,
             ToolPanelView::GlobalSearch { .. } => LeftPanelDisplayedTab::GlobalSearch,
         }
     }

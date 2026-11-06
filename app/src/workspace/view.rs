@@ -2919,6 +2919,7 @@ impl Workspace {
                 LeftPanelDisplayedTab::FileTree
                 | LeftPanelDisplayedTab::WarpDrive
                 | LeftPanelDisplayedTab::ConversationListView => ToolPanelView::ProjectExplorer,
+                LeftPanelDisplayedTab::Changes => ToolPanelView::Changes,
                 LeftPanelDisplayedTab::GlobalSearch => ToolPanelView::GlobalSearch {
                     entry_focus: GlobalSearchEntryFocus::Results,
                 },
@@ -12866,6 +12867,7 @@ impl Workspace {
                         .unwrap_or(ToolPanelView::ProjectExplorer)
                     {
                         ToolPanelView::ProjectExplorer => "Project explorer",
+                        ToolPanelView::Changes => "Changes",
                         ToolPanelView::GlobalSearch { .. } => "Global search",
                     }
                 } else {
@@ -12918,6 +12920,7 @@ impl Workspace {
                 .unwrap_or(ToolPanelView::ProjectExplorer)
             {
                 ToolPanelView::ProjectExplorer => "Project explorer",
+                ToolPanelView::Changes => "Changes",
                 ToolPanelView::GlobalSearch { .. } => "Global search",
             }
         } else {
@@ -15526,6 +15529,7 @@ impl Workspace {
         let mut views = vec![];
         if cfg!(feature = "local_fs") && *CodeSettings::as_ref(ctx).show_project_explorer.value() {
             views.push(ToolPanelView::ProjectExplorer);
+            views.push(ToolPanelView::Changes);
         }
         if cfg!(feature = "local_fs")
             && FeatureFlag::GlobalSearch.is_enabled()

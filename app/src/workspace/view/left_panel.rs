@@ -8,7 +8,7 @@ use warp_util::path::LineAndColumnArg;
 use warpui::elements::{
     Border, ChildView, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Empty,
     Flex, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Resizable,
-    ResizableStateHandle, Shrinkable, resizable_state_handle,
+    ResizableStateHandle, Shrinkable, Text, resizable_state_handle,
 };
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
@@ -22,6 +22,8 @@ use crate::code::buffer_location::LocalOrRemotePath;
 #[cfg(feature = "local_fs")]
 use crate::code::file_tree::FileTreeEvent;
 use crate::code::file_tree::FileTreeView;
+#[cfg(feature = "local_fs")]
+use crate::code::changes_view::{ChangesEvent, ChangesView};
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::pane_group::pane::view::header::PANE_HEADER_HEIGHT;
 use crate::pane_group::pane::view::header::components::HEADER_EDGE_PADDING;
@@ -58,11 +60,13 @@ pub(crate) const MAX_SIDEBAR_WIDTH_RATIO: f32 = 0.75;
 struct MouseStateHandles {
     project_explorer_button: MouseStateHandle,
     global_search_button: MouseStateHandle,
+    changes_button: MouseStateHandle,
 }
 
 #[derive(Clone, Debug)]
 pub enum LeftPanelAction {
     ProjectExplorer,
+    Changes,
     GlobalSearch { entry_focus: GlobalSearchEntryFocus },
 }
 
@@ -84,6 +88,7 @@ pub enum LeftPanelEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolPanelView {
     ProjectExplorer,
+    Changes,
     GlobalSearch { entry_focus: GlobalSearchEntryFocus },
 }
 
@@ -149,6 +154,8 @@ pub struct LeftPanelView {
     panel_position: super::PanelPosition,
     #[cfg(not(target_family = "wasm"))]
     outline_panel: ViewHandle<crate::code::outline_panel::OutlinePanel>,
+    #[cfg(feature = "local_fs")]
+    changes_view: ViewHandle<ChangesView>,
 }
 
 fn toolbelt_tooltip_keybinding(binding_names: &[&'static str], app: &AppContext) -> Option<String> {
@@ -257,6 +264,8 @@ impl LeftPanelView {
 
                 // Directories are already in display order (most recent first) from the model
                 let local_directories = deduplicate_by_directory_name(local_paths);
+                #[cfg(feature = "local_fs")]
+                me.set_changes_roots(&active_pane_group, &local_directories, ctx);
                 let file_tree_view =
                     me.get_or_create_file_tree_view_for_pane_group(active_pane_group.id(), ctx);
 
@@ -277,6 +286,16 @@ impl LeftPanelView {
             }
         });
 
+        #[cfg(feature = "local_fs")]
+        let changes_view = {
+            let changes_view = ctx.add_typed_action_view(ChangesView::new);
+            ctx.subscribe_to_view(&changes_view, |me, _, event, ctx| match event {
+                ChangesEvent::CountChanged => ctx.notify(),
+                ChangesEvent::OpenFile(path) => me.open_changes_file(path, ctx),
+            });
+            changes_view
+        };
+
         let mut view = Self {
             resizable_state_handle,
             mouse_state_handles: Default::default(),
@@ -288,6 +307,8 @@ impl LeftPanelView {
             panel_position: super::PanelPosition::Left,
             #[cfg(not(target_family = "wasm"))]
             outline_panel: ctx.add_typed_action_view(crate::code::outline_panel::OutlinePanel::new),
+            #[cfg(feature = "local_fs")]
+            changes_view,
         };
         view.update_button_active_states();
 
@@ -359,6 +380,15 @@ impl LeftPanelView {
                     tooltip_keybinding_names,
                 }
             }
+            ToolPanelView::Changes => ToolbeltButtonConfig {
+                icon: Icon::Diff,
+                active_icon: None,
+                tooltip_text: "Changes".to_string(),
+                action: LeftPanelAction::Changes,
+                render_with_active_state: false,
+                tooltip_keybinding: None,
+                tooltip_keybinding_names: Vec::new(),
+            },
             ToolPanelView::GlobalSearch { .. } => {
                 let tooltip_keybinding_names = vec![
                     LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME,
@@ -456,6 +486,41 @@ impl LeftPanelView {
         self.working_directories_model
             .as_ref(app)
             .get_file_tree_view(pane_group_id)
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn set_changes_roots(
+        &self,
+        pane_group: &ViewHandle<PaneGroup>,
+        fallback: &[PathBuf],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let roots = match project_search_roots(pane_group.as_ref(ctx), ctx) {
+            Some(roots) => roots
+                .iter()
+                .filter_map(|root| root.to_local_path().map(|p| p.to_path_buf()))
+                .collect(),
+            None => fallback.to_vec(),
+        };
+        self.changes_view
+            .update(ctx, |view, ctx| view.set_roots(roots, ctx));
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn open_changes_file(&mut self, path: &std::path::Path, ctx: &mut ViewContext<Self>) {
+        let settings = EditorSettings::as_ref(ctx);
+        let target = resolve_file_target_with_editor_choice(
+            path,
+            *settings.open_code_panels_file_editor,
+            *settings.prefer_markdown_viewer,
+            *settings.open_file_layout,
+            None,
+        );
+        ctx.emit(LeftPanelEvent::OpenFileWithTarget {
+            location: LocalOrRemotePath::Local(path.to_path_buf()),
+            target,
+            line_col: None,
+        });
     }
 
     pub fn active_view(&self) -> ToolPanelView {
@@ -559,6 +624,8 @@ impl LeftPanelView {
         });
 
         let local_directories = deduplicate_by_directory_name(local_paths);
+        #[cfg(feature = "local_fs")]
+        self.set_changes_roots(&pane_group, &local_directories, ctx);
         let active_file_model = pane_group.as_ref(ctx).active_file_model().clone();
         #[cfg(not(target_family = "wasm"))]
         self.outline_panel.update(ctx, |outline, ctx| {
@@ -617,6 +684,7 @@ impl LeftPanelView {
                     ctx.focus(&file_tree_view);
                 }
             }
+            ToolPanelView::Changes => {}
             ToolPanelView::GlobalSearch { entry_focus } => {
                 if let Some(global_search_view) = self.active_global_search_view(ctx) {
                     global_search_view.update(ctx, |view, ctx| {
@@ -787,6 +855,7 @@ impl LeftPanelView {
                 LeftPanelAction::ProjectExplorer => {
                     self.active_view.get() == ToolPanelView::ProjectExplorer
                 }
+                LeftPanelAction::Changes => self.active_view.get() == ToolPanelView::Changes,
                 LeftPanelAction::GlobalSearch { .. } => {
                     matches!(self.active_view.get(), ToolPanelView::GlobalSearch { .. })
                 }
@@ -872,6 +941,9 @@ impl LeftPanelView {
             LeftPanelAction::ProjectExplorer => {
                 active_view_state::set(self, ToolPanelView::ProjectExplorer, ctx);
             }
+            LeftPanelAction::Changes => {
+                active_view_state::set(self, ToolPanelView::Changes, ctx);
+            }
             LeftPanelAction::GlobalSearch { entry_focus } => {
                 active_view_state::set(
                     self,
@@ -950,6 +1022,7 @@ impl View for LeftPanelView {
                         ctx.focus(&view);
                     }
                 }
+                ToolPanelView::Changes => {}
                 ToolPanelView::GlobalSearch { .. } => {
                     if let Some(view) = self.active_global_search_view(ctx) {
                         ctx.focus(&view);
@@ -965,7 +1038,12 @@ impl View for LeftPanelView {
         let mouse_state_handles = vec![
             self.mouse_state_handles.project_explorer_button.clone(),
             self.mouse_state_handles.global_search_button.clone(),
+            self.mouse_state_handles.changes_button.clone(),
         ];
+        #[cfg(feature = "local_fs")]
+        let changes_count = self.changes_view.as_ref(app).total_count();
+        #[cfg(not(feature = "local_fs"))]
+        let changes_count = 0;
 
         // If there is only one button in the toolbelt row,
         // there is no need to show it as it's a bit redundant.
@@ -976,7 +1054,33 @@ impl View for LeftPanelView {
                     .with_spacing(4.0)
                     .with_children(self.toolbelt_buttons.iter().zip(&mouse_state_handles).map(
                         |(button_config, mouse_state)| {
-                            Self::render_button(button_config, mouse_state.clone(), appearance)
+                            let button =
+                                Self::render_button(button_config, mouse_state.clone(), appearance);
+                            if matches!(button_config.action, LeftPanelAction::Changes)
+                                && changes_count > 0
+                            {
+                                Flex::row()
+                                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .with_main_axis_size(MainAxisSize::Min)
+                                    .with_child(button)
+                                    .with_child(
+                                        Text::new_inline(
+                                            changes_count.to_string(),
+                                            appearance.ui_font_family(),
+                                            appearance.ui_font_size(),
+                                        )
+                                        .with_color(
+                                            appearance
+                                                .theme()
+                                                .sub_text_color(appearance.theme().background())
+                                                .into_solid(),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish()
+                            } else {
+                                button
+                            }
                         },
                     ))
                     .with_main_axis_size(MainAxisSize::Min)
@@ -1022,6 +1126,13 @@ impl View for LeftPanelView {
                     _ => Shrinkable::new(1.0, Container::new(Empty::new().finish()).finish())
                         .finish(),
                 },
+                ToolPanelView::Changes => {
+                    #[cfg(feature = "local_fs")]
+                    let content = ChildView::new(&self.changes_view).finish();
+                    #[cfg(not(feature = "local_fs"))]
+                    let content = Empty::new().finish();
+                    Shrinkable::new(1.0, content).finish()
+                }
                 ToolPanelView::GlobalSearch { .. } => match self.active_global_search_view(app) {
                     Some(global_search_view) => Shrinkable::new(
                         1.0,
