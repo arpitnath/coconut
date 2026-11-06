@@ -30,7 +30,9 @@ use crate::code::lsp_workspace::PersistedWorkspaceEvent;
 use crate::code::lsp_workspace::{
     LSPEnablementResultForFile, LspRepoStatus, PersistedWorkspace,
 };
-use crate::settings::AISettings;
+use crate::settings::{AISettings, AppEditorSettings};
+use warp_core::settings::ToggleableSetting as _;
+use warp_errors::report_if_error;
 use crate::ui_components::blended_colors;
 #[cfg(feature = "local_fs")]
 use crate::user_config::is_tab_config_toml;
@@ -153,6 +155,7 @@ pub enum CodeFooterViewAction {
     StartAllServers,
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     ManageServers,
+    ToggleVimKeymap,
 }
 
 enum LSPServerRenderStatus {
@@ -210,6 +213,7 @@ pub struct CodeFooterView {
     is_lsp_menu_open: bool,
     /// Whether to render the top border. Disabled for code review footer.
     show_border: bool,
+    keymap_mouse_state: MouseStateHandle,
 }
 
 /// Wraps the per-server-type status map and enforces a single invariant on
@@ -354,6 +358,7 @@ impl CodeFooterView {
                 tab_config_skill_button: Some(tab_config_skill_button),
                 is_lsp_menu_open: false,
                 show_border: true,
+                keymap_mouse_state: Default::default(),
             };
             footer.sync_tab_config_skill_button(ctx);
             ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, _, ctx| {
@@ -451,6 +456,7 @@ impl CodeFooterView {
             enable_lsp_button,
             tab_config_skill_button: None,
             show_border: true,
+            keymap_mouse_state: Default::default(),
         }
     }
 
@@ -586,6 +592,7 @@ impl CodeFooterView {
             enable_lsp_button: None,
             tab_config_skill_button: None,
             show_border: false,
+            keymap_mouse_state: Default::default(),
         };
 
         // Populate initial servers from the manager
@@ -1840,6 +1847,38 @@ impl View for CodeFooterView {
             }
         }
 
+        if self.show_border && !self.is_tab_config_footer() {
+            let vim = AppEditorSettings::as_ref(app).vim_mode_enabled();
+            let label = if vim { "Vim" } else { "Normal" };
+            footer_content.add_child(
+                Hoverable::new(self.keymap_mouse_state.clone(), move |_| {
+                    Container::new(
+                        appearance
+                            .ui_builder()
+                            .span(format!("Keymap: {label}"))
+                            .with_style(UiComponentStyles {
+                                font_family_id: Some(appearance.ui_font_family()),
+                                font_color: Some(internal_colors::text_sub(
+                                    theme,
+                                    theme.background(),
+                                )),
+                                font_size: Some(12.0),
+                                ..Default::default()
+                            })
+                            .build()
+                            .finish(),
+                    )
+                    .with_margin_left(ICON_MARGIN)
+                    .finish()
+                })
+                .on_click(|ctx, _, _| {
+                    ctx.dispatch_typed_action(CodeFooterViewAction::ToggleVimKeymap)
+                })
+                .with_cursor(Cursor::PointingHand)
+                .finish(),
+            );
+        }
+
         let mut container = Container::new(
             ConstrainedBox::new(
                 Container::new(footer_content.finish())
@@ -1987,6 +2026,12 @@ impl TypedActionView for CodeFooterView {
             CodeFooterViewAction::ManageServers => {
                 self.is_lsp_menu_open = false;
                 ctx.emit(CodeFooterViewEvent::ManageServers);
+                ctx.notify();
+            }
+            CodeFooterViewAction::ToggleVimKeymap => {
+                AppEditorSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.vim_mode.toggle_and_save_value(ctx));
+                });
                 ctx.notify();
             }
         }
