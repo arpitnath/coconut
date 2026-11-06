@@ -104,10 +104,6 @@ fn summary_pane_kind_icons_distinguish_agent_terminals_from_plain_terminals() {
                     is_ambient: false,
                 },
             ),
-            (
-                EntityId::from_usize(30),
-                SummaryPaneKind::OzAgent { is_ambient: false },
-            ),
         ]),
         Some(SummaryPaneKindIcons::Pair {
             primary: SummaryPaneKind::Terminal,

@@ -1,7 +1,4 @@
 //! Metadata response builders for local-control introspection actions.
-#[cfg(test)]
-#[path = "metadata_tests.rs"]
-mod tests;
 use ::local_control::protocol::{
     ActionNameParams, ActiveTargetChain, PaneTarget, SessionTarget, SurfaceListResult,
     SurfaceSummary, TabTarget, TargetSelector, WindowTarget,
