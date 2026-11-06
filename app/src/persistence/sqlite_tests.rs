@@ -2,13 +2,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::Utc;
-use cloud_object_persistence::to_cloud_object_permissions;
 use code_types::WorkspaceMetadata;
 use diesel::connection::SimpleConnection;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
-use warp_core::features::FeatureFlag;
-use warp_graphql::scalars::time::ServerTimestamp;
 
 use super::{
     app_database_file_path, database_file_path_for_current_scope, database_file_path_for_scope,
@@ -19,21 +16,14 @@ use crate::app_state::{
     AppState, CodePaneSnapShot, CodePaneTabSnapshot, LeafContents, LeafSnapshot, PaneNodeSnapshot,
     TabGroupSnapshot, TabSnapshot, TerminalPaneSnapshot, WindowSnapshot,
 };
-use crate::auth::UserUid;
-use crate::cloud_object::{CloudObjectPermissions, Owner};
 use crate::code::editor_management::CodeSource;
-use crate::notebooks::{CloudNotebook, CloudNotebookModel};
-use crate::persistence::model::ObjectPermissions;
 use crate::persistence::{BlockCompleted, ModelEvent, PersistedDataScope, PersistenceScope};
 use crate::projects::ProjectId;
-use crate::server::ids::{ClientId, ServerId};
 use crate::tab::SelectedTabColor;
 use crate::terminal::ShellLaunchData;
 use crate::terminal::model::block::SerializedBlock;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::workspace::tab_group::TabGroupId;
-use crate::workspaces::team::{MembershipRole, Team, TeamMember};
-use crate::workspaces::workspace::Workspace;
 
 #[test]
 fn app_scope_database_path_matches_app_database_path() {
@@ -185,17 +175,6 @@ fn sqlite_writer_reuses_codebase_index_metadata_events() {
 }
 #[test]
 fn test_deduplicate_snapshots() {
-    let local_notebook = CloudNotebook::new_local(
-        CloudNotebookModel {
-            title: "Hello".to_string(),
-            data: "World".to_string(),
-            ai_document_id: None,
-            conversation_id: None,
-        },
-        Owner::mock_current_user(),
-        None,
-        ClientId::new(),
-    );
     let completed_block_1 = BlockCompleted {
         pane_id: vec![1, 2, 3],
         block: Arc::new(SerializedBlock::default()),
@@ -220,39 +199,25 @@ fn test_deduplicate_snapshots() {
         windows: Default::default(),    };
 
     let original_events = vec![
-        ModelEvent::UpsertNotebook {
-            notebook: local_notebook.clone(),
-        },
         ModelEvent::Snapshot(snapshot_1.clone()),
         ModelEvent::SaveBlock(completed_block_1.clone()),
         ModelEvent::Snapshot(snapshot_2.clone()),
         ModelEvent::SaveBlock(completed_block_2.clone()),
         ModelEvent::Snapshot(snapshot_3.clone()),
-        ModelEvent::UpsertNotebook {
-            notebook: local_notebook.clone(),
-        },
     ];
 
     let filtered_events = deduplicate_events(original_events);
-    assert_eq!(filtered_events.len(), 5);
+    assert_eq!(filtered_events.len(), 3);
 
-    assert!(matches!(
-        &filtered_events[0],
-        &ModelEvent::UpsertNotebook { .. }
-    ));
     // The first snapshot should have been filtered out.
-    assert!(matches!(&filtered_events[1], &ModelEvent::SaveBlock(_)));
+    assert!(matches!(&filtered_events[0], &ModelEvent::SaveBlock(_)));
     // The second snapshot should have been filtered out.
-    assert!(matches!(&filtered_events[2], &ModelEvent::SaveBlock(_)));
+    assert!(matches!(&filtered_events[1], &ModelEvent::SaveBlock(_)));
     // The third snapshot should be preserved.
-    match &filtered_events[3] {
+    match &filtered_events[2] {
         ModelEvent::Snapshot(snapshot) => assert_eq!(snapshot, &snapshot_3),
         other => panic!("Expected ModelEvent::Snapshot, got {other:?}"),
     }
-    assert!(matches!(
-        &filtered_events[4],
-        &ModelEvent::UpsertNotebook { .. }
-    ));
 }
 
 #[test]
@@ -340,31 +305,6 @@ fn test_sqlite_round_trips_vertical_tabs_panel_open() {
             .collect::<Vec<_>>(),
         vec![false, true]
     );
-}
-
-#[test]
-fn test_sqlite_round_trips_window_team_uid() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let database_path = tempdir.path().join("warp.sqlite");
-    let mut conn = setup_database(&database_path).expect("database should initialize");
-    let team_uid = ServerId::from(123);
-    let mut assigned_window = test_terminal_window_snapshot(false);
-    assigned_window.team_uid = Some(team_uid);
-
-    let app_state = AppState {
-        windows: vec![assigned_window, test_terminal_window_snapshot(true)],
-        active_window_index: Some(0),
-        block_lists: Default::default(),    };
-
-    save_app_state(&mut conn, &app_state).expect("app state should save");
-
-    let restored = read_sqlite_data(&mut conn, PersistedDataScope::Full)
-        .expect("app state should load")
-        .app_state
-        .expect("app state should be present for the full scope");
-
-    assert_eq!(restored.windows[0].team_uid, Some(team_uid));
-    assert_eq!(restored.windows[1].team_uid, None);
 }
 
 #[test]
@@ -830,43 +770,6 @@ fn test_path_encode_decode() {
     assert_encode_then_decode_preserves_original_path(PathBuf::from("/temp/cjk/狗没有耐心"));
 }
 
-#[test]
-fn test_deserialize_corrupted_guests() {
-    let _ = FeatureFlag::SharedWithMe.override_enabled(true);
-    // Use a hardcoded timestamp to ensure this test works on systems with more-than-microsecond
-    // precision.
-    let permissions_ts_micros = 123456;
-    let permissions_ts =
-        ServerTimestamp::from_unix_timestamp_micros(permissions_ts_micros).unwrap();
-
-    let db_permissions = ObjectPermissions {
-        id: 42,
-        object_metadata_id: 10,
-        subject_type: "TEAM".to_string(),
-        subject_id: Some("7".to_string()),
-        subject_uid: "team_uid12345678912345".to_string(),
-        permissions_last_updated_at: Some(permissions_ts_micros),
-        // This is not a valid set of encoded object guests.
-        object_guests: Some(vec![1, 2, 3]),
-        anyone_with_link_access_level: None,
-        anyone_with_link_source: None,
-    };
-
-    // The overall permissions should successfully convert, minus the object guests.
-    let cloud_permissions = to_cloud_object_permissions(&db_permissions, None);
-    assert_eq!(
-        cloud_permissions,
-        Some(CloudObjectPermissions {
-            owner: Owner::Team {
-                team_uid: crate::server::ids::ServerId::from_string_lossy("team_uid12345678912345"),
-            },
-            permissions_last_updated_ts: Some(permissions_ts),
-            anyone_with_link: None,
-            guests: vec![],
-        })
-    );
-}
-
 // Regression: GH#10083. The macOS green-tile button could leave a 1px-wide
 // window bound in `AppContext::window_bounds`, which previously round-tripped
 // through SQLite and restored as an unusable 1px sliver. Bounds below the
@@ -947,66 +850,4 @@ fn test_sqlite_drops_too_small_bounds_on_read() {
         restored.windows[0].bounds.is_none(),
         "tiny persisted bounds must be discarded on read so users recover from a corrupt DB"
     );
-}
-
-#[test]
-fn team_member_is_disabled_round_trips_through_sqlite_cache() {
-    let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let database_path = tempdir.path().join("warp.sqlite");
-    let conn = setup_database(&database_path).expect("database should initialize");
-
-    let team = Team::from_local_cache(
-        ServerId::from_string_lossy(format!("{:0>22}", "team")),
-        "Team".to_string(),
-        None,
-        None,
-        Some(vec![
-            TeamMember {
-                uid: UserUid::new("active-user"),
-                email: "active@example.com".to_string(),
-                role: MembershipRole::User,
-                is_disabled: false,
-            },
-            TeamMember {
-                uid: UserUid::new("disabled-user"),
-                email: "disabled@example.com".to_string(),
-                role: MembershipRole::User,
-                is_disabled: true,
-            },
-        ]),
-    );
-    let workspace = Workspace::from_local_cache(
-        format!("{:0>22}", "workspace").into(),
-        "Workspace".to_string(),
-        Some(vec![team]),
-    );
-
-    let writer = start_writer(conn, database_path.clone()).expect("writer should start");
-    writer
-        .sender
-        .send(ModelEvent::UpsertWorkspaces {
-            workspaces: vec![workspace],
-        })
-        .expect("upsert workspaces event should send");
-    writer
-        .sender
-        .send(ModelEvent::Terminate)
-        .expect("terminate event should send");
-    writer.handle.join().expect("writer should terminate");
-
-    let mut conn = setup_database(&database_path).expect("database should reopen");
-    let restored = read_sqlite_data(&mut conn, PersistedDataScope::Full)
-        .expect("persisted data should load");
-
-    let members = &restored.workspaces[0].teams[0].members;
-    let active_member = members
-        .iter()
-        .find(|member| member.email == "active@example.com")
-        .expect("active member should be present");
-    let disabled_member = members
-        .iter()
-        .find(|member| member.email == "disabled@example.com")
-        .expect("disabled member should be present");
-    assert!(!active_member.is_disabled);
-    assert!(disabled_member.is_disabled);
 }
