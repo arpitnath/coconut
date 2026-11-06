@@ -28,7 +28,13 @@ use crate::editor::{
     EditorView, Event as EditorEvent, PropagateAndNoOpNavigationKeys, SingleLineEditorOptions,
     TextOptions,
 };
+use super::vscode_keymap::{BASE_KEYMAP, Import, parse_import};
 use crate::keyboard::{UserDefinedKeybinding, write_custom_keybinding};
+use crate::settings::AppEditorSettings;
+use warp_core::settings::Setting as _;
+use warp_errors::report_if_error;
+use warpui::platform::FilePickerConfiguration;
+use warpui::ui_components::button::ButtonVariant;
 use crate::search_bar::SearchBar;
 use crate::themes;
 use crate::util::bindings::{
@@ -156,10 +162,25 @@ pub struct KeybindingsView {
     // Map between the keystroke and the number of conflicting bindings associated with the keystroke.
     // The bindings could be unsaved.
     conflict_map: ConflictMap,
+    keymap_buttons: KeymapButtons,
+    import_report: Option<Import>,
+}
+
+#[derive(Default)]
+struct KeymapButtons {
+    coconut: MouseStateHandle,
+    vscode: MouseStateHandle,
+    import: MouseStateHandle,
+    normal: MouseStateHandle,
+    vim: MouseStateHandle,
 }
 
 #[derive(Debug)]
 pub enum KeybindingsViewAction {
+    SetBaseKeymap { vscode: bool },
+    PickImport,
+    ImportFile(String),
+    SetVim(bool),
     KeybindingRowClicked(usize),
     KeystrokeDefined(usize, Keystroke),
     ResetToDefaultKeyStroke(usize),
@@ -520,7 +541,153 @@ impl KeybindingsView {
             search_bar,
             search_editor,
             conflict_map: Default::default(),
+            keymap_buttons: Default::default(),
+            import_report: None,
         }
+    }
+
+    fn is_vscode_base(&self) -> bool {
+        let bindings = self.bindings.as_deref().unwrap_or_default();
+        BASE_KEYMAP.iter().all(|(name, key)| {
+            Keystroke::parse(key).ok().is_some_and(|expected| {
+                bindings
+                    .iter()
+                    .any(|b| b.name == *name && b.trigger.as_ref() == Some(&expected))
+            })
+        })
+    }
+
+    fn render_keymap_controls(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let vscode = self.is_vscode_base();
+        let vim = AppEditorSettings::as_ref(app).vim_mode_enabled();
+        let button = |label: &'static str,
+                      state: &MouseStateHandle,
+                      active: bool,
+                      action: fn() -> KeybindingsViewAction| {
+            Container::new(
+                appearance
+                    .ui_builder()
+                    .button(
+                        if active {
+                            ButtonVariant::Accent
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        state.clone(),
+                    )
+                    .with_text_label(label.to_string())
+                    .build()
+                    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action()))
+                    .finish(),
+            )
+            .with_margin_right(8.)
+            .finish()
+        };
+        let row = |title: &'static str, buttons: Vec<Box<dyn Element>>| {
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Container::new(render_text(title, None, appearance))
+                        .with_margin_right(12.)
+                        .finish(),
+                )
+                .with_children(buttons)
+                .finish()
+        };
+        let b = &self.keymap_buttons;
+        let mut column = Flex::column()
+            .with_child(
+                Container::new(row(
+                    "Base keymap",
+                    vec![
+                        button("Coconut", &b.coconut, !vscode, || {
+                            KeybindingsViewAction::SetBaseKeymap { vscode: false }
+                        }),
+                        button("VS Code", &b.vscode, vscode, || {
+                            KeybindingsViewAction::SetBaseKeymap { vscode: true }
+                        }),
+                        Container::new(
+                            appearance
+                                .ui_builder()
+                                .button(ButtonVariant::Secondary, b.import.clone())
+                                .with_text_label("Import from file".to_string())
+                                .build()
+                                .on_click(|ctx, _, _| {
+                                    ctx.dispatch_typed_action(KeybindingsViewAction::PickImport)
+                                })
+                                .finish(),
+                        )
+                        .finish(),
+                    ],
+                ))
+                .with_uniform_padding(8.)
+                .finish(),
+            )
+            .with_child(
+                Container::new(row(
+                    "Editor keymap",
+                    vec![
+                        button("Normal", &b.normal, !vim, || KeybindingsViewAction::SetVim(false)),
+                        button("Vim", &b.vim, vim, || KeybindingsViewAction::SetVim(true)),
+                    ],
+                ))
+                .with_uniform_padding(8.)
+                .finish(),
+            );
+        if let Some(report) = &self.import_report {
+            column.add_child(
+                Container::new(render_text(
+                    &format!(
+                        "Imported {} shortcuts, skipped {}{}",
+                        report.applied.len(),
+                        report.skipped.len(),
+                        if report.skipped.is_empty() { "" } else { ":" },
+                    ),
+                    None,
+                    appearance,
+                ))
+                .with_uniform_padding(8.)
+                .finish(),
+            );
+            for skipped in &report.skipped {
+                column.add_child(
+                    Container::new(render_text(skipped, None, appearance))
+                        .with_padding_left(24.)
+                        .finish(),
+                );
+            }
+        }
+        column.finish()
+    }
+
+    fn apply_base_keymap(&mut self, vscode: bool, ctx: &mut ViewContext<Self>) {
+        for (name, key) in BASE_KEYMAP {
+            if !vscode {
+                reset_keybinding_to_default(name, ctx);
+            } else if let Ok(keystroke) = Keystroke::parse(key) {
+                set_custom_keybinding(name, &keystroke, ctx);
+            }
+        }
+        self.on_page_selected(false, ctx);
+    }
+
+    fn import_file(&mut self, path: &str, ctx: &mut ViewContext<Self>) {
+        let import = std::fs::read_to_string(path)
+            .map_err(|err| err.to_string())
+            .and_then(|source| parse_import(&source));
+        self.import_report = Some(match import {
+            Ok(import) => {
+                for (name, keystroke) in &import.applied {
+                    set_custom_keybinding(name, keystroke, ctx);
+                }
+                import
+            }
+            Err(err) => Import {
+                applied: Vec::new(),
+                skipped: vec![format!("Could not read {path}: {err}")],
+            },
+        });
+        self.on_page_selected(false, ctx);
     }
 
     /// Searches for a keybinding as if the user had typed the query into the search
@@ -820,6 +987,24 @@ impl TypedActionView for KeybindingsView {
         use KeybindingsViewAction::*;
 
         match action {
+            SetBaseKeymap { vscode } => self.apply_base_keymap(*vscode, ctx),
+            PickImport => ctx.open_file_picker(
+                |result, ctx| {
+                    if let Ok(paths) = result
+                        && let Some(path) = paths.into_iter().next()
+                    {
+                        ctx.dispatch_typed_action(&KeybindingsViewAction::ImportFile(path));
+                    }
+                },
+                FilePickerConfiguration::new(),
+            ),
+            ImportFile(path) => self.import_file(path, ctx),
+            SetVim(enabled) => {
+                AppEditorSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    report_if_error!(settings.vim_mode.set_value(*enabled, ctx));
+                });
+                ctx.notify();
+            }
             RemoveKeyStroke(index) => self.remove_keystroke(*index, ctx),
             ResetToDefaultKeyStroke(index) => self.reset_to_default_keystroke(*index, ctx),
             CancelKeyStrokeEditing(index) => self.cancel_keystroke_editing(*index, ctx),
@@ -1084,6 +1269,7 @@ impl SettingsWidget for KeybindingsWidget {
 
         Flex::column()
             .with_child(subheader)
+            .with_child(view.render_keymap_controls(appearance, app))
             .with_child(description)
             .with_child(render_columns(
                 Container::new(render_text(

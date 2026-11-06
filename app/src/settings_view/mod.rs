@@ -65,6 +65,7 @@ pub(crate) mod projects_page;
 mod review_page;
 mod settings_file_footer;
 pub(crate) mod settings_page;
+mod vscode_keymap;
 
 pub use features_page::FeaturesPageAction;
 pub use settings_page::{
