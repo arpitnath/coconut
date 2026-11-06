@@ -4254,6 +4254,16 @@ impl Workspace {
                 let pane_group = self.active_tab_pane_group().clone();
                 self.handle_file_tree_event(pane_group, pane_group_event, ctx);
             }
+            #[cfg(feature = "local_fs")]
+            LeftPanelEvent::OpenDiff { path, kind, layout } => {
+                let source = CodeSource::Diff {
+                    path: path.clone(),
+                    kind: *kind,
+                };
+                self.open_code(source, *layout, None, false, &[], ctx);
+            }
+            #[cfg(not(feature = "local_fs"))]
+            LeftPanelEvent::OpenDiff { .. } => {}
             LeftPanelEvent::OpenFileWithTarget {
                 location,
                 target,
@@ -6148,6 +6158,17 @@ impl Workspace {
                         .as_ref(ctx)
                         .is_pane_hidden_for_close(*pane_id)
                 });
+            if let (CodeSource::Diff { path, kind }, Some((pane_id, code_view))) =
+                (&source, &code_view)
+            {
+                code_view.update(ctx, |code_view, ctx| {
+                    code_view.open_diff(path.clone(), *kind, ctx)
+                });
+                self.active_tab_pane_group().update(ctx, |pane_group, ctx| {
+                    pane_group.focus_pane(*pane_id, true, ctx);
+                });
+                return;
+            }
             // If the tabbed editor view is enabled and there is an existing CodeView, we should group the newly opened file into this view.
             if let (Some(location), Some((pane_id, code_view))) = (source.location(), code_view) {
                 code_view.update(ctx, |code_view, ctx| {

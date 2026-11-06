@@ -24,6 +24,7 @@ use crate::code::file_tree::FileTreeEvent;
 use crate::code::file_tree::FileTreeView;
 #[cfg(feature = "local_fs")]
 use crate::code::changes_view::{ChangesEvent, ChangesView};
+use crate::code::editor_management::DiffKind;
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::pane_group::pane::view::header::PANE_HEADER_HEIGHT;
 use crate::pane_group::pane::view::header::components::HEADER_EDGE_PADDING;
@@ -79,6 +80,12 @@ pub enum LeftPanelEvent {
         location: LocalOrRemotePath,
         target: FileTarget,
         line_col: Option<LineAndColumnArg>,
+    },
+    #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
+    OpenDiff {
+        path: std::path::PathBuf,
+        kind: DiffKind,
+        layout: EditorLayout,
     },
     /// Show global search results in the Editor view.
     #[cfg(not(target_family = "wasm"))]
@@ -291,6 +298,7 @@ impl LeftPanelView {
             let changes_view = ctx.add_typed_action_view(ChangesView::new);
             ctx.subscribe_to_view(&changes_view, |me, _, event, ctx| match event {
                 ChangesEvent::CountChanged => ctx.notify(),
+                ChangesEvent::OpenDiff(path, kind) => me.open_changes_diff(path, *kind, ctx),
                 ChangesEvent::OpenFile(path) => me.open_changes_file(path, ctx),
             });
             changes_view
@@ -504,6 +512,20 @@ impl LeftPanelView {
         };
         self.changes_view
             .update(ctx, |view, ctx| view.set_roots(roots, ctx));
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn open_changes_diff(
+        &mut self,
+        path: &std::path::Path,
+        kind: DiffKind,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        ctx.emit(LeftPanelEvent::OpenDiff {
+            path: path.to_path_buf(),
+            kind,
+            layout: *EditorSettings::as_ref(ctx).open_file_layout,
+        });
     }
 
     #[cfg(feature = "local_fs")]

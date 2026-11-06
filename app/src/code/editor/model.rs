@@ -42,7 +42,7 @@ use warp_editor::content::buffer::{
     InitialBufferState, SelectionOffsets, ShouldAutoscroll, ToBufferCharOffset, ToBufferPoint,
     VimInsertPoint,
 };
-use warp_editor::content::edit::{EditDelta, PreciseDelta};
+use warp_editor::content::edit::{EditDelta, PreciseDelta, TemporaryBlock};
 use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
@@ -75,7 +75,9 @@ use super::super::DiffResult;
 use super::comments::{EditorCommentsModel, PendingComment, PendingCommentEvent};
 use super::diff::{
     DiffModel, DiffModelEvent, DiffStatus, RenderableDiffHunk, add_inline_overlay_color,
+    add_overlay_color, remove_inline_overlay_color, remove_overlay_color,
 };
+use crate::code::split_diff::{SplitSide, filler_color, split_sides};
 use super::line::EditorLineLocation;
 use crate::appearance::Appearance;
 use crate::code::editor::line_iterator::LineIterator;
@@ -127,6 +129,15 @@ pub enum DiffNavigationState {
     Expanded,
     /// All diff hunks are expanded and one specific hunk is focused
     Focused(usize),
+}
+
+/// Which side of a split diff an editor shows, in place of inline diffs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SplitPane {
+    /// The live buffer, marked from its own diff.
+    Live,
+    /// The diff base, marked as given.
+    Base(SplitSide),
 }
 
 const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -282,7 +293,7 @@ impl DelayRendering {
         });
 
         // Refresh the diff state now that the pending render state has been flushed.
-        if model.diff_nav_is_active() {
+        if model.shows_diff_layers() {
             model.refresh_diff_state(ctx);
         }
 
@@ -309,6 +320,7 @@ pub struct CodeEditorModel {
     hidden_lines: ModelHandle<HiddenLinesModel>,
     /// The current state of diff navigation (collapsed, expanded, or focused on a specific hunk)
     diff_navigation_state: DiffNavigationState,
+    split_pane: Option<SplitPane>,
     interaction_state: InteractionState,
     /// Only applies to scenarios where current line highlighting is possible.
     /// For example, current line highlighting will always be disabled during diff navigation.
@@ -498,6 +510,7 @@ impl CodeEditorModel {
             comments,
             hidden_lines,
             diff_navigation_state: DiffNavigationState::Collapsed,
+            split_pane: None,
             interaction_state: InteractionState::Editable,
             show_current_line_highlights,
             delay_rendering: None,
@@ -773,6 +786,11 @@ impl CodeEditorModel {
     /// are collapsed.
     pub fn diff_nav_is_active(&self) -> bool {
         !matches!(self.diff_navigation_state, DiffNavigationState::Collapsed)
+    }
+
+    /// Whether diff blocks and decorations are drawn, and so must be redrawn after layout changes.
+    fn shows_diff_layers(&self) -> bool {
+        self.diff_nav_is_active() || self.split_pane.is_some()
     }
 
     /// Allows programmatic selection updates
@@ -1224,6 +1242,10 @@ impl CodeEditorModel {
     /// decorations for the diffs in the editor. The [`super::element::EditorWrapper`] may still
     /// display indicators for collapsed diff hunks in its `GutterElement`.
     fn refresh_diff_state(&self, ctx: &mut ModelContext<Self>) {
+        if let Some(pane) = &self.split_pane {
+            self.refresh_split_pane(pane, ctx);
+            return;
+        }
         let mut all_diffs_removed_lines = Vec::new();
         let mut all_diffs_line_decorations = Vec::new();
         let mut all_diffs_text_decorations = Vec::new();
@@ -1353,6 +1375,89 @@ impl CodeEditorModel {
         });
     }
 
+    /// Shows this editor as one side of a split diff, or back as a plain editor with `None`.
+    pub fn set_split_pane(&mut self, pane: Option<SplitPane>, ctx: &mut ModelContext<Self>) {
+        self.split_pane = pane;
+        if self.delay_rendering.is_none() {
+            self.refresh_diff_state(ctx);
+        }
+    }
+
+    /// The sign a split diff side shows beside its changed lines, with those lines.
+    pub fn split_change_marks(&self, ctx: &AppContext) -> Option<(&'static str, Vec<Range<usize>>)> {
+        match self.split_pane.as_ref()? {
+            SplitPane::Live => Some((
+                "+",
+                self.diff.as_ref(ctx).added_or_changed_lines().collect(),
+            )),
+            SplitPane::Base(side) => Some(("-", side.changed.clone())),
+        }
+    }
+
+    /// Marks the changed lines and words of a split diff side and pads it with filler rows.
+    fn refresh_split_pane(&self, pane: &SplitPane, ctx: &mut ModelContext<Self>) {
+        let appearance = Appearance::as_ref(ctx);
+        let filler = filler_color(appearance);
+        let (side, line_color, word_color) = match pane {
+            SplitPane::Live => (
+                split_sides(&self.diff.as_ref(ctx).diff_status().side_by_side_hunks()).1,
+                add_overlay_color(appearance),
+                add_inline_overlay_color(appearance),
+            ),
+            SplitPane::Base(side) => (
+                side.clone(),
+                remove_overlay_color(appearance),
+                remove_inline_overlay_color(appearance),
+            ),
+        };
+        let buffer = self.content.as_ref(ctx);
+        let lines = side
+            .changed
+            .iter()
+            .map(|range| LineDecoration {
+                start: LineCount::from(range.start),
+                end: LineCount::from(range.end),
+                overlay: line_color.into(),
+            })
+            .collect_vec();
+        // Same offsets as the inline highlights in `refresh_diff_state`.
+        let words = side
+            .words
+            .iter()
+            .map(|(row, word)| {
+                let row_start = Point::new((row + 1) as u32, 0).to_buffer_char_offset(buffer);
+                Decoration {
+                    start: row_start + word.start - 1,
+                    end: row_start + word.end - 1,
+                    background: Some(Fill::Solid(word_color)),
+                    dashed_underline: None,
+                }
+            })
+            .collect_vec();
+        let fillers = side
+            .fillers
+            .iter()
+            .flat_map(|(line, count)| {
+                std::iter::repeat_n(
+                    TemporaryBlock {
+                        content: "\n".to_string(),
+                        insert_before: LineCount::from(*line),
+                        line_decoration: Some(filler.into()),
+                        inline_text_decorations: Vec::new(),
+                    },
+                    *count,
+                )
+            })
+            .collect_vec();
+        self.render_state.update(ctx, |render_state, _| {
+            render_state.add_temporary_blocks(fillers);
+            render_state.set_decorations_after_layout(UpdateDecorationAfterLayout::LineAndText {
+                line: lines,
+                text: words,
+            });
+        });
+    }
+
     /// Returns `true` if the diff navigation was toggled on. Returns `false` if the diff navigation
     /// toggled off.
     pub fn toggle_diff_nav(
@@ -1468,7 +1573,7 @@ impl CodeEditorModel {
                 render_state.add_pending_edit(delta, buffer_version);
             });
 
-            if self.diff_nav_is_active() {
+            if self.shows_diff_layers() {
                 self.refresh_diff_state(ctx);
             }
         }
@@ -1478,7 +1583,7 @@ impl CodeEditorModel {
     /// at the right lines after the rebuild. This should be used over the default implementation of rebuild_layout.
     fn rebuild_layout_and_refresh_diff(&self, ctx: &mut ModelContext<Self>) {
         self.rebuild_layout(ctx);
-        if self.diff_nav_is_active() {
+        if self.shows_diff_layers() {
             self.refresh_diff_state(ctx);
         }
     }
@@ -1596,7 +1701,7 @@ impl CodeEditorModel {
 
                 // Do not refresh diff state if there is an active delayed rendering. We should wait until the delayed rendering
                 // is flushed so we could insert temporary blocks based on the accurate line ranges.
-                if self.delay_rendering.is_none() && self.diff_nav_is_active() {
+                if self.delay_rendering.is_none() && self.shows_diff_layers() {
                     self.refresh_diff_state(ctx);
                 }
 

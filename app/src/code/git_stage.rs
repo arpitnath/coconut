@@ -75,6 +75,42 @@ pub async fn apply_to_index(repo_root: &Path, patch: &str, reverse: bool) -> Res
     Ok(())
 }
 
+/// Stages a whole file, or takes it out of the index when `unstage`. `dir` is any directory in the
+/// repo and `file` an absolute path.
+pub async fn stage_file(dir: &Path, file: &Path, unstage: bool) -> Result<()> {
+    let file = file.to_string_lossy();
+    let args: &[&str] = if unstage {
+        &["restore", "--staged", "--", &file]
+    } else {
+        &["add", "--", &file]
+    };
+    run_git_command(dir, args).await?;
+    Ok(())
+}
+
+/// What discarding a file throws away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discard {
+    /// Unstaged edits, back to what's staged.
+    WorkingTree,
+    /// Staged and unstaged edits, back to the last commit.
+    All,
+    /// The whole file, which git doesn't track.
+    Untracked,
+}
+
+/// Throws away a file's changes. `dir` is any directory in the repo and `file` an absolute path.
+pub async fn discard_file(dir: &Path, file: &Path, discard: Discard) -> Result<()> {
+    let file = file.to_string_lossy();
+    let args: &[&str] = match discard {
+        Discard::WorkingTree => &["restore", "--worktree", "--", &file],
+        Discard::All => &["restore", "--staged", "--worktree", "--source=HEAD", "--", &file],
+        Discard::Untracked => &["clean", "-f", "--", &file],
+    };
+    run_git_command(dir, args).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "git_stage_tests.rs"]
 mod tests;

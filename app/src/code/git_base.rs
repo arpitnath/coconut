@@ -49,6 +49,16 @@ pub fn base_text(at_head: Option<String>, known_to_git: bool) -> Option<String> 
     at_head.or_else(|| known_to_git.then(String::new))
 }
 
+/// The diff base for a file's unstaged changes: its staged content when there is any, else what
+/// `load_head_base` gives.
+pub async fn load_unstaged_base(file: PathBuf) -> Option<HeadBase> {
+    let mut base = load_head_base(file).await?;
+    if let Some(index) = base.index.take() {
+        base.text = index;
+    }
+    Some(base)
+}
+
 /// Loads the diff base for a local file. `None` when the file is outside a repo or ignored.
 pub async fn load_head_base(file: PathBuf) -> Option<HeadBase> {
     let dir = file.parent()?;

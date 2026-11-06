@@ -75,7 +75,7 @@ use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
-    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
+    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, SplitPane, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
 use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
@@ -1336,6 +1336,7 @@ impl CodeEditorView {
                 mode: *editor_settings.code_editor_line_number_mode.value(),
                 active_line_number: self.active_cursor_line_for_line_numbers(ctx),
                 active_cursor_is_visible: self.is_focused(ctx) && self.is_editable(ctx),
+                change_marks: self.model.as_ref(ctx).split_change_marks(ctx),
             })
         } else {
             None
@@ -1471,6 +1472,12 @@ impl CodeEditorView {
         self.model.update(ctx, |model, ctx| {
             model.expand_diffs(ctx);
         });
+    }
+
+    pub fn set_split_pane(&self, pane: Option<SplitPane>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_split_pane(pane, ctx));
+        ctx.notify();
     }
 
     /// Handles [`Appearance`] changes by updating the render model.
@@ -1826,6 +1833,36 @@ impl CodeEditorView {
 
     pub fn is_editable(&self, app: &AppContext) -> bool {
         self.model.as_ref(app).interaction_state() == InteractionState::Editable
+    }
+
+    /// Moves the cursor to the next or previous change from the cursor, wrapping at the ends.
+    fn jump_to_change(&self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let Some(cursor) = self.active_cursor_line_for_line_numbers(ctx) else {
+            return;
+        };
+        let cursor = cursor.as_usize();
+        let model = self.model.as_ref(ctx);
+        let diff = model.diff().as_ref(ctx);
+        let starts: Vec<usize> = (0..diff.diff_hunk_count())
+            .filter_map(|index| diff.line_range_by_diff_hunk_index(index))
+            .map(|range| range.start)
+            .collect();
+        let target = if forward {
+            starts
+                .iter()
+                .find(|start| **start > cursor)
+                .or(starts.first())
+        } else {
+            starts
+                .iter()
+                .rev()
+                .find(|start| **start < cursor)
+                .or(starts.last())
+        };
+        if let Some(line) = target.copied() {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
     }
 
     pub fn navigate_next_diff_hunk(&self, ctx: &mut ViewContext<Self>) {

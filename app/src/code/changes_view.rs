@@ -1,13 +1,19 @@
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
+use pathfinder_color::ColorU;
 use pathfinder_geometry::vector::vec2f;
+use warp_core::ui::icons::Icon;
+use warp_core::ui::theme::AnsiColorIdentifier;
 use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    ChildAnchor, ClippedScrollStateHandle, ConstrainedBox, Container, CrossAxisAlignment, Empty,
-    Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, ScrollbarWidth, Stack, Text,
+    Align, ChildAnchor, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container,
+    CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, MainAxisAlignment,
+    MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
+    ParentOffsetBounds, Radius, ScrollbarWidth, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
@@ -15,6 +21,10 @@ use warpui::{
 };
 
 use crate::appearance::Appearance;
+use crate::code::editor_management::DiffKind;
+use crate::code::git_stage::{self, Discard};
+use crate::code::icon_from_file_path;
+use crate::workspace::Workspace;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -22,6 +32,9 @@ use warp_util::local_or_remote_path::LocalOrRemotePath;
 const ITEM_FONT_SIZE: f32 = 14.;
 const ITEM_PADDING: f32 = 4.;
 const LETTER_COLUMN_WIDTH: f32 = 16.;
+const ICON_SIZE: f32 = 16.;
+const BUTTON_ICON_SIZE: f32 = 14.;
+const BADGE_FONT_SIZE: f32 = 11.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
@@ -55,6 +68,8 @@ struct ChangeRow {
     name: String,
     parent: String,
     mouse_state: MouseStateHandle,
+    /// Open file, discard, and stage or unstage.
+    button_states: [MouseStateHandle; 3],
 }
 
 #[derive(Default)]
@@ -83,10 +98,22 @@ impl RootChanges {
 
 #[derive(Clone, Debug)]
 pub enum ChangesAction {
-    Open(PathBuf),
+    Open(PathBuf, DiffKind),
+    OpenFile(PathBuf),
+    Stage {
+        root: PathBuf,
+        path: PathBuf,
+        unstage: bool,
+    },
+    Discard {
+        root: PathBuf,
+        path: PathBuf,
+        discard: Discard,
+    },
 }
 
 pub enum ChangesEvent {
+    OpenDiff(PathBuf, DiffKind),
     OpenFile(PathBuf),
     CountChanged,
 }
@@ -174,16 +201,31 @@ impl ChangesView {
         count: usize,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
+        let theme = appearance.theme();
         let color = ItemHighlightState::None.text_and_icon_color(appearance);
+        let badge = Container::new(
+            Text::new_inline(count.to_string(), appearance.ui_font_family(), BADGE_FONT_SIZE)
+                .with_color(theme.active_ui_text_color().into_solid())
+                .finish(),
+        )
+        .with_horizontal_padding(6.)
+        .with_vertical_padding(1.)
+        .with_background(theme.surface_3())
+        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+        .finish();
         Container::new(
-            Text::new_inline(
-                format!("{title}  {count}"),
-                appearance.ui_font_family(),
-                ITEM_FONT_SIZE,
-            )
-            .with_color(color)
-            .with_style(Properties::default().weight(Weight::Bold))
-            .finish(),
+            Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(title.to_string(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+                        .with_color(color)
+                        .with_style(Properties::default().weight(Weight::Bold))
+                        .finish(),
+                )
+                .with_child(badge)
+                .finish(),
         )
         .with_padding_top(ITEM_PADDING * 2.)
         .with_padding_bottom(ITEM_PADDING)
@@ -192,7 +234,16 @@ impl ChangesView {
         .finish()
     }
 
-    fn render_row(row: &ChangeRow, root: &Path, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_row(
+        row: &ChangeRow,
+        group: Group,
+        root: &Path,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let kind = match group {
+            Group::Staged => DiffKind::Index,
+            Group::Conflicts | Group::Changes | Group::Untracked => DiffKind::WorkingTree,
+        };
         let click_path = row.path.clone();
         let letter = row.letter;
         let name = row.name.clone();
@@ -208,20 +259,19 @@ impl ChangesView {
             let color = highlight.text_and_icon_color(appearance);
             let dim = appearance.theme().disabled_ui_text_color();
 
-            let mut line = Flex::row()
+            let icon = icon_from_file_path(&name, appearance)
+                .unwrap_or_else(|| Icon::File.to_warpui_icon(color.into()).finish());
+            let mut label = Flex::row()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_child(
-                    ConstrainedBox::new(
-                        Text::new_inline(
-                            letter.to_string(),
-                            appearance.ui_font_family(),
-                            ITEM_FONT_SIZE,
-                        )
-                        .with_color(color)
-                        .finish(),
+                    Container::new(
+                        ConstrainedBox::new(icon)
+                            .with_width(ICON_SIZE)
+                            .with_height(ICON_SIZE)
+                            .finish(),
                     )
-                    .with_width(LETTER_COLUMN_WIDTH)
+                    .with_margin_right(8.)
                     .finish(),
                 )
                 .with_child(
@@ -230,7 +280,7 @@ impl ChangesView {
                         .finish(),
                 );
             if !parent.is_empty() {
-                line.add_child(
+                label.add_child(
                     Container::new(
                         Text::new_inline(
                             parent.clone(),
@@ -244,6 +294,62 @@ impl ChangesView {
                     .finish(),
                 );
             }
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Expanded::new(1., Clipped::new(label.finish()).finish()).finish());
+            if mouse_state.is_hovered() {
+                let unstage = group == Group::Staged;
+                let discard = match group {
+                    Group::Staged => Discard::All,
+                    Group::Untracked => Discard::Untracked,
+                    Group::Conflicts | Group::Changes => Discard::WorkingTree,
+                };
+                let buttons = [
+                    (Icon::File, ChangesAction::OpenFile(row.path.clone())),
+                    (
+                        Icon::ReverseLeft,
+                        ChangesAction::Discard {
+                            root: root.to_path_buf(),
+                            path: row.path.clone(),
+                            discard,
+                        },
+                    ),
+                    (
+                        if unstage { Icon::Minus } else { Icon::Plus },
+                        ChangesAction::Stage {
+                            root: root.to_path_buf(),
+                            path: row.path.clone(),
+                            unstage,
+                        },
+                    ),
+                ];
+                for ((icon, action), mouse_state) in buttons.into_iter().zip(&row.button_states) {
+                    line.add_child(render_row_button(
+                        icon,
+                        action,
+                        mouse_state.clone(),
+                        appearance,
+                    ));
+                }
+            }
+            line.add_child(
+                ConstrainedBox::new(
+                    Align::new(
+                        Text::new_inline(
+                            letter.to_string(),
+                            appearance.ui_font_family(),
+                            ITEM_FONT_SIZE,
+                        )
+                        .with_color(status_color(letter, appearance))
+                        .finish(),
+                    )
+                    .right()
+                    .finish(),
+                )
+                .with_width(LETTER_COLUMN_WIDTH)
+                .finish(),
+            );
 
             let mut container = Container::new(line.finish())
                 .with_padding_top(ITEM_PADDING)
@@ -279,9 +385,10 @@ impl ChangesView {
                 base
             }
         })
+        .with_defer_events_to_children()
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| {
-            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone()));
+            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone(), kind));
         })
         .finish()
     }
@@ -331,7 +438,7 @@ impl View for ChangesView {
                     appearance,
                 ));
                 for row in rows {
-                    column.add_child(Self::render_row(row, &section.root, appearance));
+                    column.add_child(Self::render_row(row, group, &section.root, appearance));
                 }
             }
         }
@@ -364,9 +471,132 @@ impl TypedActionView for ChangesView {
 
     fn handle_action(&mut self, action: &ChangesAction, ctx: &mut ViewContext<Self>) {
         match action {
-            ChangesAction::Open(path) => ctx.emit(ChangesEvent::OpenFile(path.clone())),
+            ChangesAction::Open(path, kind) => {
+                ctx.emit(ChangesEvent::OpenDiff(path.clone(), *kind))
+            }
+            ChangesAction::OpenFile(path) => ctx.emit(ChangesEvent::OpenFile(path.clone())),
+            ChangesAction::Stage {
+                root,
+                path,
+                unstage,
+            } => {
+                let (root, path, unstage) = (root.clone(), path.clone(), *unstage);
+                self.run_git(
+                    async move { git_stage::stage_file(&root, &path, unstage).await },
+                    ctx,
+                );
+            }
+            ChangesAction::Discard {
+                root,
+                path,
+                discard,
+            } => self.confirm_discard(root.clone(), path.clone(), *discard, ctx),
         }
     }
+}
+
+impl ChangesView {
+    /// Runs a git command, then reloads the list.
+    fn run_git(
+        &mut self,
+        command: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        ctx.spawn(command, |me, result, ctx| {
+            if let Err(err) = result {
+                log::warn!("Git command from the Changes list failed: {err:#}");
+            }
+            me.refresh(ctx);
+        });
+    }
+
+    fn confirm_discard(
+        &mut self,
+        root: PathBuf,
+        path: PathBuf,
+        discard: Discard,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let message = match discard {
+            Discard::Untracked => format!("Delete {name}?"),
+            Discard::WorkingTree | Discard::All => format!("Discard changes in {name}?"),
+        };
+        let handle = ctx.handle();
+        let confirm = ModalButton::for_app("Discard", move |app| {
+            if let Some(view) = handle.upgrade(app) {
+                view.update(app, |view, ctx| {
+                    view.run_git(
+                        async move { git_stage::discard_file(&root, &path, discard).await },
+                        ctx,
+                    )
+                });
+            }
+        });
+        let cancel = ModalButton::for_app("Cancel", |_| {});
+        let dialog = AlertDialogWithCallbacks::for_app(
+            message,
+            "This can't be undone.",
+            vec![confirm, cancel],
+            |_| {},
+        );
+        if cfg!(target_os = "macos") {
+            AppContext::show_native_platform_modal(ctx, dialog);
+        } else if let Some(workspace) = ctx
+            .views_of_type::<Workspace>(ctx.window_id())
+            .and_then(|workspaces| workspaces.first().cloned())
+        {
+            workspace.update(ctx, |workspace, ctx| workspace.show_native_modal(dialog, ctx));
+        }
+    }
+}
+
+/// A small icon button shown on a hovered row.
+fn render_row_button(
+    icon: Icon,
+    action: ChangesAction,
+    mouse_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    Hoverable::new(mouse_state, |state| {
+        let highlight = ItemHighlightState::new(false, state);
+        let mut button = Container::new(
+            ConstrainedBox::new(
+                icon.to_warpui_icon(highlight.text_and_icon_color(appearance).into())
+                    .finish(),
+            )
+            .with_width(BUTTON_ICON_SIZE)
+            .with_height(BUTTON_ICON_SIZE)
+            .finish(),
+        )
+        .with_uniform_padding(2.)
+        .with_margin_left(2.);
+        if state.is_hovered() {
+            button = button
+                .with_background(appearance.theme().surface_3())
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)));
+        }
+        button.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+    .finish()
+}
+
+/// VS Code's colours for the status letters.
+fn status_color(letter: char, appearance: &Appearance) -> ColorU {
+    let ansi = match letter {
+        'M' => AnsiColorIdentifier::Yellow,
+        'A' | 'U' => AnsiColorIdentifier::Green,
+        'D' | 'C' => AnsiColorIdentifier::Red,
+        'R' => AnsiColorIdentifier::Blue,
+        _ => return ItemHighlightState::None.text_and_icon_color(appearance),
+    };
+    ansi.to_ansi_color(&appearance.theme().terminal_colors().normal)
+        .into()
 }
 
 fn status_letter(code: char) -> char {
@@ -392,6 +622,7 @@ fn make_row(top: &Path, rel: &str, letter: char) -> ChangeRow {
             .unwrap_or_default(),
         path,
         mouse_state: Default::default(),
+        button_states: Default::default(),
     }
 }
 

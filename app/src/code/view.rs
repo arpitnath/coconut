@@ -34,7 +34,7 @@ use warpui::{
 use super::buffer_location::LocalOrRemotePath;
 use super::diff_viewer::DiffViewer;
 use super::editor::view::{CodeEditorEvent, CodeEditorView};
-use super::editor_management::{CodeManager, CodeSource};
+use super::editor_management::{CodeManager, CodeSource, DiffKind};
 use super::local_code_editor::{LocalCodeEditorEvent, LocalCodeEditorView};
 #[cfg(not(target_family = "wasm"))]
 use super::multi_buffer::{MultiBufferEvent, MultiBufferView};
@@ -223,6 +223,8 @@ pub struct TabData {
     editor_view: ViewHandle<LocalCodeEditorView>,
     mouse_state_handles: TabDataMouseStateHandles,
     preview: bool,
+    /// Set when the tab shows the file's changes instead of the plain file.
+    diff: Option<DiffKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,8 +302,15 @@ impl CodeView {
         ctx: &mut ViewContext<Self>,
     ) -> Self {
         let location = source.location();
+        let diff = match &source {
+            CodeSource::Diff { path, kind } => Some((path.clone(), *kind)),
+            _ => None,
+        };
         let mut view = Self::new_internal(source, ctx);
-        view.open_or_focus_existing(location, line_col, ctx);
+        match diff {
+            Some((path, kind)) => view.open_diff(path, kind, ctx),
+            None => view.open_or_focus_existing(location, line_col, ctx),
+        }
         #[cfg(feature = "local_fs")]
         {
             view.update_markdown_mode_segmented_control(ctx);
@@ -663,6 +672,7 @@ impl CodeView {
             editor_view: code_editor,
             mouse_state_handles: Default::default(),
             preview,
+            diff: None,
         }
     }
 
@@ -871,7 +881,10 @@ impl CodeView {
         if let Some(existing_index) = self
             .tab_group
             .iter()
-            .position(|tab| tab.location.as_ref() == Some(&LocalOrRemotePath::Local(path.clone())))
+            .position(|tab| {
+                tab.diff.is_none()
+                    && tab.location.as_ref() == Some(&LocalOrRemotePath::Local(path.clone()))
+            })
         {
             self.set_active_tab_index(existing_index, ctx);
             self.promote_if_preview(ctx);
@@ -943,9 +956,34 @@ impl CodeView {
         let existing_index = self
             .tab_group
             .iter()
-            .position(|tab| tab.location.as_ref() == Some(location))?;
+            .position(|tab| tab.diff.is_none() && tab.location.as_ref() == Some(location))?;
         self.set_active_tab_index(existing_index, ctx);
         Some(existing_index)
+    }
+
+    /// Opens the file's changes in a diff tab, or focuses the one already open for `kind`.
+    pub fn open_diff(&mut self, path: PathBuf, kind: DiffKind, ctx: &mut ViewContext<Self>) {
+        let location = LocalOrRemotePath::Local(path);
+        if let Some(existing_index) = self
+            .tab_group
+            .iter()
+            .position(|tab| tab.diff == Some(kind) && tab.location.as_ref() == Some(&location))
+        {
+            self.set_active_tab_index(existing_index, ctx);
+            return;
+        }
+
+        let mut tab = self.build_tab_data(Some(location.clone()), false, ctx);
+        tab.diff = Some(kind);
+        tab.editor_view
+            .update(ctx, |editor, ctx| editor.show_git_diff(kind, ctx));
+        self.tab_group.push(tab);
+        let index = self.tab_group.len() - 1;
+        ctx.emit(CodeViewEvent::FileOpened {
+            location,
+            tab_index: index,
+        });
+        self.set_active_tab_index(index, ctx);
     }
 
     fn jump_to_line_col_in_active_tab(
@@ -1793,8 +1831,12 @@ impl CodeView {
         } else {
             Properties::default().weight(Weight::Semibold)
         };
+        let tab_title = match tab_data.diff {
+            Some(kind) => format!("{file_name} ({})", kind.title_suffix()),
+            None => file_name.clone(),
+        };
         let file_name_text = Text::new_inline(
-            file_name.clone(),
+            tab_title,
             appearance.ui_font_family(),
             appearance.ui_font_size(),
         )
