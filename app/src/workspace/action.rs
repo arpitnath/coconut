@@ -249,10 +249,6 @@ pub enum WorkspaceAction {
     ToggleEditorTerminal,
     /// Jumps to the nth (1-based) view of the active group, or the nth tab outside a group.
     FocusView(usize),
-    /// Activates one view of a group, creating it when the group has none.
-    OpenGroupView(TabGroupId, crate::tab::ViewKind),
-    /// Activates an Editor view's tab and one of its open files.
-    ActivateEditorFile { tab_index: usize, file_index: usize },
     /// Toggles the scratch terminal drawer of the active Editor view.
     ToggleScratchDrawer,
     SetTabShortcutModifierKey {
@@ -577,8 +573,6 @@ impl WorkspaceAction {
             ActivateTab(_)
             | ActivateTabByNumber(_)
             | FocusView(_)
-            | OpenGroupView(..)
-            | ActivateEditorFile { .. }
             | SetTabShortcutModifierKey { .. }
             | ActivatePrevTab
             | ActivateNextTab
