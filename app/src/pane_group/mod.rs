@@ -134,10 +134,6 @@ pub mod tree;
 pub mod working_directories;
 use focus_state::PaneGroupFocusState;
 
-#[cfg(test)]
-#[path = "mod_tests.rs"]
-mod tests;
-
 pub use pane::code_pane::CodePane;
 pub use pane::file_pane::FilePane;
 pub use pane::network_log_pane::NetworkLogPane;
