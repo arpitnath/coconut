@@ -1069,19 +1069,6 @@ impl DeferredRemoteOperations {
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
-    if cfg!(feature = "integration_tests") {
-        app.register_fixed_bindings([
-            // Hack: Add explicit ctrl-r binding for integration tests, since the tests' injected
-            // keypresses won't trigger Mac menu items. Unfortunately we can't use
-            // cfg[test] because we are a separate process!
-            FixedBinding::new(
-                "ctrl-r",
-                WorkspaceAction::ShowCommandSearch(Default::default()),
-                id!("Input") & !id!("VoltronActive"),
-            ),
-        ]);
-    }
-
     app.register_fixed_bindings(vec![
         FixedBinding::new("ctrl-d", InputAction::CtrlD, id!("Input")),
         FixedBinding::custom(
@@ -1864,11 +1851,6 @@ impl Input {
 
     pub fn buffer_text_number_of_lines(&self, ctx: &AppContext) -> usize {
         self.buffer_text(ctx).lines().count()
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn input_suggestions(&self) -> &ViewHandle<InputSuggestions> {
-        &self.input_suggestions
     }
 
     pub fn suggestions_mode_model(&self) -> &ModelHandle<InputSuggestionsModeModel> {
@@ -6234,9 +6216,6 @@ impl Autosuggester for Input {
         self.autosuggestions_abort_handle = Some(abort_handle);
     }
 }
-
-#[cfg(feature = "integration_tests")]
-impl Input {}
 
 #[cfg(test)]
 impl Input {

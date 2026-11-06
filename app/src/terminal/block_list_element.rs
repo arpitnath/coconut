@@ -2185,14 +2185,6 @@ impl BlockListElement {
             // Note that we always need the dividing border line to be drawn below the toolbelt icons.
             let bottom_border_origin = header_rect.lower_left();
 
-            #[cfg(feature = "integration_tests")]
-            {
-                ctx.position_cache.cache_position_for_one_frame(
-                    format!("block_list_snackbar:{terminal_view_id}"),
-                    header_rect,
-                );
-            }
-
             if block_borders_enabled {
                 Self::draw_border_between_blocks(bottom_border_origin, block_grid_params, ctx);
             }

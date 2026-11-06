@@ -2327,7 +2327,7 @@ impl Workspace {
         ws
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn command_palette_view(&self) -> ViewHandle<crate::search::command_palette::View> {
         self.palette.clone()
     }
@@ -3241,11 +3241,6 @@ impl Workspace {
 
     pub fn active_tab_index(&self) -> usize {
         self.active_tab_index
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn is_command_search_open(&self) -> bool {
-        self.current_workspace_state.is_command_search_open
     }
 
     /// Retrieves the Pane Group view for the passed tab index.
@@ -11767,7 +11762,7 @@ impl Workspace {
 
     /// Mock pressing a button on the native quit modal. This function has an unusual signature so
     /// that the workspace view is not borrowed while the button press is handled.
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn press_native_modal_button(
         handle: &ViewHandle<Self>,
         button_index: usize,
@@ -11780,7 +11775,7 @@ impl Workspace {
         });
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn is_native_quit_modal_open(&self, ctx: &AppContext) -> bool {
         self.current_workspace_state.is_native_quit_modal_open
             && self.native_modal.as_ref(ctx).has_alert_dialog()
@@ -11864,13 +11859,6 @@ impl Workspace {
 
     pub fn is_theme_chooser_open(&self) -> bool {
         self.current_workspace_state.is_theme_chooser_open
-    }
-
-    /// Returns whether the workspace is currently showing a settings file
-    /// error banner (i.e. settings_file_error is set and not dismissed).
-    #[cfg(feature = "integration_tests")]
-    pub fn has_settings_file_error_banner(&self) -> bool {
-        self.settings_file_error.is_some() && !self.settings_error_banner_dismissed
     }
 
     fn increase_font_size(&mut self, ctx: &mut ViewContext<Self>) {

@@ -416,20 +416,6 @@ impl CategoriesView {
         workflows_view
     }
 
-    #[cfg(feature = "integration_tests")]
-    pub fn local_workflows(&self) -> impl Iterator<Item = &Arc<WorkflowType>> {
-        self.workflows_by_source[&WorkflowSource::Local]
-            .values()
-            .flatten()
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn project_workflows(&self) -> impl Iterator<Item = &Arc<WorkflowType>> {
-        self.workflows_by_source[&WorkflowSource::Project]
-            .values()
-            .flatten()
-    }
-
     #[cfg(feature = "local_fs")]
     fn on_project_workflows_loaded(
         &mut self,

@@ -1839,21 +1839,6 @@ impl SettingsView {
     }
 }
 
-#[cfg(feature = "integration_tests")]
-impl SettingsView {
-    pub fn is_umbrella_expanded(&self, label: &str) -> Option<bool> {
-        self.nav_items.iter().find_map(|nav_item| match nav_item {
-            SettingsNavItem::Umbrella(umbrella) if umbrella.label == label => {
-                Some(umbrella.expanded)
-            }
-            SettingsNavItem::Umbrella(_) | SettingsNavItem::Page(_) => None,
-        })
-    }
-
-    pub fn search_query(&self, app: &AppContext) -> String {
-        self.search_editor.as_ref(app).buffer_text(app)
-    }
-}
 
 impl Entity for SettingsView {
     type Event = SettingsViewEvent;

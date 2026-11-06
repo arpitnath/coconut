@@ -25,7 +25,7 @@ pub(crate) mod ssh_remote_server_choice_view;
 pub(crate) mod ssh_remote_server_failed_banner;
 pub(crate) mod ssh_tmux_deprecation_banner;
 mod tab_metadata;
-#[cfg(any(test, feature = "integration_tests"))]
+#[cfg(test)]
 mod testing;
 mod tooltips;
 pub mod use_agent_footer;
@@ -380,11 +380,7 @@ lazy_static! {
     static ref JUMP_TO_BOTTOM_OF_BLOCK_TOOLTIP_OFFSET_Y_PX: Pixels = (-5.).into_pixels();
 
 
-    static ref SUBSHELL_BANNER_DELAY_DURATION: Duration = if cfg!(feature = "integration_tests") {
-        Duration::from_secs(0)
-    } else {
-        Duration::from_secs(1)
-    };
+    static ref SUBSHELL_BANNER_DELAY_DURATION: Duration = Duration::from_secs(1);
 
     /// The delay between receiving the RC file snippet for subshell bootstrap and writing the
     /// subshell InitShell command to the PTY.
@@ -3201,7 +3197,7 @@ impl TerminalView {
         }
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn sessions<'a, A: warpui::ModelAsRef>(&self, ctx: &'a A) -> &'a Sessions {
         self.sessions.as_ref(ctx)
     }
@@ -4142,11 +4138,6 @@ impl TerminalView {
             || self.open_rich_content_link_tool_tip.is_some()
     }
 
-    #[cfg(feature = "integration_tests")]
-    pub fn is_secret_tooltip_open(&self) -> bool {
-        self.open_secret_tool_tip.is_some()
-    }
-
     fn handle_sessions_event(&mut self, event: SessionsEvent, ctx: &mut ViewContext<Self>) {
         match event {
             SessionsEvent::SessionInitialized { .. } => {
@@ -4174,14 +4165,8 @@ impl TerminalView {
         let Some((typeahead, num_typeahead_chars_inserted)) =
             self.model.lock().take_typeahead_for_input()
         else {
-            #[cfg(feature = "integration_tests")]
-            log::warn!("Received typeahead event, but typeahead was empty");
-
             return;
         };
-
-        #[cfg(feature = "integration_tests")]
-        log::info!("Writing typeahead to input editor: {typeahead}");
 
         self.input.update(ctx, |input, ctx| {
             input.insert_typeahead_text(num_typeahead_chars_inserted, &typeahead, ctx);
@@ -4847,11 +4832,6 @@ impl TerminalView {
 
     pub fn current_state(&self) -> TerminalViewStateChange {
         self.current_state
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn current_prompt(&self) -> ModelHandle<PromptType> {
-        self.current_prompt.clone()
     }
 
     fn set_current_state(&mut self, new_state: TerminalViewState, ctx: &mut ViewContext<Self>) {
@@ -11417,12 +11397,12 @@ impl TerminalView {
         );
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn selected_blocks_tail_index(&self) -> Option<BlockIndex> {
         self.selected_blocks.tail()
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn selected_blocks_pivot_index(&self) -> Option<BlockIndex> {
         self.selected_blocks
             .ranges()
@@ -11651,7 +11631,7 @@ impl TerminalView {
         format!("{start}{end}")
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn is_find_bar_open(&self, app: &AppContext) -> bool {
         self.find_model.as_ref(app).is_find_bar_open()
     }
@@ -12210,11 +12190,6 @@ impl TerminalView {
         }
 
         inline_banners
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn content_element_position_id(&self) -> &String {
-        &self.content_element_position_id
     }
 
     fn render_alt_screen_element(
@@ -13092,11 +13067,6 @@ impl TerminalView {
         self.input.update(ctx, |input, ctx| {
             input.replace_buffer_content(command, ctx);
         });
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn active_filter_editor_block_index(&self) -> Option<BlockIndex> {
-        self.active_filter_editor_block_index
     }
 
     pub(crate) fn view_id(&self) -> EntityId {

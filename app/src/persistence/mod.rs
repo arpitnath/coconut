@@ -12,9 +12,6 @@ pub use persistence::model;
 #[cfg_attr(not(feature = "local_fs"), expect(unused_imports))]
 pub use persistence::schema;
 
-#[cfg(feature = "integration_tests")]
-pub mod testing;
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
@@ -25,9 +22,9 @@ use chrono::{DateTime, Local};
 use code_types::WorkspaceMetadata as CodeWorkspaceMetadata;
 use instant::Instant;
 use lsp::ServerId;
-#[cfg(any(feature = "local_fs", feature = "integration_tests"))]
+#[cfg(feature = "local_fs")]
 pub use sqlite::database_file_path_for_current_scope;
-#[cfg(any(feature = "local_fs", feature = "integration_tests"))]
+#[cfg(feature = "local_fs")]
 pub use sqlite::establish_ro_connection;
 use warp_core::command::ExitCode;
 use warp_errors::report_error;

@@ -1128,7 +1128,7 @@ impl TerminalModel {
         self.block_list_mut().update_max_grid_size(new_size);
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn are_any_events_pending(&self) -> bool {
         self.event_proxy.are_any_events_pending()
     }

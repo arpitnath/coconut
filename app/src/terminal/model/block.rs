@@ -900,13 +900,7 @@ impl Block {
         self.output_grid = output_grid;
     }
 
-    #[cfg(not(feature = "integration_tests"))]
     pub(in crate::terminal) fn block_banner(&self) -> Option<&WithinBlockBanner> {
-        self.block_banner.as_ref()
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn block_banner(&self) -> Option<&WithinBlockBanner> {
         self.block_banner.as_ref()
     }
 
@@ -1792,7 +1786,7 @@ impl Block {
     }
 
     /// Returns the contents of all block grids as a string.
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn contents_to_string(&self) -> String {
         self.bounds_to_string(self.start_point(), self.end_point())
     }
@@ -2342,11 +2336,6 @@ impl Block {
 
     pub fn node_version(&self) -> Option<&String> {
         self.node_version.as_ref()
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn prompt_to_string(&self) -> String {
-        self.header_grid.prompt_to_string()
     }
 
     pub fn virtual_env_short_name(&self) -> Option<String> {

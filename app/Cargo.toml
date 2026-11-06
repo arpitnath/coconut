@@ -456,7 +456,6 @@ embed-resource = "3.0"
 
 # Note that we support channel-specific enables for these features
 [features]
-tui = ["warp_terminal/tui", "warpui_core/tui"]
 ai_resume_button = []
 figma_detection = []
 bundled_skills = []
@@ -726,18 +725,6 @@ get_started_tab = []
 code_mode_chip = []
 github_pr_prompt_chip = []
 create_project_flow = []
-agent_mode_evals = [
-    "integration_tests",
-    "warpui/defer_scene_build",
-    "full_source_code_embedding",
-    "cross_repo_context",
-    "cloud_object_models/agent_mode_evals",
-    "rust-embed/debug-embed",
-    "warpui/log_named_telemetry_events",
-    "warp_logging/agent_mode_evals",
-    "warp_multi_agent_client/agent_mode_evals",
-    "warp_server_client/agent_mode_evals",
-]
 ambient_agents_command_line = []
 ambient_agents_image_upload = []
 scheduled_ambient_agents = []
@@ -830,15 +817,6 @@ test-util = [
     "warp_server_client/test-util",
 ]
 terminal_lifecycle_recovery = []
-# Feature enabled only when app is compiled for integration tests.
-integration_tests = [
-    "warp_cli/integration_tests",
-    "warpui/integration_tests",
-    "warpui/test-util",
-    "warp_core/integration_tests",
-    "warp_terminal/integration_tests",
-    "warp_server_client/integration_tests",
-]
 traces = []
 viewing_shared_sessions = []
 workflow_aliases = []

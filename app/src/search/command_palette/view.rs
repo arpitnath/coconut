@@ -295,29 +295,6 @@ impl View {
         }
     }
 
-    #[cfg(feature = "integration_tests")]
-    /// Returns the current search results within the command palette. Used within integration tests
-    /// to verify the command palette returns the correct results when launch configurations or the
-    /// current session changes.
-    pub fn search_results<'a>(
-        &'a self,
-        app: &'a AppContext,
-    ) -> impl Iterator<Item = &'a QueryResult<CommandPaletteItemAction>> + 'a {
-        let query_results = self.search_bar_state.as_ref(app).query_result_renderers();
-        query_results
-            .into_iter()
-            .flat_map(|results| results.iter())
-            .map(|item| &item.search_result)
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn selected_search_result<'a>(
-        &'a self,
-        app: &'a AppContext,
-    ) -> Option<&'a QueryResult<CommandPaletteItemAction>> {
-        self.search_bar_state.as_ref(app).selected_result()
-    }
-
     /// Set the active query filter in the search bar to be `filter`.
     pub fn set_active_query_filter(&mut self, filter: QueryFilter, ctx: &mut ViewContext<Self>) {
         self.search_bar.update(ctx, |view, ctx| {

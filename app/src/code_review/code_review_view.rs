@@ -7037,12 +7037,6 @@ impl ShowCommentEditorProvider for ShowCommentEditor {
 mod scroll_preservation;
 use scroll_preservation::RelocatableScrollContext;
 
-#[cfg(feature = "integration_tests")]
-#[path = "code_review_view_integration.rs"]
-mod code_review_view_integration;
-
-#[cfg(feature = "integration_tests")]
-pub use code_review_view_integration::CodeReviewVisibleAnchorForTest;
 use warp_errors::report_error;
 
 #[cfg(test)]

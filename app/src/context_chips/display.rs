@@ -229,17 +229,6 @@ impl PromptDisplay {
         self.prompt.as_ref(ctx).prompt_as_string(ctx)
     }
 
-    #[cfg(feature = "integration_tests")]
-    pub fn git_branch(&self, ctx: &AppContext) -> Option<String> {
-        self.prompt.read(ctx, |prompt, ctx| {
-            prompt
-                .chips(ctx)
-                .iter()
-                .find(|chip_result| matches!(chip_result.kind, ContextChipKind::ShellGitBranch))
-                .and_then(|chip_result| chip_result.value.as_ref().map(|v| v.to_string()))
-        })
-    }
-
     pub fn close_all_chip_menus(&mut self, ctx: &mut ViewContext<Self>) {
         for chip_view in &self.display_chips {
             chip_view.update(ctx, |chip, chip_ctx| {

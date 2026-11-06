@@ -2221,7 +2221,7 @@ impl PaneGroup {
     /// Get the [`PaneView<TerminalView>`] for the pane at `pane_index`, if that pane is:
     /// 1. In bounds
     /// 2. A terminal pane
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn terminal_pane_view_at_pane_index(
         &self,
         pane_index: usize,
@@ -2233,7 +2233,7 @@ impl PaneGroup {
     /// Get the [`TerminalView`] within the pane at `pane_index`, if that pane is:
     /// 1. In bounds
     /// 2. A terminal pane
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn terminal_view_at_pane_index(
         &self,
         pane_index: usize,
@@ -3914,7 +3914,7 @@ impl PaneGroup {
     }
 
     /// Returns the count of visible panes (excluding hidden panes).
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn visible_pane_count(&self) -> usize {
         self.panes.visible_pane_count()
     }

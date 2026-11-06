@@ -103,11 +103,6 @@ pub struct TerminalManager<S> {
     /// The manager is responsible for managing the lifetime of the remote server controller.
     remote_server_controller: ModelHandle<RemoteServerController>,
 
-    /// The process ID of the PTY. Purely used for integration tests. None if the PTY has not yet
-    /// been started.
-    #[cfg(feature = "integration_tests")]
-    pub(super) pid: Option<u32>,
-
     /// An inactive receiver for PTY reads that we can upgrade to an active
     /// receiver as needed. We prefer to not create active receivers eagerly
     /// to avoid unnecessary allocations of data coming from the PTY (high throughput).
@@ -129,7 +124,7 @@ pub struct TerminalSurfaceInit {
     pub inactive_pty_reads_rx: InactiveReceiver<Arc<Vec<u8>>>,
 }
 
-#[cfg(any(test, all(feature = "tui", feature = "test-util")))]
+#[cfg(test)]
 impl TerminalSurfaceInit {
     /// Creates mock terminal surface inputs without spawning a PTY.
     pub fn new_for_test(ctx: &mut AppContext) -> Self {
@@ -478,8 +473,6 @@ impl<S> TerminalManager<S> {
             terminal_attributes_poller: None,
             pty_controller,
             remote_server_controller,
-            #[cfg(feature = "integration_tests")]
-            pid: None,
             inactive_pty_reads_rx,
             sessions: sessions.clone(),
             recovery_resources: None,
@@ -770,11 +763,6 @@ impl<S> TerminalManager<S> {
             model.clone(),
             resources.channel_event_proxy,
         ));
-        #[cfg(feature = "integration_tests")]
-        {
-            self.pid = Some(pid);
-        }
-
         self.view.update(ctx, |surface, ctx| {
             surface.on_active_shell_launch_data_updated(Some(shell_launch_data), ctx);
         });
@@ -989,11 +977,6 @@ fn on_shell_determined<S: TerminalSurface>(
     );
 
     manager.event_loop_handle = Some(event_loop_handle);
-    #[cfg(feature = "integration_tests")]
-    {
-        manager.pid = Some(pid);
-    }
-
     manager.view.update(ctx, |surface, ctx| {
         surface.on_shell_determined(ctx);
         surface.on_active_shell_launch_data_updated(Some(shell_launch_data), ctx);

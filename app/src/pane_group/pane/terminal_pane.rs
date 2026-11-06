@@ -74,7 +74,7 @@ impl TerminalPane {
     }
 
     /// The [`PaneView<TerminalView>`] for this pane.
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub(in crate::pane_group) fn pane_view(&self) -> ViewHandle<TerminalPaneView> {
         self.view.to_owned()
     }
