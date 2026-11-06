@@ -17,8 +17,8 @@ use crate::terminal::shell::ShellType;
 #[cfg(unix)]
 use crate::test_util::{Stub, VirtualFS};
 
-fn test_session_context(session: Session, cwd: TypedPathBuf, app: &App) -> SessionContext {
-    app.read(|ctx| SessionContext::new(session, CommandRegistry::default().into(), cwd, ctx))
+fn test_session_context(session: Session, cwd: TypedPathBuf, _app: &App) -> SessionContext {
+    SessionContext::new(session, CommandRegistry::default().into(), cwd)
 }
 
 fn test_wsl_like_session() -> Session {
