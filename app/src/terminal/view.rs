@@ -6114,9 +6114,7 @@ impl TerminalView {
                     });
                 }
             }
-            ModelEvent::SelectedTextChanged => {
-                ctx.emit(Event::SelectedTextChanged);
-            }
+            ModelEvent::SelectedTextChanged => {}
             ModelEvent::ShellSpawned(shell_type) => {
                 ctx.emit(Event::ShellSpawned(*shell_type));
                 ctx.notify();
@@ -9010,7 +9008,6 @@ impl TerminalView {
     {
         change_selection(&mut self.selected_blocks);
         self.update_find_selection(ctx);
-        ctx.emit(Event::SelectedBlocksChanged);
     }
 
     pub fn integration_test_change_block_selection_to_single(
