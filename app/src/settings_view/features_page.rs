@@ -4800,6 +4800,10 @@ struct UndoCloseWidget {}
 
 struct CLIAgentsEmbedWidget;
 
+pub(crate) fn cli_agents_widget_id() -> &'static str {
+    CLIAgentsEmbedWidget::static_widget_id()
+}
+
 impl SettingsWidget for CLIAgentsEmbedWidget {
     type View = FeaturesPageView;
 

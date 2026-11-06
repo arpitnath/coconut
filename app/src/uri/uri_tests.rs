@@ -584,7 +584,7 @@ fn test_parse_tab_path_bare_tilde() {
 fn test_settings_widget_deeplink_target() {
     assert_eq!(
         settings_widget_deeplink_target("global_hotkey").map(|(section, _)| section),
-        Some(SettingsSection::Features),
+        Some(SettingsSection::Terminal),
     );
     assert_eq!(
         settings_widget_deeplink_target("custom_router").map(|(section, _)| section),
@@ -593,7 +593,7 @@ fn test_settings_widget_deeplink_target() {
     #[cfg(not(target_family = "wasm"))]
     assert_eq!(
         settings_widget_deeplink_target("cli_agents").map(|(section, _)| section),
-        Some(SettingsSection::ThirdPartyCLIAgents),
+        Some(SettingsSection::Terminal),
     );
     // Unknown / empty slugs are not linkable (allowlist only).
     assert!(settings_widget_deeplink_target("not_a_widget").is_none());

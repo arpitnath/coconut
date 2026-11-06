@@ -248,6 +248,10 @@ pub fn settings_widget_deeplink_target(slug: &str) -> Option<(SettingsSection, &
             SettingsSection::Terminal,
             features_page::global_hotkey_widget_id(),
         )),
+        "cli_agents" => Some((
+            SettingsSection::Terminal,
+            features_page::cli_agents_widget_id(),
+        )),
         _ => None,
     }
 }
