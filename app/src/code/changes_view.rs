@@ -15,6 +15,7 @@ use warpui::{
 };
 
 use crate::appearance::Appearance;
+use crate::code::editor_management::DiffKind;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -83,11 +84,11 @@ impl RootChanges {
 
 #[derive(Clone, Debug)]
 pub enum ChangesAction {
-    Open(PathBuf),
+    Open(PathBuf, DiffKind),
 }
 
 pub enum ChangesEvent {
-    OpenFile(PathBuf),
+    OpenDiff(PathBuf, DiffKind),
     CountChanged,
 }
 
@@ -192,7 +193,12 @@ impl ChangesView {
         .finish()
     }
 
-    fn render_row(row: &ChangeRow, root: &Path, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_row(
+        row: &ChangeRow,
+        kind: DiffKind,
+        root: &Path,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
         let click_path = row.path.clone();
         let letter = row.letter;
         let name = row.name.clone();
@@ -281,7 +287,7 @@ impl ChangesView {
         })
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| {
-            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone()));
+            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone(), kind));
         })
         .finish()
     }
@@ -330,8 +336,12 @@ impl View for ChangesView {
                     rows.len(),
                     appearance,
                 ));
+                let kind = match group {
+                    Group::Staged => DiffKind::Index,
+                    _ => DiffKind::WorkingTree,
+                };
                 for row in rows {
-                    column.add_child(Self::render_row(row, &section.root, appearance));
+                    column.add_child(Self::render_row(row, kind, &section.root, appearance));
                 }
             }
         }
@@ -364,7 +374,9 @@ impl TypedActionView for ChangesView {
 
     fn handle_action(&mut self, action: &ChangesAction, ctx: &mut ViewContext<Self>) {
         match action {
-            ChangesAction::Open(path) => ctx.emit(ChangesEvent::OpenFile(path.clone())),
+            ChangesAction::Open(path, kind) => {
+                ctx.emit(ChangesEvent::OpenDiff(path.clone(), *kind))
+            }
         }
     }
 }

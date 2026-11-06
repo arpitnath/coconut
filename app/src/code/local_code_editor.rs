@@ -82,6 +82,7 @@ use crate::code::lsp_workspace::{
 use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
+use crate::code::editor_management::DiffKind;
 use crate::code::{git_base, git_stage};
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -441,6 +442,8 @@ pub struct LocalCodeEditorView {
     find_references_view: Option<ViewHandle<FindReferencesView>>,
     /// Whether the diff base follows the file's committed version, set for plain editors.
     git_gutter: bool,
+    /// Set for a diff tab, which shows every change inline against the base this names.
+    git_diff: Option<DiffKind>,
     /// The committed text last set as the diff base.
     git_base: Option<String>,
     /// The staged text last given to the editor.
@@ -718,6 +721,7 @@ impl LocalCodeEditorView {
                 .collect(),
             find_references_view: None,
             git_gutter: false,
+            git_diff: None,
             git_base: None,
             git_index: None,
             git_location: None,
@@ -2588,6 +2592,19 @@ impl LocalCodeEditorView {
         self
     }
 
+    /// Shows every change inline against the base `kind` names, in place of hunk marks only.
+    pub(crate) fn show_git_diff(&mut self, kind: DiffKind, ctx: &mut ViewContext<Self>) {
+        self.git_diff = Some(kind);
+        self.git_gutter = true;
+        self.editor.update(ctx, |editor, ctx| {
+            editor.set_show_nav_bar(false);
+            editor.expand_diffs(ctx);
+        });
+        if self.file_loaded(ctx) {
+            self.refresh_git_base(ctx);
+        }
+    }
+
     /// Reloads the committed version of the file in the background and sets it as the diff base.
     fn refresh_git_base(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.git_gutter || !*CodeSettings::as_ref(ctx).git_gutter {
@@ -2599,7 +2616,14 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.git_base_request.take() {
             previous.abort();
         }
-        let handle = ctx.spawn(git_base::load_head_base(path), |me, base, ctx| {
+        let kind = self.git_diff;
+        let load = async move {
+            match kind {
+                Some(DiffKind::WorkingTree) => git_base::load_unstaged_base(path).await,
+                _ => git_base::load_head_base(path).await,
+            }
+        };
+        let handle = ctx.spawn(load, |me, base, ctx| {
             me.git_base_request = None;
             let Some(base) = base else {
                 return;

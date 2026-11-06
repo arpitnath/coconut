@@ -95,8 +95,28 @@ impl CodeEditorStatus {
     }
 }
 
+/// What a diff tab compares the live buffer against.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy, Serialize, Deserialize)]
+pub enum DiffKind {
+    /// The staged version, so the tab shows the changes not yet staged.
+    WorkingTree,
+    /// The committed version, with staged changes marked as staged.
+    Index,
+}
+
+impl DiffKind {
+    pub fn title_suffix(self) -> &'static str {
+        match self {
+            Self::WorkingTree => "Working Tree",
+            Self::Index => "Index",
+        }
+    }
+}
+
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Serialize, Deserialize)]
 pub enum CodeSource {
+    /// A file's changes, shown inline in an editor tab.
+    Diff { path: PathBuf, kind: DiffKind },
     /// A new code pane not attached to an existing file.
     New {
         /// When the new file is saved, open the file picker to this directory.
@@ -122,7 +142,8 @@ impl CodeSource {
             Self::New {
                 default_directory, ..
             } => default_directory.as_ref(),
-            Self::Link { .. }
+            Self::Diff { .. }
+            | Self::Link { .. }
             | Self::FileTree { .. }
             | Self::CommandPalette { .. }
             | Self::Finder { .. } => None,
@@ -132,6 +153,7 @@ impl CodeSource {
     pub fn path(&self) -> Option<PathBuf> {
         match self {
             Self::New { .. } => None,
+            Self::Diff { path, .. } => Some(path.clone()),
             Self::FileTree { location, .. } | Self::CommandPalette { location, .. } => {
                 match location {
                     LocalOrRemotePath::Local(path) => Some(path.clone()),
@@ -157,7 +179,7 @@ impl CodeSource {
     /// a file — local or remote.
     pub fn location(&self) -> Option<LocalOrRemotePath> {
         match self {
-            Self::New { .. } => None,
+            Self::New { .. } | Self::Diff { .. } => None,
             Self::FileTree { location } | Self::CommandPalette { location } => {
                 Some(location.clone())
             }
@@ -183,6 +205,7 @@ impl CodeSource {
     pub fn telemetry_source_name(&self) -> &'static str {
         match self {
             Self::New { .. } => "new",
+            Self::Diff { .. } => "diff",
             Self::Link { .. } => "link",
             Self::FileTree {
                 location: LocalOrRemotePath::Remote(_),
@@ -200,7 +223,8 @@ impl CodeSource {
     pub fn is_restorable(&self) -> bool {
         !matches!(
             self,
-            Self::FileTree {
+            Self::Diff { .. }
+                | Self::FileTree {
                 location: LocalOrRemotePath::Remote(_),
             } | Self::CommandPalette {
                 location: LocalOrRemotePath::Remote(_),
