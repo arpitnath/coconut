@@ -43,7 +43,7 @@ pub(crate) fn remove_color(appearance: &Appearance) -> ColorU {
 
 /// Get the theme-appropriate replace color
 pub(crate) fn replace_color(appearance: &Appearance) -> ColorU {
-    AnsiColorIdentifier::Yellow
+    AnsiColorIdentifier::Blue
         .to_ansi_color(&appearance.theme().terminal_colors().normal)
         .into()
 }
@@ -152,6 +152,9 @@ pub struct DiffStatus {
     change_mapping: RangeMap<usize, ChangeType>,
     /// A deletion that maps a line index in current content to an old range in base.
     deletion_mapping: HashMap<usize, Range<usize>>,
+    /// Ranges of current content that differ from the git index, with removed lines as empty
+    /// ranges where they were. `None` when the file's changes can't be staged.
+    unstaged: Option<Vec<Range<usize>>>,
 }
 
 impl DiffStatus {
@@ -223,6 +226,13 @@ impl DiffStatus {
         self.added_diff_range(line_count)
     }
 
+    /// Whether every line of a change is already staged, or `None` when it can't be staged.
+    pub fn is_staged(&self, change: &Range<LineCount>) -> Option<bool> {
+        let change = change.start.as_usize()..change.end.as_usize();
+        let unstaged = self.unstaged.as_ref()?;
+        Some(!unstaged.iter().any(|other| touches(&change, other)))
+    }
+
     /// Return the range of diff hunk lines (if any) containing the given line.
     /// line_count is the line count assigned in the EditorWrapper element.
     /// This is 0-indexed.
@@ -232,6 +242,28 @@ impl DiffStatus {
             .get_key_value(&line_num)
             .map(|(key, _)| LineCount::from(key.start)..LineCount::from(key.end))
     }
+}
+
+/// Whether two line ranges share a line. An empty range stands for removed lines between two
+/// lines, so it touches the lines on either side.
+fn touches(a: &Range<usize>, b: &Range<usize>) -> bool {
+    if a.is_empty() || b.is_empty() {
+        a.start <= b.end && b.start <= a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
+}
+
+/// The ranges of `new` that differ from `old`, with removed lines as empty ranges where they were.
+fn changed_ranges(old: &str, new: &str) -> Vec<Range<usize>> {
+    TextDiff::configure()
+        .algorithm(similar::Algorithm::Patience)
+        .diff_lines(old, new)
+        .ops()
+        .iter()
+        .filter(|op| !matches!(op, DiffOp::Equal { .. }))
+        .map(|op| op.new_range())
+        .collect()
 }
 
 /// The colors used to represent the diff hunks in the editor.
@@ -266,6 +298,8 @@ pub enum RenderableDiffHunk {
 pub struct DiffModel {
     /// Store base in an Arc to avoid cloning the underlying data on every content change.
     base: Option<Arc<MultilineString<LF>>>,
+    /// The file's staged content, when its changes can be staged.
+    index: Option<Arc<MultilineString<LF>>>,
     status: DiffStatus,
     abort_handle: Option<(AbortHandle, BufferVersion)>,
 }
@@ -274,6 +308,7 @@ impl DiffModel {
     pub fn new() -> Self {
         Self {
             base: None,
+            index: None,
             status: DiffStatus::default(),
             abort_handle: None,
         }
@@ -404,6 +439,43 @@ impl DiffModel {
                 }),
             }
         }
+    }
+
+    /// The base and current line ranges of the hunk covering `current` lines, where a hunk of
+    /// only removed lines covers the empty range where they were.
+    pub fn hunk_ranges(&self, current: &Range<usize>) -> Option<(Range<usize>, Range<usize>)> {
+        let deletions = self
+            .status
+            .deletion_mapping
+            .iter()
+            .map(|(index, base)| (*index..*index, Some(base.clone())));
+        let changes = self
+            .status
+            .change_mapping
+            .iter()
+            .map(|(range, change)| match change {
+                ChangeType::Addition => (range.clone(), None),
+                ChangeType::Replacement { replaced_range, .. } => {
+                    (range.clone(), Some(replaced_range.clone()))
+                }
+            });
+        // Added lines have no base lines, so their place in the base follows from how many lines
+        // the hunks before them added or removed.
+        let mut shift = 0isize;
+        for (range, base) in deletions
+            .chain(changes)
+            .sorted_by_key(|(range, _)| (range.start, range.end))
+        {
+            let base = base.unwrap_or_else(|| {
+                let start = range.start.saturating_add_signed(-shift);
+                start..start
+            });
+            if range == *current {
+                return Some((base, range));
+            }
+            shift += range.len() as isize - base.len() as isize;
+        }
+        None
     }
 
     /// Returns the number of diff hunks before the given line number.
@@ -572,6 +644,11 @@ impl DiffModel {
         &self.status
     }
 
+    /// Sets the staged content compared against on the next diff.
+    pub fn set_index(&mut self, index: Option<MultilineString<LF>>) {
+        self.index = index.map(Arc::new);
+    }
+
     pub fn set_base(&mut self, base: MultilineString<LF>) {
         self.base = Some(Arc::new(base));
         if let Some((abort_handle, _)) = self.abort_handle.take() {
@@ -604,12 +681,19 @@ impl DiffModel {
             return;
         };
 
+        let index = self.index.clone();
         let handle = ctx
             .spawn(
-                async move { Self::compute_diff_internal(&base_text, &new).await },
-                move |model, (change_mapping, deletion_mapping), ctx| {
+                async move {
+                    let (change_mapping, deletion_mapping) =
+                        Self::compute_diff_internal(&base_text, &new).await;
+                    let unstaged = index.map(|index| changed_ranges(index.as_str(), new.as_str()));
+                    (change_mapping, deletion_mapping, unstaged)
+                },
+                move |model, (change_mapping, deletion_mapping, unstaged), ctx| {
                     model.status.change_mapping = change_mapping;
                     model.status.deletion_mapping = deletion_mapping;
+                    model.status.unstaged = unstaged;
                     log::debug!("diff status updated: {:#?}", &model.status);
                     ctx.emit(DiffModelEvent::DiffUpdated { version });
                 },
@@ -626,10 +710,15 @@ impl DiffModel {
         };
         let new = AnyMultilineString::infer(new);
 
+        let new = new.to_format();
         let (change_mapping, deletion_mapping) =
-            Self::compute_diff_internal(&base_text, new.to_format().as_ref()).await;
+            Self::compute_diff_internal(&base_text, new.as_ref()).await;
         self.status.change_mapping = change_mapping;
         self.status.deletion_mapping = deletion_mapping;
+        self.status.unstaged = self
+            .index
+            .as_ref()
+            .map(|index| changed_ranges(index.as_str(), new.as_str()));
     }
 
     pub fn retrieve_unified_diff(

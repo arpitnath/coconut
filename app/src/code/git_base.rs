@@ -16,10 +16,22 @@ pub async fn content_at_head(repo_path: &Path, path: &str) -> Option<String> {
         .ok()
 }
 
+/// The content of `path` (repo-relative) in the index, which is what a commit would take.
+async fn content_in_index(repo_path: &Path, path: &str) -> Option<String> {
+    run_git_command(repo_path, &["show", &format!(":{path}")])
+        .await
+        .ok()
+}
+
 /// A local file's committed version, used as the editor's diff base.
 pub struct HeadBase {
     pub repo_root: PathBuf,
+    /// The file's path from the repo root.
+    pub path: String,
     pub text: String,
+    /// The file's staged content. Only loaded when the file is committed, since only then can
+    /// its changes be staged one at a time.
+    pub index: Option<String>,
 }
 
 /// Parses `git rev-parse --show-toplevel --show-prefix` run in the file's directory into the
@@ -46,6 +58,10 @@ pub async fn load_head_base(file: PathBuf) -> Option<HeadBase> {
         .ok()?;
     let (repo_root, path) = parse_repo_location(&rev_parse, file_name)?;
     let at_head = content_at_head(&repo_root, &path).await;
+    let index = match at_head {
+        Some(_) => content_in_index(&repo_root, &path).await,
+        None => None,
+    };
     let known_to_git = at_head.is_none()
         && run_git_command(
             &repo_root,
@@ -61,5 +77,10 @@ pub async fn load_head_base(file: PathBuf) -> Option<HeadBase> {
         .await
         .is_ok_and(|listed| !listed.trim().is_empty());
     let text = base_text(at_head, known_to_git)?;
-    Some(HeadBase { repo_root, text })
+    Some(HeadBase {
+        repo_root,
+        path,
+        text,
+        index,
+    })
 }

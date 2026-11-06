@@ -33,7 +33,9 @@ use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
-use crate::code::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
+use crate::code::editor::view::{
+    CODE_EDITOR_LINE_HEIGHT_RATIO, CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView,
+};
 use crate::code::local_code_editor::{LocalCodeEditorEvent, LocalCodeEditorView};
 use crate::editor::{EditorOptions, EditorView, TextOptions};
 use crate::search::files::search_item::root_label;
@@ -616,7 +618,8 @@ impl MultiBufferView {
             match &section.editor {
                 Some(editor) => column.add_child(ChildView::new(editor).finish()),
                 None => {
-                    let line_height = Appearance::as_ref(app).monospace_font_size() * 1.4;
+                    let line_height = Appearance::as_ref(app).monospace_font_size()
+                        * CODE_EDITOR_LINE_HEIGHT_RATIO;
                     let lines = section.pending.len() * (2 * self.context_lines + 1);
                     column.add_child(
                         ConstrainedBox::new(Empty::new().finish())

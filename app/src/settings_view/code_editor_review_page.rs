@@ -1,5 +1,6 @@
 //! The "Editor and Code Review" settings page, shown under the Code umbrella.
 
+use enum_iterator::all;
 use warp_core::settings::{Setting as _, ToggleableSetting as _};
 use warp_errors::report_if_error;
 use warpui::elements::Element;
@@ -13,6 +14,7 @@ use warpui::{
 };
 
 #[cfg(feature = "local_fs")]
+use super::code_editor_toggles::CodeEditorToggle;
 use super::features::external_editor::ExternalEditorView;
 use super::settings_page::{
     MatchData, PageTitle, PageType, SettingsPageMeta, SettingsPageViewHandle, SettingsWidget,
@@ -89,6 +91,12 @@ impl EditorAndCodeReviewPageView {
             Box::new(FormatOnSaveToggleWidget::default()),
             Box::new(AutoSaveToggleWidget::default()),
         ]);
+        widgets.extend(all::<CodeEditorToggle>().map(|toggle| {
+            Box::new(CodeEditorToggleWidget {
+                toggle,
+                switch_state: Default::default(),
+            }) as Box<dyn SettingsWidget<View = Self>>
+        }));
 
         PageType::new_uncategorized(widgets, Some(PageTitle::new(PAGE_TITLE)))
     }
@@ -154,6 +162,7 @@ pub enum EditorAndCodeReviewPageAction {
     ToggleShowHiddenFiles,
     ToggleFormatOnSave,
     ToggleAutoSave,
+    ToggleCodeEditorSetting(CodeEditorToggle),
     SetCodeEditorLineNumberMode(CodeEditorLineNumberMode),
 }
 
@@ -206,6 +215,10 @@ impl TypedActionView for EditorAndCodeReviewPageView {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.auto_save.toggle_and_save_value(ctx));
                 });
+                ctx.notify();
+            }
+            EditorAndCodeReviewPageAction::ToggleCodeEditorSetting(toggle) => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| toggle.toggle(settings, ctx));
                 ctx.notify();
             }
             EditorAndCodeReviewPageAction::ToggleAutoOpenCodeReviewPane => {
@@ -265,6 +278,16 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
     context: &ContextPredicate,
     builder: fn(SettingsAction) -> T,
 ) {
+    let code_editor_toggles = all::<CodeEditorToggle>().map(|toggle| {
+        ToggleSettingActionPair::new(
+            toggle.name(),
+            builder(SettingsAction::EditorAndCodeReview(
+                EditorAndCodeReviewPageAction::ToggleCodeEditorSetting(toggle),
+            )),
+            context,
+            toggle.context_flag(),
+        )
+    });
     ToggleSettingActionPair::add_toggle_setting_action_pairs_as_bindings(
         vec![
             ToggleSettingActionPair::new(
@@ -315,9 +338,54 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
                 context,
                 flags::SHOW_HIDDEN_FILES,
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(code_editor_toggles)
+        .collect(),
         app,
     );
+}
+
+/// A switch for one of the code editor's reading or saving settings.
+struct CodeEditorToggleWidget {
+    toggle: CodeEditorToggle,
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for CodeEditorToggleWidget {
+    type View = EditorAndCodeReviewPageView;
+
+    fn search_terms(&self) -> &str {
+        self.toggle.search_terms()
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let toggle = self.toggle;
+        render_body_item::<EditorAndCodeReviewPageAction>(
+            toggle.label().into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(toggle.is_on(CodeSettings::as_ref(app)))
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(
+                        EditorAndCodeReviewPageAction::ToggleCodeEditorSetting(toggle),
+                    );
+                })
+                .finish(),
+            Some(toggle.description().into()),
+        )
+    }
 }
 
 #[cfg(feature = "local_fs")]

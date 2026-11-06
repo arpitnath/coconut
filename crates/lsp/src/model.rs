@@ -284,8 +284,12 @@ impl LspServerModel {
         self.config.manifest_name().to_string()
     }
 
-    /// Whether the running server advertises `capability`; false until it is available.
+    /// Whether the running server advertises `capability` and its manifest allows it; false
+    /// until it is available.
     pub fn supports(&self, capability: LspCapability) -> bool {
+        if capability == LspCapability::Formatting && !self.config.formatting_allowed() {
+            return false;
+        }
         self.service().ok().is_some_and(|service| {
             service
                 .server_capabilities()

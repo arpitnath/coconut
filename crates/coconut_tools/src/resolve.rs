@@ -16,11 +16,20 @@ pub struct ResolvedTool {
     pub output: OutputFormat,
     pub ok_exit_codes: Vec<i32>,
     pub env: BTreeMap<String, String>,
+    /// Directory the tool runs in: where its config was found, since ESLint 9 and Prettier
+    /// resolve config from the working directory, not from the file.
+    pub cwd: Option<PathBuf>,
 }
 
 impl ResolvedTool {
-    fn from_builtin(tool: &Tool, program: PathBuf, env: BTreeMap<String, String>) -> Self {
+    fn from_builtin(
+        tool: &Tool,
+        program: PathBuf,
+        env: BTreeMap<String, String>,
+        cwd: Option<PathBuf>,
+    ) -> Self {
         Self {
+            cwd,
             name: tool.name.to_string(),
             program,
             args: tool.args.iter().map(|arg| arg.to_string()).collect(),
@@ -41,7 +50,7 @@ impl ResolvedTool {
                 .iter()
                 .map(|arg| arg.replace("{file}", &file))
                 .collect(),
-            cwd: cwd.to_path_buf(),
+            cwd: self.cwd.clone().unwrap_or_else(|| cwd.to_path_buf()),
             stdin: self.stdin,
             output: self.output,
             ok_exit_codes: self.ok_exit_codes.clone(),
@@ -127,7 +136,8 @@ fn detected(language: Language, file_dir: &Path, project_root: &Path, path: &str
         };
         match resolve_binary(tool, &config_dir, project_root, path) {
             Some(program) => {
-                let resolved = ResolvedTool::from_builtin(tool, program, BTreeMap::new());
+                let resolved =
+                    ResolvedTool::from_builtin(tool, program, BTreeMap::new(), Some(config_dir));
                 match tool.kind {
                     ToolKind::Formatter => set.formatters.push(resolved),
                     ToolKind::Linter => set.linters.push(resolved),
@@ -199,6 +209,7 @@ fn from_spec(
                 output: *output,
                 ok_exit_codes: vec![0],
                 env: env.clone(),
+                cwd: None,
             })
         }
     }
@@ -220,7 +231,8 @@ fn builtin_with_env(
         .ok_or_else(|| format!("unknown built-in {kind_label}: {name}"))?;
     let program = resolve_binary(tool, file_dir, project_root, path)
         .ok_or_else(|| format!("{name}: binary not found in node_modules/.bin or PATH"))?;
-    Ok(ResolvedTool::from_builtin(tool, program, env))
+    let cwd = config_dir(tool, file_dir, project_root);
+    Ok(ResolvedTool::from_builtin(tool, program, env, cwd))
 }
 
 #[cfg(test)]

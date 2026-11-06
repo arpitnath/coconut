@@ -395,6 +395,7 @@ winit = { git = "https://github.com/warpdotdev/winit.git", rev = "14db95a6863872
 x11rb = "0.13.0"
 mockito = "1.7.0"
 sysinfo = { version = "0.37.0", default-features = false, features = [
+  "network",
   "system",
   "multithread",
 ] }

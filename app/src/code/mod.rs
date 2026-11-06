@@ -27,6 +27,7 @@ pub mod diff_viewer;
 pub mod editor;
 pub mod editor_management;
 pub mod git_base;
+pub mod git_stage;
 pub mod global_buffer_model;
 #[cfg(feature = "local_fs")]
 pub mod language_server_shutdown_manager;

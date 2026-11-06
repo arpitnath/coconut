@@ -79,8 +79,16 @@ pub struct ServerManifest {
     /// Higher wins when several servers handle a language.
     #[serde(default)]
     pub priority: u8,
+    /// Whether the server's `textDocument/formatting` may be used when a project has no
+    /// formatter of its own; off for servers whose formatter ignores project config.
+    #[serde(default = "default_true")]
+    pub formatting: bool,
     #[serde(skip)]
     pub origin: Origin,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// How a server is installed into the data directory.
@@ -174,6 +182,7 @@ impl ServerManifest {
             settings_section: None,
             root_markers: Vec::new(),
             priority: 0,
+            formatting: true,
             origin: Origin::BuiltIn,
         }
     }

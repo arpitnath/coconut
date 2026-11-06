@@ -13,6 +13,7 @@ mod segmentation;
 pub mod selection;
 pub mod selection_model;
 pub mod text;
+pub mod text_index;
 pub mod undo;
 mod validation;
 pub mod version;
