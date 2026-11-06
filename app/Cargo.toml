@@ -50,7 +50,6 @@ test = false
 
 [dependencies]
 addr = "0.15.6"
-ai_types.workspace = true
 code_types.workspace = true
 alphanumeric-sort = "1.5.7"
 anyhow.workspace = true
