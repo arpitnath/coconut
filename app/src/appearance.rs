@@ -18,8 +18,8 @@ pub use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 
 use crate::ASSETS;
 use crate::settings::{
-    FontSettings, FontSettingsChangedEvent, MonospaceFontSize, Settings, ThemeSettings,
-    active_theme_kind,
+    DEFAULT_MONOSPACE_FONT_NAME, FontSettings, FontSettingsChangedEvent, MonospaceFontSize,
+    Settings, ThemeSettings, active_theme_kind,
 };
 use crate::themes::theme::{ThemeKind, WarpTheme};
 
@@ -278,7 +278,7 @@ impl SingletonEntity for AppearanceManager {}
 
 fn load_default_monospace_font_family(ctx: &mut AppContext) -> anyhow::Result<FamilyId> {
     warpui::fonts::Cache::handle(ctx).update(ctx, |font_cache, _| {
-        let default_monospace_font_family = font_cache.load_family_from_bytes(
+        font_cache.load_family_from_bytes(
             "Hack",
             vec![
                 ASSETS.get("bundled/fonts/hack/Hack-Italic.ttf")?.to_vec(),
@@ -286,6 +286,23 @@ fn load_default_monospace_font_family(ctx: &mut AppContext) -> anyhow::Result<Fa
                 ASSETS.get("bundled/fonts/hack/Hack-Regular.ttf")?.to_vec(),
                 ASSETS
                     .get("bundled/fonts/hack/Hack-BoldItalic.ttf")?
+                    .to_vec(),
+            ],
+        )?;
+        let default_monospace_font_family = font_cache.load_family_from_bytes(
+            DEFAULT_MONOSPACE_FONT_NAME,
+            vec![
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Italic.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Bold.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Regular.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-BoldItalic.ttf")?
                     .to_vec(),
             ],
         )?;

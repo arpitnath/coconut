@@ -2111,15 +2111,14 @@ impl AppearanceSettingsPageView {
             })
             .collect();
 
-        // Add Hack font to the available monospace families so user could switch back to it.
-        if let Some(family_id) = ctx
-            .font_cache()
-            .family_id_for_name(DEFAULT_MONOSPACE_FONT_NAME)
-        {
-            self.available_families.insert(
-                String::from(DEFAULT_MONOSPACE_FONT_NAME),
-                (Some(family_id), FontType::Monospace),
-            );
+        // Add the bundled monospace fonts to the available families so user could switch between them.
+        for name in [DEFAULT_MONOSPACE_FONT_NAME, "Hack"] {
+            if let Some(family_id) = ctx.font_cache().family_id_for_name(name) {
+                self.available_families.insert(
+                    String::from(name),
+                    (Some(family_id), FontType::Monospace),
+                );
+            }
         }
 
         self.update_font_dropdown(ctx);
