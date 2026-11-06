@@ -14,12 +14,15 @@ use warp_editor::render::element::VerticalExpansionBehavior;
 use warp_editor::render::model::RenderState;
 use warpui::elements::new_scrollable::ScrollableAppearance;
 use warpui::elements::{
-    ChildView, ConstrainedBox, Expanded, Flex, ParentElement, Rect, SavePosition, ScrollbarWidth,
+    ChildView, ConstrainedBox, Container, CrossAxisAlignment, Expanded, Flex, Hoverable,
+    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Rect, SavePosition,
+    ScrollbarWidth, Text,
 };
+use warpui::platform::Cursor;
 use warpui::units::IntoPixels;
 use warpui::{
-    AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
-    ViewHandle,
+    Action, AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View,
+    ViewContext, ViewHandle,
 };
 
 use self::overview::{Mark, OverviewStrip};
@@ -32,6 +35,7 @@ use crate::editor::InteractionState;
 const OVERVIEW_WIDTH: f32 = 10.;
 const DIVIDER_WIDTH: f32 = 1.;
 const FILLER_ALPHA: u8 = 18;
+const TOGGLE_FONT_SIZE: f32 = 12.;
 
 /// What one pane of a split diff marks: its changed lines, the changed characters within them
 /// as (first line of the change, characters across its lines), and the empty rows inserted
@@ -110,6 +114,61 @@ fn overview_marks(hunks: &[SideBySideHunk], base_lines: usize, appearance: &Appe
             }
         })
         .collect()
+}
+
+/// The `Side by side | Inline` switch shown at the top right of a diff; `select` gives the action
+/// a click dispatches, with whether side by side was picked.
+pub fn render_layout_toggle<A: Action + Clone>(
+    side_by_side: bool,
+    mouse_states: &[MouseStateHandle; 2],
+    select: impl Fn(bool) -> A,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+    for (index, (label, value)) in [("Side by side", true), ("Inline", false)]
+        .into_iter()
+        .enumerate()
+    {
+        if index > 0 {
+            row.add_child(
+                Text::new_inline("|", appearance.ui_font_family(), TOGGLE_FONT_SIZE)
+                    .with_color(theme.disabled_ui_text_color().into_solid())
+                    .finish(),
+            );
+        }
+        let active = value == side_by_side;
+        let action = select(value);
+        row.add_child(
+            Hoverable::new(mouse_states[index].clone(), move |state| {
+                let color = if active || state.is_hovered() {
+                    theme.active_ui_text_color()
+                } else {
+                    theme.nonactive_ui_text_color()
+                };
+                Container::new(
+                    Text::new_inline(label, appearance.ui_font_family(), TOGGLE_FONT_SIZE)
+                        .with_color(color.into_solid())
+                        .finish(),
+                )
+                .with_horizontal_padding(6.)
+                .finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish(),
+        );
+    }
+    Container::new(
+        Flex::row()
+            .with_main_axis_alignment(MainAxisAlignment::End)
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_child(row.finish())
+            .finish(),
+    )
+    .with_vertical_padding(3.)
+    .with_padding_right(OVERVIEW_WIDTH)
+    .finish()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,7 +265,7 @@ impl SplitDiffView {
         if !self
             .base_text
             .as_ref()
-            .is_some_and(|text| Arc::ptr_eq(text, &base_text))
+            .is_some_and(|text| Arc::ptr_eq(text, &base_text) || **text == *base_text)
         {
             self.base.update(ctx, |editor, ctx| {
                 editor.reset(InitialBufferState::plain_text(base_text.as_str()), ctx)

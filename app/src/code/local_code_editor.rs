@@ -83,6 +83,7 @@ use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::DiffKind;
+use crate::code::split_diff::{self, SplitDiffView};
 use crate::code::{git_base, git_stage};
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -270,6 +271,8 @@ pub enum LocalCodeEditorAction {
     ShowCallHierarchy {
         incoming: bool,
     },
+    /// Shows diff tabs side by side, or inline when `false`.
+    SetSideBySideDiff(bool),
 }
 
 #[derive(Default)]
@@ -442,8 +445,11 @@ pub struct LocalCodeEditorView {
     find_references_view: Option<ViewHandle<FindReferencesView>>,
     /// Whether the diff base follows the file's committed version, set for plain editors.
     git_gutter: bool,
-    /// Set for a diff tab, which shows every change inline against the base this names.
+    /// Set for a diff tab, which shows every change against the base this names.
     git_diff: Option<DiffKind>,
+    /// The diff tab's side-by-side view, while it shows one in place of inline changes.
+    split_diff: Option<ViewHandle<SplitDiffView>>,
+    diff_layout_mouse_states: [MouseStateHandle; 2],
     /// The committed text last set as the diff base.
     git_base: Option<String>,
     /// The staged text last given to the editor.
@@ -722,6 +728,8 @@ impl LocalCodeEditorView {
             find_references_view: None,
             git_gutter: false,
             git_diff: None,
+            split_diff: None,
+            diff_layout_mouse_states: Default::default(),
             git_base: None,
             git_index: None,
             git_location: None,
@@ -1891,12 +1899,28 @@ impl LocalCodeEditorView {
         )
     }
 
-    fn render_editor_child(&self) -> Box<dyn Element> {
-        SavePosition::new(
-            ChildView::new(&self.editor).finish(),
-            &self.overlay_anchor_id(),
-        )
-        .finish()
+    fn render_editor_child(&self, app: &AppContext) -> Box<dyn Element> {
+        let editor = match &self.split_diff {
+            Some(split) => ChildView::new(split).finish(),
+            None => SavePosition::new(
+                ChildView::new(&self.editor).finish(),
+                &self.overlay_anchor_id(),
+            )
+            .finish(),
+        };
+        if self.git_diff.is_none() {
+            return editor;
+        }
+        let toggle = split_diff::render_layout_toggle(
+            self.split_diff.is_some(),
+            &self.diff_layout_mouse_states,
+            LocalCodeEditorAction::SetSideBySideDiff,
+            Appearance::as_ref(app),
+        );
+        Flex::column()
+            .with_child(toggle)
+            .with_child(Shrinkable::new(1., editor).finish())
+            .finish()
     }
 
     /// Saved position of the editor view that overlay anchors are measured from.
@@ -2592,7 +2616,7 @@ impl LocalCodeEditorView {
         self
     }
 
-    /// Shows every change inline against the base `kind` names, in place of hunk marks only.
+    /// Shows every change against the base `kind` names, in place of hunk marks only.
     pub(crate) fn show_git_diff(&mut self, kind: DiffKind, ctx: &mut ViewContext<Self>) {
         self.git_diff = Some(kind);
         self.git_gutter = true;
@@ -2600,9 +2624,32 @@ impl LocalCodeEditorView {
             editor.set_show_nav_bar(false);
             editor.expand_diffs(ctx);
         });
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.apply_diff_layout(ctx)
+        });
+        self.apply_diff_layout(ctx);
         if self.file_loaded(ctx) {
             self.refresh_git_base(ctx);
         }
+    }
+
+    /// Shows the diff side by side or inline, as the setting says.
+    fn apply_diff_layout(&mut self, ctx: &mut ViewContext<Self>) {
+        let side_by_side = *CodeSettings::as_ref(ctx).side_by_side_diff;
+        if side_by_side == self.split_diff.is_some() {
+            return;
+        }
+        if side_by_side {
+            let live = self.editor.clone();
+            let path = self.file_path().map(Path::to_path_buf);
+            let anchor_id = self.overlay_anchor_id();
+            self.split_diff = Some(ctx.add_typed_action_view(|ctx| {
+                SplitDiffView::new(live, path.as_deref(), anchor_id, ctx)
+            }));
+        } else if let Some(split) = self.split_diff.take() {
+            split.update(ctx, |split, ctx| split.detach(ctx));
+        }
+        ctx.notify();
     }
 
     /// Reloads the committed version of the file in the background and sets it as the diff base.
@@ -3721,7 +3768,7 @@ impl View for LocalCodeEditorView {
                 let banner = render_remote_disconnected_banner(appearance);
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = self.render_editor_child();
+                let editor_view = self.render_editor_child(app);
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -3741,7 +3788,7 @@ impl View for LocalCodeEditorView {
                 );
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = self.render_editor_child();
+                let editor_view = self.render_editor_child(app);
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -3749,7 +3796,7 @@ impl View for LocalCodeEditorView {
                 }
                 col.finish()
             } else {
-                self.render_editor_child()
+                self.render_editor_child(app)
             };
 
         let base_with_handler =
@@ -3913,6 +3960,13 @@ impl TypedActionView for LocalCodeEditorView {
             }
             LocalCodeEditorAction::ShowCallHierarchy { incoming } => {
                 self.show_call_hierarchy(None, *incoming, ctx);
+            }
+            LocalCodeEditorAction::SetSideBySideDiff(side_by_side) => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    warp_errors::report_if_error!(
+                        settings.side_by_side_diff.set_value(*side_by_side, ctx)
+                    )
+                });
             }
             LocalCodeEditorAction::OpenContextMenu => {
                 // Only show context menu if LSP is available
