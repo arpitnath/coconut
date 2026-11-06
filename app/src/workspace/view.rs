@@ -2767,15 +2767,7 @@ impl Workspace {
                 self.sync_tab_projects(ctx);
 
                 if self.tab_count() == 0 {
-                    // If we still haven't created any tabs after attempting to restore, create a new tab
-                    // with sensible defaults.
-                    self.add_new_session_tab(
-                        NewSessionSource::Window,
-                        None,  /* previous_active_window */
-                        None,  /* chosen_shell */
-                        false, /* hide_homepage */
-                        ctx,
-                    );
+                    self.add_get_started_tab(ctx);
                 } else if self.left_panel_visibility_across_tabs_enabled(ctx) {
                     self.left_panel_open = restored_left_panel_open;
                 }
@@ -2972,6 +2964,10 @@ impl Workspace {
         ctx: &mut ViewContext<Self>,
     ) {
         if ContextFlag::CreateNewSession.is_enabled() {
+            if previous_active_window.is_none() && shell.is_none() {
+                self.add_get_started_tab(ctx);
+                return;
+            }
             self.add_new_session_tab(
                 NewSessionSource::Window,
                 previous_active_window,
@@ -4979,6 +4975,52 @@ impl Workspace {
             return;
         }
         self.create_project_group(id, ctx);
+    }
+
+    fn open_pr_url(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        let window_id = ctx.window_id();
+        let mut toast = |toast: DismissibleToast<WorkspaceAction>, ctx: &mut ViewContext<Self>| {
+            ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+            });
+        };
+        let mut segments = url.split("github.com/").nth(1).unwrap_or_default().split('/');
+        let (Some(owner), Some(repo), Some("pull"), Some(number)) = (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) else {
+            toast(
+                DismissibleToast::error("Not a GitHub pull request URL".to_owned()),
+                ctx,
+            );
+            return;
+        };
+        let slug = format!("{owner}/{repo}");
+        let project = ProjectsModel::as_ref(ctx)
+            .projects_by_last_opened()
+            .into_iter()
+            .find(|(_, config)| {
+                config.canonical_roots().iter().any(|root| {
+                    std::fs::read_to_string(root.join(".git/config"))
+                        .is_ok_and(|git_config| git_config.contains(&slug))
+                })
+            })
+            .map(|(id, _)| id.clone());
+        match project {
+            Some(id) => {
+                self.open_project(id, ctx);
+                toast(
+                    DismissibleToast::default(format!("Run: gh pr checkout {number}")),
+                    ctx,
+                );
+            }
+            None => toast(
+                DismissibleToast::error(format!("No project has a {slug} remote")),
+                ctx,
+            ),
+        }
     }
 
     /// Creates a group for the project in this window with its default tabs, even when the
@@ -15841,6 +15883,7 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
+            OpenPrUrl(url) => self.open_pr_url(url, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {
                 self.confirm_remove_project_root(id.clone(), root.clone(), ctx)

@@ -503,6 +503,8 @@ pub enum WorkspaceAction {
     NewProject,
     /// Open a project's tab group, creating it with the project's default tabs if needed.
     OpenProject(crate::projects::ProjectId),
+    /// Open the project whose git remote matches a GitHub pull request URL.
+    OpenPrUrl(String),
     /// Open a new window holding a new group for the project.
     OpenProjectInNewWindow(crate::projects::ProjectId),
     /// Pick a folder and append it to the project's roots.
@@ -639,6 +641,7 @@ impl WorkspaceAction {
             | OpenRepository { .. }
             | SelectTabConfig(_)
             | OpenProject(_)
+            | OpenPrUrl(_)
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's
             // workspace would most likely require a save, so that if the app gets
