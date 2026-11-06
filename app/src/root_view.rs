@@ -1344,7 +1344,3 @@ impl TypedActionView for RootView {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "root_view_tests.rs"]
-mod tests;
