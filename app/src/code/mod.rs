@@ -29,6 +29,7 @@ pub mod diff_viewer;
 pub mod editor;
 pub mod editor_management;
 pub mod blame;
+pub mod blame_card;
 pub mod git_base;
 pub mod git_stage;
 pub mod global_buffer_model;

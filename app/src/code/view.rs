@@ -34,7 +34,7 @@ use warpui::{
 use super::buffer_location::LocalOrRemotePath;
 use super::diff_viewer::DiffViewer;
 use super::editor::view::{CodeEditorEvent, CodeEditorView};
-use super::editor_management::{CodeManager, CodeSource, DiffKind};
+use super::editor_management::{CodeManager, CodeSource, CommitSha, DiffKind};
 use super::local_code_editor::{LocalCodeEditorEvent, LocalCodeEditorView};
 #[cfg(not(target_family = "wasm"))]
 use super::multi_buffer::{MultiBufferEvent, MultiBufferView};
@@ -550,7 +550,15 @@ impl CodeView {
             });
         }
 
-        ctx.subscribe_to_view(&code_editor, |me, _, event, ctx| match event {
+        ctx.subscribe_to_view(&code_editor, |me, emitter, event, ctx| match event {
+            LocalCodeEditorEvent::OpenCommitDiff { sha } => {
+                if let (Some(path), Some(sha)) = (
+                    emitter.as_ref(ctx).file_path().map(Path::to_path_buf),
+                    CommitSha::parse(sha),
+                ) {
+                    me.open_diff(path, DiffKind::Commit(sha), ctx);
+                }
+            }
             LocalCodeEditorEvent::FileLoaded => {
                 me.pane_configuration.update(ctx, |pane_config, ctx| {
                     pane_config.refresh_pane_header_overflow_menu_items(ctx);
@@ -973,10 +981,25 @@ impl CodeView {
             return;
         }
 
-        let mut tab = self.build_tab_data(Some(location.clone()), false, ctx);
+        let mut tab = match kind {
+            DiffKind::Commit(_) => {
+                let mut tab = self.build_tab_data(None, false, ctx);
+                tab.location = Some(location.clone());
+                tab
+            }
+            DiffKind::WorkingTree | DiffKind::Index => {
+                self.build_tab_data(Some(location.clone()), false, ctx)
+            }
+        };
         tab.diff = Some(kind);
-        tab.editor_view
-            .update(ctx, |editor, ctx| editor.show_git_diff(kind, ctx));
+        tab.editor_view.update(ctx, |editor, ctx| match kind {
+            DiffKind::Commit(sha) => {
+                if let LocalOrRemotePath::Local(path) = &location {
+                    editor.show_commit_diff(path.clone(), sha, ctx)
+                }
+            }
+            DiffKind::WorkingTree | DiffKind::Index => editor.show_git_diff(kind, ctx),
+        });
         self.tab_group.push(tab);
         let index = self.tab_group.len() - 1;
         ctx.emit(CodeViewEvent::FileOpened {
