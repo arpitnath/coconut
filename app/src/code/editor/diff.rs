@@ -146,6 +146,16 @@ pub enum ChangeType {
     Addition,
 }
 
+/// One change as a side-by-side view shows it. The word ranges are characters changed within
+/// each side's lines, counted across those lines joined by newlines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideBySideHunk {
+    pub base: Range<usize>,
+    pub current: Range<usize>,
+    pub base_words: Vec<Range<usize>>,
+    pub current_words: Vec<Range<usize>>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct DiffStatus {
     /// A non-deletion change that maps the current range of content to an old range in base.
@@ -231,6 +241,62 @@ impl DiffStatus {
         let change = change.start.as_usize()..change.end.as_usize();
         let unstaged = self.unstaged.as_ref()?;
         Some(!unstaged.iter().any(|other| touches(&change, other)))
+    }
+
+    /// Every change with its lines on both sides, ordered by position.
+    pub fn side_by_side_hunks(&self) -> Vec<SideBySideHunk> {
+        let deletions = self.deletion_mapping.iter().map(|(index, base)| {
+            (
+                Some(base.clone()),
+                SideBySideHunk {
+                    base: base.clone(),
+                    current: *index..*index,
+                    base_words: Vec::new(),
+                    current_words: Vec::new(),
+                },
+            )
+        });
+        let changes = self
+            .change_mapping
+            .iter()
+            .map(|(range, change)| match change {
+                ChangeType::Addition => (
+                    None,
+                    SideBySideHunk {
+                        base: 0..0,
+                        current: range.clone(),
+                        base_words: Vec::new(),
+                        current_words: Vec::new(),
+                    },
+                ),
+                ChangeType::Replacement {
+                    replaced_range,
+                    insertion,
+                    deletion,
+                } => (
+                    Some(replaced_range.clone()),
+                    SideBySideHunk {
+                        base: replaced_range.clone(),
+                        current: range.clone(),
+                        base_words: deletion.clone(),
+                        current_words: insertion.clone(),
+                    },
+                ),
+            });
+        // Same placement of added lines in the base as `DiffModel::hunk_ranges`.
+        let mut shift = 0isize;
+        deletions
+            .chain(changes)
+            .sorted_by_key(|(_, hunk)| (hunk.current.start, hunk.current.end))
+            .map(|(base, mut hunk)| {
+                if base.is_none() {
+                    let start = hunk.current.start.saturating_add_signed(-shift);
+                    hunk.base = start..start;
+                }
+                shift += hunk.current.len() as isize - hunk.base.len() as isize;
+                hunk
+            })
+            .collect()
     }
 
     /// Return the range of diff hunk lines (if any) containing the given line.
