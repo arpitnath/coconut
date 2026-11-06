@@ -31,10 +31,6 @@ mod scroll;
 mod select;
 mod ssh;
 mod theme;
-mod tui_autoupdate;
-mod tui_theme;
-mod tui_voice;
-mod tui_zero_state;
 mod vim_banner;
 
 #[cfg(test)]
@@ -68,10 +64,6 @@ pub use scroll::*;
 pub use select::*;
 pub use ssh::*;
 pub use theme::*;
-pub use tui_autoupdate::*;
-pub use tui_theme::*;
-pub use tui_voice::*;
-pub use tui_zero_state::*;
 pub use vim_banner::*;
 
 /// Describes errors encountered when loading settings from `settings.toml`.
