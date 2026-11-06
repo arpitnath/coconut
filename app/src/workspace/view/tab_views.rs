@@ -60,7 +60,7 @@ impl Workspace {
     }
 
     /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.
-    fn open_review_panel_at(
+    pub(super) fn open_review_panel_at(
         &mut self,
         pane_group: &ViewHandle<PaneGroup>,
         root: PathBuf,
@@ -134,6 +134,20 @@ impl Workspace {
     }
 
     /// The primary root of the project the group is bound to.
+    /// The primary root of the project the pane group's tab belongs to, if any.
+    pub(super) fn project_root_for_pane_group(
+        &self,
+        pane_group: &ViewHandle<PaneGroup>,
+        ctx: &ViewContext<Self>,
+    ) -> Option<PathBuf> {
+        let group_id = self
+            .tabs
+            .iter()
+            .find(|tab| tab.pane_group.id() == pane_group.id())?
+            .group_id?;
+        self.project_root_for_group(group_id, ctx)
+    }
+
     fn project_root_for_group(
         &self,
         group_id: TabGroupId,

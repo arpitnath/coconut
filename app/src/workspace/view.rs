@@ -6662,12 +6662,18 @@ impl Workspace {
                 Some((context.repo_path.clone(), context.diff_state_model.clone()))
             } else {
                 let active_pane_group = self.active_tab_pane_group().clone();
+                let project_root = self
+                    .project_root_for_pane_group(&active_pane_group, ctx)
+                    .map(|root| (Some(LocalOrRemotePath::Local(root)), None));
                 // Read repo_path and preferred session from the pane group (immutable context).
-                let read_result = active_pane_group.read(ctx, |pane_group, ctx| {
-                    pane_group.active_session_view(ctx).map(|terminal_view| {
-                        let repo_path = terminal_view.as_ref(ctx).current_repo_path().cloned();
-                        let preferred_session = terminal_view.as_ref(ctx).active_block_session_id();
-                        (repo_path, preferred_session)
+                let read_result = project_root.or_else(|| {
+                    active_pane_group.read(ctx, |pane_group, ctx| {
+                        pane_group.active_session_view(ctx).map(|terminal_view| {
+                            let repo_path = terminal_view.as_ref(ctx).current_repo_path().cloned();
+                            let preferred_session =
+                                terminal_view.as_ref(ctx).active_block_session_id();
+                            (repo_path, preferred_session)
+                        })
                     })
                 });
                 // Resolve DiffStateModel outside the read closure (needs mutable context).
@@ -6800,6 +6806,14 @@ impl Workspace {
     ) {
         let target_open_state =
             pane_group_handle.read(ctx, |pane_group, _| !pane_group.right_panel_open);
+
+        // A project's review is scoped to the project root, whatever the shell's directory is.
+        if target_open_state
+            && let Some(root) = self.project_root_for_pane_group(pane_group_handle, ctx)
+        {
+            self.open_review_panel_at(pane_group_handle, root, ctx);
+            return;
+        }
 
         // Read repo_path and preferred session from pane group (immutable context).
         let read_result = pane_group_handle.read(ctx, |pane_group, ctx| {
