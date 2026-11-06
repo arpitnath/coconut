@@ -232,8 +232,8 @@ impl SplitDiffView {
         });
         let live_render = render_state(&live, ctx);
         let base_render = render_state(&base, ctx);
-        ctx.observe(&live_render, |me, _, ctx| me.sync_scroll(true, ctx));
-        ctx.observe(&base_render, |me, _, ctx| me.sync_scroll(false, ctx));
+        ctx.observe(&live_render, |me, _, ctx| me.sync_scroll(ctx));
+        ctx.observe(&base_render, |me, _, ctx| me.sync_scroll(ctx));
 
         let mut view = Self {
             live,
@@ -281,27 +281,29 @@ impl SplitDiffView {
         ctx.notify();
     }
 
-    /// Copies one pane's scroll position to the other. While the panes differ in height, as
-    /// between a base reset and its filler rows being laid out, the live pane leads.
-    fn sync_scroll(&mut self, from_live: bool, ctx: &mut ViewContext<Self>) {
+    /// Copies the scroll position of the pane that moved to the other. The live pane leads unless
+    /// only the base pane moved while both are the same height; they differ between a base reset
+    /// and its filler rows being laid out.
+    fn sync_scroll(&mut self, ctx: &mut ViewContext<Self>) {
         let live = render_state(&self.live, ctx);
         let base = render_state(&self.base, ctx);
         let aligned = (live.as_ref(ctx).height() - base.as_ref(ctx).height())
             .as_f32()
             .abs()
             < 1.;
-        let lead_live = from_live || !aligned;
-        let (from, to, index) = if lead_live {
-            (&live, &base, 0)
-        } else {
-            (&base, &live, 1)
-        };
-        let (top, left) = scroll_position(from, ctx);
-        let (last_top, last_left) = self.synced[index];
-        if from_live == lead_live && (top - last_top).abs() < 0.5 && (left - last_left).abs() < 0.5
-        {
+        let live_position = scroll_position(&live, ctx);
+        let base_position = scroll_position(&base, ctx);
+        if same_position(live_position, base_position) {
+            self.synced = [live_position, base_position];
             return;
         }
+        let base_moved = aligned && !same_position(base_position, self.synced[1]);
+        let live_moved = !same_position(live_position, self.synced[0]);
+        let (to, (top, left)) = if base_moved && !live_moved {
+            (&live, base_position)
+        } else {
+            (&base, live_position)
+        };
         to.update(ctx, |render_state, ctx| {
             let viewport = render_state.viewport();
             let dy = viewport.scroll_top().as_f32() - top;
@@ -330,6 +332,10 @@ impl SplitDiffView {
 
 fn render_state(editor: &ViewHandle<CodeEditorView>, app: &AppContext) -> ModelHandle<RenderState> {
     editor.as_ref(app).model.as_ref(app).render_state().clone()
+}
+
+fn same_position(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5
 }
 
 fn scroll_position(render_state: &ModelHandle<RenderState>, app: &AppContext) -> (f32, f32) {
