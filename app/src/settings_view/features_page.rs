@@ -34,6 +34,7 @@ use {
     warpui::platform::linux::windowing_system_is_customizable,
 };
 
+use super::cli_agents_page::CLIAgentsPageView;
 use super::keybindings::KeyBindingModifyingState;
 #[cfg(feature = "local_tty")]
 use super::settings_page::render_sub_sub_header;
@@ -912,6 +913,7 @@ pub struct FeaturesPageView {
     #[cfg(feature = "local_tty")]
     startup_shell_view: ViewHandle<features::StartupShellView>,
     undo_close_view: ViewHandle<features::UndoCloseView>,
+    pub(super) cli_agents: ViewHandle<CLIAgentsPageView>,
 
     max_block_size_input_editor: ViewHandle<EditorView>,
     valid_max_block_size: bool,
@@ -1979,6 +1981,7 @@ impl FeaturesPageView {
         let startup_shell_view = ctx.add_typed_action_view(features::StartupShellView::new);
 
         let undo_close_view = ctx.add_typed_action_view(features::UndoCloseView::new);
+        let cli_agents = ctx.add_typed_action_view(CLIAgentsPageView::new);
 
         let appearance_handle = Appearance::handle(ctx);
 
@@ -2184,6 +2187,7 @@ impl FeaturesPageView {
             #[cfg(feature = "local_tty")]
             startup_shell_view,
             undo_close_view,
+            cli_agents,
 
             max_block_size_input_editor: block_size_editor,
             valid_max_block_size: true,
@@ -2508,6 +2512,7 @@ impl FeaturesPageView {
             Category::new("Terminal Input", editor_widgets),
             Category::new("Terminal", terminal_widgets),
             Category::new("Notifications", notifications_widgets),
+            Category::new("Coding agents", vec![Box::new(CLIAgentsEmbedWidget)]),
             Category::new(
                 "Workflows",
                 vec![Box::new(WorkflowsInCommandSearch::default())],
@@ -4792,6 +4797,25 @@ impl SettingsWidget for WorkingDirectoryWidget {
 
 #[derive(Default)]
 struct UndoCloseWidget {}
+
+struct CLIAgentsEmbedWidget;
+
+impl SettingsWidget for CLIAgentsEmbedWidget {
+    type View = FeaturesPageView;
+
+    fn search_terms(&self) -> &str {
+        "coding agents cli claude codex gemini toolbar rich input notifications"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        _appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        ChildView::new(&view.cli_agents).finish()
+    }
+}
 
 impl SettingsWidget for UndoCloseWidget {
     type View = FeaturesPageView;
