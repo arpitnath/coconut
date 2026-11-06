@@ -232,7 +232,10 @@ impl SplitDiffView {
         });
         let live_render = render_state(&live, ctx);
         let base_render = render_state(&base, ctx);
-        ctx.observe(&live_render, |me, _, ctx| me.sync_scroll(ctx));
+        ctx.observe(&live_render, |me, _, ctx| {
+            me.sync_scroll(ctx);
+            ctx.notify();
+        });
         ctx.observe(&base_render, |me, _, ctx| me.sync_scroll(ctx));
 
         let mut view = Self {
@@ -364,8 +367,20 @@ impl View for SplitDiffView {
         )
         .with_width(DIVIDER_WIDTH)
         .finish();
+        let live_render = render_state(&self.live, app);
+        let live_render = live_render.as_ref(app);
+        let viewport_height = live_render.viewport().height().as_f32();
+        let extent = if viewport_height > 0. {
+            (live_render.height().as_f32() / viewport_height).min(1.)
+        } else {
+            1.
+        };
         let overview = ConstrainedBox::new(
-            OverviewStrip::new(overview_marks(&self.hunks, self.base_lines, appearance)).finish(),
+            OverviewStrip::new(
+                overview_marks(&self.hunks, self.base_lines, appearance),
+                extent,
+            )
+            .finish(),
         )
         .with_width(OVERVIEW_WIDTH)
         .finish();

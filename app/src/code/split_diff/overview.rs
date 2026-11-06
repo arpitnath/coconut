@@ -23,14 +23,17 @@ pub struct Mark {
 /// The narrow column beside the split view marking where changes are; a click scrolls there.
 pub struct OverviewStrip {
     marks: Vec<Mark>,
+    /// The share of the strip's height the document spans, below 1 when it fits in the view.
+    extent: f32,
     size: Option<Vector2F>,
     origin: Option<Point>,
 }
 
 impl OverviewStrip {
-    pub fn new(marks: Vec<Mark>) -> Self {
+    pub fn new(marks: Vec<Mark>, extent: f32) -> Self {
         Self {
             marks,
+            extent: extent.clamp(0., 1.),
             size: None,
             origin: None,
         }
@@ -55,9 +58,10 @@ impl Element for OverviewStrip {
         let Some(size) = self.size else {
             return;
         };
+        let document_height = size.y() * self.extent;
         for mark in &self.marks {
-            let top = mark.top * size.y();
-            let height = ((mark.bottom - mark.top) * size.y()).max(MIN_MARK_HEIGHT);
+            let top = mark.top * document_height;
+            let height = ((mark.bottom - mark.top) * document_height).max(MIN_MARK_HEIGHT);
             ctx.scene
                 .draw_rect_without_hit_recording(RectF::new(
                     vec2f(origin.x(), origin.y() + top),
@@ -78,7 +82,8 @@ impl Element for OverviewStrip {
         };
         match event.at_z_index(z_index, ctx) {
             Some(Event::LeftMouseDown { position, .. }) if bounds.contains_point(*position) => {
-                let fraction = (position.y() - bounds.min_y()) / bounds.height().max(1.);
+                let document_height = (bounds.height() * self.extent).max(1.);
+                let fraction = ((position.y() - bounds.min_y()) / document_height).min(1.);
                 ctx.dispatch_typed_action(SplitDiffAction::Reveal(fraction));
                 true
             }
