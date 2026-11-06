@@ -173,8 +173,7 @@ fn new_command_executor_for_local_tty_session(
     // `client_for_session` returning `Some` corresponds to a successful
     // setup and `None` corresponds to the skip / failure paths, where we
     // fall through to the existing ControlMaster-based
-    // `RemoteCommandExecutor` below. This preserves the fallback behavior
-    // described in specs/APP-3797.
+    // `RemoteCommandExecutor` below.
     if FeatureFlag::SshRemoteServer.is_enabled()
         && let IsSSHWrapperSession::Yes { .. } = &session_info.is_ssh_wrapper_session
     {
