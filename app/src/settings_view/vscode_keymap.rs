@@ -30,9 +30,9 @@ const COMMANDS: &[(&str, &str)] = &[
 
 /// Bindings the "VS Code" base keymap rebinds, with VS Code's default keystrokes.
 pub const BASE_KEYMAP: &[(&str, &str)] = &[
-    ("workspace:toggle_command_palette", "cmdorctrl-shift-p"),
+    ("workspace:toggle_command_palette", "cmdorctrl-shift-P"),
     ("workspace:toggle_files_palette", "cmdorctrl-p"),
-    ("workspace:toggle_symbols_palette", "cmdorctrl-shift-o"),
+    ("workspace:toggle_symbols_palette", "cmdorctrl-shift-O"),
     ("workspace:close_active_tab", "cmdorctrl-w"),
     ("workspace:toggle_left_panel", "cmdorctrl-b"),
     ("workspace:show_settings", "cmdorctrl-,"),
@@ -106,7 +106,14 @@ fn to_keystroke(key: &str) -> Option<Keystroke> {
             other => other.to_string(),
         })
         .collect();
-    parts.push(last.to_lowercase());
+    // The keymap expects shift + letter spelled as the uppercase letter.
+    let shifted = parts.iter().any(|part| part == "shift");
+    let last = if shifted && last.chars().count() == 1 && last.chars().all(char::is_alphabetic) {
+        last.to_uppercase()
+    } else {
+        last.to_lowercase()
+    };
+    parts.push(last);
     Keystroke::parse(parts.join("-")).ok()
 }
 
