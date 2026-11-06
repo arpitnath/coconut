@@ -299,6 +299,7 @@ impl LeftPanelView {
             ctx.subscribe_to_view(&changes_view, |me, _, event, ctx| match event {
                 ChangesEvent::CountChanged => ctx.notify(),
                 ChangesEvent::OpenDiff(path, kind) => me.open_changes_diff(path, *kind, ctx),
+                ChangesEvent::OpenFile(path) => me.open_changes_file(path, ctx),
             });
             changes_view
         };
@@ -524,6 +525,23 @@ impl LeftPanelView {
             path: path.to_path_buf(),
             kind,
             layout: *EditorSettings::as_ref(ctx).open_file_layout,
+        });
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn open_changes_file(&mut self, path: &std::path::Path, ctx: &mut ViewContext<Self>) {
+        let settings = EditorSettings::as_ref(ctx);
+        let target = resolve_file_target_with_editor_choice(
+            path,
+            *settings.open_code_panels_file_editor,
+            *settings.prefer_markdown_viewer,
+            *settings.open_file_layout,
+            None,
+        );
+        ctx.emit(LeftPanelEvent::OpenFileWithTarget {
+            location: LocalOrRemotePath::Local(path.to_path_buf()),
+            target,
+            line_col: None,
         });
     }
 
