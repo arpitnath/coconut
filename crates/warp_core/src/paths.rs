@@ -22,11 +22,13 @@ use directories::BaseDirs;
 use crate::AppId;
 use crate::channel::{Channel, ChannelState};
 
-/// The name of the directory in which to put non-global Warp-specific files.
+/// The name of the directory in which to put non-global Coconut-specific files.
 ///
 /// This should be used, for example, as the base directory under which
-/// repository workflows would be stored (in "./.warp/workflows").
-pub const WARP_CONFIG_DIR: &str = ".warp";
+/// repository workflows would be stored (in "./.coconut/workflows").
+pub const WARP_CONFIG_DIR: &str = ".coconut";
+
+const LEGACY_CONFIG_DIR: &str = ".warp-oss";
 
 /// The name of the folder that stores Warp execution logs and network logs.
 /// This is currently only used on Windows to maintain backwards compatibility.
@@ -34,20 +36,12 @@ pub const WARP_LOGS_DIR: &str = "logs";
 
 fn base_warp_config_dir_name() -> String {
     match ChannelState::channel() {
-        // Preview shares the same directory as Stable for backward
-        // compatibility — existing users already have config in `.warp`.
-        Channel::Stable | Channel::Preview => WARP_CONFIG_DIR.to_owned(),
-        Channel::Oss => format!("{WARP_CONFIG_DIR}-oss"),
-        Channel::Dev => format!("{WARP_CONFIG_DIR}-dev"),
+        Channel::Coconut => WARP_CONFIG_DIR.to_owned(),
         Channel::Integration => format!("{WARP_CONFIG_DIR}-integration"),
-        Channel::Local => format!("{WARP_CONFIG_DIR}-local"),
     }
 }
 
-/// Returns the home-relative Warp config directory name for the current channel and data profile.
-///
-/// This preserves the historical `.warp*` directory shape while still isolating dev, local,
-/// integration, oss, and optional development profiles.
+/// Returns the home-relative config directory name for the current channel and data profile.
 pub fn warp_home_config_dir_name() -> String {
     let base_dir_name = base_warp_config_dir_name();
 
@@ -78,8 +72,7 @@ pub fn warp_home_mcp_config_file_path() -> Option<PathBuf> {
 /// Returns the macOS config directory name for the current channel and data
 /// profile.
 ///
-/// Stable uses `.warp`, while other channels include a channel suffix
-/// (e.g., `.warp-dev`, `.warp-local`).
+/// Coconut uses `.coconut`, while the integration channel uses `.coconut-integration`.
 ///
 /// Development data profiles append a further `-{profile}` suffix. Without it,
 /// every profile of a channel would share this directory — and with it the
@@ -99,12 +92,8 @@ fn macos_config_dir_name() -> String {
 #[cfg(target_os = "macos")]
 fn macos_config_dir_name_for(channel: Channel, data_profile: Option<&str>) -> String {
     let base_dir_name = match channel {
-        Channel::Stable => WARP_CONFIG_DIR.to_owned(),
-        Channel::Preview => format!("{WARP_CONFIG_DIR}-preview"),
-        Channel::Oss => format!("{WARP_CONFIG_DIR}-oss"),
-        Channel::Dev => format!("{WARP_CONFIG_DIR}-dev"),
+        Channel::Coconut => WARP_CONFIG_DIR.to_owned(),
         Channel::Integration => format!("{WARP_CONFIG_DIR}-integration"),
-        Channel::Local => format!("{WARP_CONFIG_DIR}-local"),
     };
     match data_profile {
         Some(profile) => format!("{base_dir_name}-{profile}"),
@@ -130,18 +119,13 @@ pub fn data_dir() -> PathBuf {
 
 /// Returns the GUI application ID for the current channel.
 ///
-/// Most TUI channel binaries use the same application ID as the GUI. The OSS
-/// TUI is the exception: it uses `WarpTui`, while the corresponding GUI uses
-/// `WarpOss`.
+/// The Coconut TUI uses its own application ID, while the corresponding GUI
+/// uses `Coconut`.
 #[cfg(any(not(target_os = "macos"), test))]
 fn gui_app_id_for_channel(channel: Channel, current_app_id: AppId) -> AppId {
     match channel {
-        Channel::Oss => AppId::new("dev", "warp", "WarpOss"),
-        Channel::Stable
-        | Channel::Preview
-        | Channel::Dev
-        | Channel::Integration
-        | Channel::Local => current_app_id,
+        Channel::Coconut => AppId::new("dev", "coconut", "Coconut"),
+        Channel::Integration => current_app_id,
     }
 }
 
@@ -386,6 +370,75 @@ fn project_dirs_for_app_id(
         base_app_name
     };
     directories::ProjectDirs::from(app_id.qualifier(), app_id.organization(), &app_name)
+}
+
+/// Copies the pre-rename `warp-oss` data directories to their Coconut locations when the
+/// Coconut ones do not exist yet. The old directories are left in place.
+pub fn migrate_legacy_data_dirs() {
+    if ChannelState::channel() != Channel::Coconut {
+        return;
+    }
+    let data_profile = ChannelState::data_profile();
+    let mut pairs = Vec::new();
+    if let Some(home_dir) = dirs::home_dir() {
+        let legacy_name = match data_profile.as_deref() {
+            Some(profile) => format!("{LEGACY_CONFIG_DIR}-{profile}"),
+            None => LEGACY_CONFIG_DIR.to_owned(),
+        };
+        pairs.push((home_dir.join(legacy_name), home_dir.join(warp_home_config_dir_name())));
+    }
+    if let (Some(old), Some(new)) = (
+        project_dirs_for_app_id(AppId::new("dev", "warp", "WarpOss"), data_profile.as_deref()),
+        project_dirs(),
+    ) {
+        pairs.push((old.data_dir().to_owned(), new.data_dir().to_owned()));
+        pairs.push((old.data_local_dir().to_owned(), new.data_local_dir().to_owned()));
+        pairs.push((old.config_local_dir().to_owned(), new.config_local_dir().to_owned()));
+        pairs.push((old.cache_dir().to_owned(), new.cache_dir().to_owned()));
+        if let (Some(old_state), Some(new_state)) = (old.state_dir(), new.state_dir()) {
+            pairs.push((old_state.to_owned(), new_state.to_owned()));
+        }
+    }
+    for (old, new) in pairs {
+        if let Err(err) = migrate_dir(&old, &new) {
+            log::error!(
+                "Failed to migrate {} to {}: {err}",
+                old.display(),
+                new.display()
+            );
+        }
+    }
+}
+
+fn migrate_dir(old: &Path, new: &Path) -> std::io::Result<()> {
+    if new.exists() || !old.is_dir() {
+        return Ok(());
+    }
+    let mut staging_name = new.file_name().unwrap_or_default().to_owned();
+    staging_name.push(".migrating");
+    let staging = new.with_file_name(staging_name);
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)?;
+    }
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    copy_dir_recursive(old, &staging)?;
+    std::fs::rename(&staging, new)
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if let Err(err) = std::fs::copy(entry.path(), &target) {
+            log::warn!("Skipping {}: {err}", entry.path().display());
+        }
+    }
+    Ok(())
 }
 
 /// Returns the path to the app's secure group container on macOS.

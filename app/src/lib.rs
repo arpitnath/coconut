@@ -43,7 +43,6 @@ mod persistence;
 mod platform;
 mod prefix;
 #[cfg(target_os = "macos")]
-mod preview_config_migration;
 mod profiling;
 mod projects;
 mod prompt;
@@ -411,6 +410,8 @@ fn apply_scroll_multiplier(event: &mut Event, app: &AppContext) {
 pub fn run() -> Result<()> {
     // Perform any necessary platform-specific initialization.
     platform::init();
+
+    warp_core::paths::migrate_legacy_data_dirs();
 
     // Ensure feature flags are initialized before parsing command-line arguments.
     features::init_feature_flags();
@@ -855,12 +856,6 @@ pub(crate) fn initialize_app(
             }
         }
     }
-
-    // One-time migration: give Preview its own config directory by
-    // symlinking contents from the shared ~/.warp location. Must run
-    // before ensure_warp_watch_roots_exist() creates the new directory.
-    #[cfg(target_os = "macos")]
-    preview_config_migration::migrate_preview_config_dir_if_needed();
 
     ensure_warp_watch_roots_exist();
     ctx.add_singleton_model(WarpManagedPathsWatcher::new);

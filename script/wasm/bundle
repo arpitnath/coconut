@@ -108,11 +108,6 @@ eval set -- "$PARAMS"
 
 if [[ $DEBUG = true ]]; then
   CARGO_PROFILE="dev-wasm"
-elif [[ $RELEASE_CHANNEL = "local" || $RELEASE_CHANNEL = "dev" ]]; then
-  # For dev bundles, we want to enable debug assertions to
-  # catch violations that would otherwise silently pass in
-  # a normal release build (e.g. in stable).
-  CARGO_PROFILE="release-wasm-debug_assertions"
 else
   CARGO_PROFILE="release-wasm"
 fi
@@ -138,18 +133,8 @@ mkdir -p "$EXTRAS_DIR"
 #
 # WARP_BIN is the name of the binary produced by cargo.
 # N.B. The bundled outputs will always be warp.js and warp_bg.wasm.
-if [[ $RELEASE_CHANNEL = "local" ]]; then
-  WARP_BIN="warp"
-  FEATURES="$FEATURES"
-elif [[ $RELEASE_CHANNEL = "dev" ]]; then
-  WARP_BIN="dev"
-elif [[ $RELEASE_CHANNEL = "preview" ]]; then
-  WARP_BIN="preview"
-  FEATURES="$FEATURES,preview_channel"
-elif [[ $RELEASE_CHANNEL = "stable" ]]; then
-  WARP_BIN="stable"
-elif [[ $RELEASE_CHANNEL = "oss" ]]; then
-  WARP_BIN="warp-oss"
+if [[ $RELEASE_CHANNEL = "coconut" ]]; then
+  WARP_BIN="coconut"
 fi
 
 if [ -n "${FEATURES_OVERRIDE+x}" ]; then
