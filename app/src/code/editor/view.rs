@@ -1828,6 +1828,36 @@ impl CodeEditorView {
         self.model.as_ref(app).interaction_state() == InteractionState::Editable
     }
 
+    /// Moves the cursor to the next or previous change from the cursor, wrapping at the ends.
+    fn jump_to_change(&self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let Some(cursor) = self.active_cursor_line_for_line_numbers(ctx) else {
+            return;
+        };
+        let cursor = cursor.as_usize();
+        let model = self.model.as_ref(ctx);
+        let diff = model.diff().as_ref(ctx);
+        let starts: Vec<usize> = (0..diff.diff_hunk_count())
+            .filter_map(|index| diff.line_range_by_diff_hunk_index(index))
+            .map(|range| range.start)
+            .collect();
+        let target = if forward {
+            starts
+                .iter()
+                .find(|start| **start > cursor)
+                .or(starts.first())
+        } else {
+            starts
+                .iter()
+                .rev()
+                .find(|start| **start < cursor)
+                .or(starts.last())
+        };
+        if let Some(line) = target.copied() {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
+    }
+
     pub fn navigate_next_diff_hunk(&self, ctx: &mut ViewContext<Self>) {
         self.nav_bar.update(ctx, |nav_bar, ctx| {
             nav_bar.navigate_down(ctx);

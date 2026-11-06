@@ -704,6 +704,23 @@ pub fn init(app: &mut AppContext) {
     .with_key_binding("ctrl-g") // Matches VSCode; editor-scoped via text_entry predicate
     .with_custom_action(CustomAction::GoToLine)
     .with_context_predicate(text_entry.clone())]);
+
+    app.register_editable_bindings([
+        EditableBinding::new(
+            "editor_view:next_change",
+            "Go to next change",
+            CodeEditorViewAction::NextChange,
+        )
+        .with_key_binding("alt-f5")
+        .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:previous_change",
+            "Go to previous change",
+            CodeEditorViewAction::PreviousChange,
+        )
+        .with_key_binding("shift-alt-f5")
+        .with_context_predicate(text_entry.clone()),
+    ]);
 }
 
 #[derive(Debug, Clone)]
@@ -811,6 +828,8 @@ pub enum CodeEditorViewAction {
     ShowFindBar,
     ShowGoToLine,
     GoToMatchingBracket,
+    NextChange,
+    PreviousChange,
     /// Moves the cursor to a 0-based line, such as a sticky scroll header.
     RevealLine(usize),
     Escape,
@@ -906,6 +925,8 @@ impl CodeEditorViewAction {
             | Self::ShowFindBar
             | Self::ShowGoToLine
             | Self::GoToMatchingBracket
+            | Self::NextChange
+            | Self::PreviousChange
             | Self::RevealLine(_)
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
@@ -1180,6 +1201,8 @@ impl TypedActionView for CodeEditorView {
             GoToMatchingBracket => self
                 .model
                 .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
+            NextChange => self.jump_to_change(true, ctx),
+            PreviousChange => self.jump_to_change(false, ctx),
             RevealLine(line) => self.model.update(ctx, |model, ctx| {
                 model.jump_to_line_column(line + 1, None, ctx)
             }),
