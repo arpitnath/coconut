@@ -5,14 +5,14 @@ use super::*;
 #[test]
 fn test_data_dir_path() {
     let home_dir = home_dir().expect("Should be able to compute home directory");
-    // ChannelState, by default, is configured for Channel::Oss.
+    // ChannelState, by default, is configured for Channel::Coconut.
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            assert_eq!(data_dir(), home_dir.join(".warp-oss"));
+            assert_eq!(data_dir(), home_dir.join(".coconut"));
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(data_dir(), home_dir.join(".local/share/warp-oss"));
+            assert_eq!(data_dir(), home_dir.join(".local/share/coconut"));
         } else if #[cfg(windows)] {
-            assert_eq!(data_dir(), home_dir.join("AppData\\Roaming\\warp\\WarpOss\\data"));
+            assert_eq!(data_dir(), home_dir.join("AppData\\Roaming\\coconut\\Coconut\\data"));
         } else {
             unimplemented!("Need to update tests for current platform!");
         }
@@ -22,14 +22,14 @@ fn test_data_dir_path() {
 #[test]
 fn test_config_local_dir_path() {
     let home_dir = home_dir().expect("Should be able to compute home directory");
-    // ChannelState, by default, is configured for Channel::Oss.
+    // ChannelState, by default, is configured for Channel::Coconut.
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            assert_eq!(config_local_dir(), home_dir.join(".warp-oss"));
+            assert_eq!(config_local_dir(), home_dir.join(".coconut"));
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(config_local_dir(), home_dir.join(".config/warp-oss"));
+            assert_eq!(config_local_dir(), home_dir.join(".config/coconut"));
         } else if #[cfg(windows)] {
-            assert_eq!(config_local_dir(), home_dir.join("AppData\\Local\\warp\\WarpOss\\config"));
+            assert_eq!(config_local_dir(), home_dir.join("AppData\\Local\\coconut\\Coconut\\config"));
         } else {
             unimplemented!("Need to update tests for current platform!");
         }
@@ -39,29 +39,26 @@ fn test_config_local_dir_path() {
 #[cfg(target_os = "macos")]
 #[test]
 fn test_macos_config_dir_name_scopes_to_data_profile() {
-    assert_eq!(macos_config_dir_name_for(Channel::Stable, None), ".warp");
+    assert_eq!(macos_config_dir_name_for(Channel::Coconut, None), ".coconut");
     assert_eq!(
-        macos_config_dir_name_for(Channel::Local, None),
-        ".warp-local"
+        macos_config_dir_name_for(Channel::Integration, None),
+        ".coconut-integration"
     );
 
     // Each development profile must get its own directory so shared config
     // (notably settings.toml) cannot leak between profiles.
     assert_eq!(
-        macos_config_dir_name_for(Channel::Local, Some("myprofile")),
-        ".warp-local-myprofile"
-    );
-    assert_eq!(
-        macos_config_dir_name_for(Channel::Stable, Some("myprofile")),
-        ".warp-myprofile"
+        macos_config_dir_name_for(Channel::Coconut, Some("myprofile")),
+        ".coconut-myprofile"
     );
 }
 
 #[test]
-fn test_gui_app_id_maps_oss_tui_to_oss_gui() {
-    let gui_app_id = gui_app_id_for_channel(Channel::Oss, AppId::new("dev", "warp", "WarpTui"));
+fn test_gui_app_id_maps_tui_to_gui() {
+    let gui_app_id =
+        gui_app_id_for_channel(Channel::Coconut, AppId::new("dev", "coconut", "CoconutTui"));
 
-    assert_eq!(gui_app_id.to_string(), "dev.warp.WarpOss");
+    assert_eq!(gui_app_id.to_string(), "dev.coconut.Coconut");
 }
 
 #[test]
@@ -71,13 +68,13 @@ fn test_gui_config_and_mcp_paths_resolve_explicit_sources() {
 
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            assert_eq!(gui_config_dir, home_dir.join(".warp-oss"));
+            assert_eq!(gui_config_dir, home_dir.join(".coconut"));
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(gui_config_dir, home_dir.join(".config/warp-oss"));
+            assert_eq!(gui_config_dir, home_dir.join(".config/coconut"));
         } else if #[cfg(windows)] {
             assert_eq!(
                 gui_config_dir,
-                home_dir.join("AppData\\Local\\warp\\WarpOss\\config")
+                home_dir.join("AppData\\Local\\coconut\\Coconut\\config")
             );
         } else {
             unimplemented!("Need to update tests for current platform!");
@@ -90,8 +87,8 @@ fn test_gui_config_and_mcp_paths_resolve_explicit_sources() {
 fn test_warp_home_config_dir_path() {
     let home_dir = home_dir().expect("Should be able to compute home directory");
     let expected_dir_name = match ChannelState::data_profile() {
-        Some(data_profile) => format!(".warp-oss-{data_profile}"),
-        None => ".warp-oss".to_string(),
+        Some(data_profile) => format!(".coconut-{data_profile}"),
+        None => ".coconut".to_string(),
     };
 
     assert_eq!(
@@ -127,14 +124,14 @@ fn test_tui_mcp_config_path_is_separate_from_gui() {
 #[test]
 fn test_cache_dir_path() {
     let home_dir = home_dir().expect("Should be able to compute home directory");
-    // ChannelState, by default, is configured for Channel::Oss.
+    // ChannelState, by default, is configured for Channel::Coconut.
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            assert_eq!(cache_dir(), home_dir.join("Library/Application Support/dev.warp.WarpOss"));
+            assert_eq!(cache_dir(), home_dir.join("Library/Application Support/dev.coconut.Coconut"));
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(cache_dir(), home_dir.join(".cache/warp-oss"));
+            assert_eq!(cache_dir(), home_dir.join(".cache/coconut"));
         } else if #[cfg(windows)] {
-            assert_eq!(cache_dir(), home_dir.join("AppData\\Local\\warp\\WarpOss\\cache"));
+            assert_eq!(cache_dir(), home_dir.join("AppData\\Local\\coconut\\Coconut\\cache"));
         } else {
             unimplemented!("Need to update tests for current platform!");
         }
@@ -145,13 +142,13 @@ fn test_cache_dir_path() {
 fn test_state_dir_path() {
     let home_dir = home_dir().expect("Should be able to compute home directory");
     cfg_if::cfg_if! {
-        // ChannelState, by default, is configured for Channel::Oss.
+        // ChannelState, by default, is configured for Channel::Coconut.
         if #[cfg(target_os = "macos")] {
-            assert_eq!(state_dir(), home_dir.join("Library/Application Support/dev.warp.WarpOss"));
+            assert_eq!(state_dir(), home_dir.join("Library/Application Support/dev.coconut.Coconut"));
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(state_dir(), home_dir.join(".local/state/warp-oss"));
+            assert_eq!(state_dir(), home_dir.join(".local/state/coconut"));
         } else if #[cfg(windows)] {
-            assert_eq!(state_dir(), home_dir.join("AppData\\Local\\warp\\WarpOss\\data"));
+            assert_eq!(state_dir(), home_dir.join("AppData\\Local\\coconut\\Coconut\\data"));
         } else {
             unimplemented!("Need to update tests for current platform!");
         }
@@ -171,17 +168,18 @@ fn test_tui_state_dir_is_tui_subdir_of_gui_state_base() {
     assert_eq!(tui_dir.parent(), Some(gui_state_base.as_path()));
 }
 
+
 #[test]
-fn test_project_path_for_warp_app_id() {
-    let project_dirs = project_dirs_for_app_id(AppId::new("dev", "warp", "Warp"), None)
+fn test_project_path_for_coconut_app_id() {
+    let project_dirs = project_dirs_for_app_id(AppId::new("dev", "coconut", "Coconut"), None)
         .expect("should be able to compute project dirs");
     cfg_if::cfg_if! {
         if #[cfg(target_os = "macos")] {
-            assert_eq!(project_dirs.project_path(), "dev.warp.Warp");
+            assert_eq!(project_dirs.project_path(), "dev.coconut.Coconut");
         } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(project_dirs.project_path(), "warp-terminal");
+            assert_eq!(project_dirs.project_path(), "coconut");
         } else if #[cfg(windows)] {
-            assert_eq!(project_dirs.project_path(), "warp\\Warp");
+            assert_eq!(project_dirs.project_path(), "coconut\\Coconut");
         } else {
             unimplemented!("Need to update tests for current platform!");
         }
@@ -189,35 +187,20 @@ fn test_project_path_for_warp_app_id() {
 }
 
 #[test]
-fn test_project_path_for_warp_dev_app_id() {
-    let project_dirs = project_dirs_for_app_id(AppId::new("dev", "warp", "WarpDev"), None)
-        .expect("should be able to compute project dirs");
-    cfg_if::cfg_if! {
-        if #[cfg(target_os = "macos")] {
-            assert_eq!(project_dirs.project_path(), "dev.warp.WarpDev");
-        } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(project_dirs.project_path(), "warp-terminal-dev");
-        } else if #[cfg(windows)] {
-            assert_eq!(project_dirs.project_path(), "warp\\WarpDev");
-        } else {
-            unimplemented!("Need to update tests for current platform!");
-        }
-    }
-}
+fn test_migrate_dir_copies_once_and_keeps_source() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join(".warp-oss");
+    let new = root.path().join(".coconut");
+    std::fs::create_dir_all(old.join("projects")).unwrap();
+    std::fs::write(old.join("settings.toml"), "a = 1").unwrap();
+    std::fs::write(old.join("projects/p.json"), "{}").unwrap();
 
-#[test]
-fn test_project_path_for_oss_app_id() {
-    let project_dirs = project_dirs_for_app_id(AppId::new("dev", "warp", "WarpOss"), None)
-        .expect("should be able to compute project dirs");
-    cfg_if::cfg_if! {
-        if #[cfg(target_os = "macos")] {
-            assert_eq!(project_dirs.project_path(), "dev.warp.WarpOss");
-        } else if #[cfg(any(target_os = "linux", target_os = "freebsd"))] {
-            assert_eq!(project_dirs.project_path(), "warp-oss");
-        } else if #[cfg(windows)] {
-            assert_eq!(project_dirs.project_path(), "warp\\WarpOss");
-        } else {
-            unimplemented!("Need to update tests for current platform!");
-        }
-    }
+    migrate_dir(&old, &new).unwrap();
+    assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "a = 1");
+    assert!(new.join("projects/p.json").exists());
+    assert!(old.join("settings.toml").exists());
+
+    std::fs::write(old.join("settings.toml"), "a = 2").unwrap();
+    migrate_dir(&old, &new).unwrap();
+    assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "a = 1");
 }

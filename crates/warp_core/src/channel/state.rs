@@ -36,8 +36,8 @@ pub struct ChannelState {
 
 impl ChannelState {
     pub fn init() -> Self {
-        let channel = Channel::Oss;
-        let app_id = AppId::new("dev", "warp", "WarpOss");
+        let channel = Channel::Coconut;
+        let app_id = AppId::new("dev", "coconut", "Coconut");
         Self {
             channel,
             additional_features: Default::default(),
@@ -86,7 +86,7 @@ impl ChannelState {
     }
 
     pub fn enable_debug_features() -> bool {
-        cfg!(debug_assertions) || matches!(Self::channel(), Channel::Local | Channel::Dev)
+        cfg!(debug_assertions)
     }
 
     pub fn override_server_root_url(url: impl Into<Cow<'static, str>>) -> Result<(), ParseError> {
@@ -416,13 +416,9 @@ impl ChannelState {
 
     pub fn url_scheme() -> &'static str {
         match Self::channel() {
-            Channel::Stable => "warp",
-            Channel::Preview => "warppreview",
-            Channel::Dev => "warpdev",
             // Dummy value--integration tests shouldn't support URL schemes.
-            Channel::Integration => "warpintegration",
-            Channel::Local => "warplocal",
-            Channel::Oss => "warposs",
+            Channel::Integration => "coconutintegration",
+            Channel::Coconut => "coconut",
         }
     }
 }

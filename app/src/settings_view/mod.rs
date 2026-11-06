@@ -233,7 +233,7 @@ impl SettingsSection {
     /// migration is needed. [`Display`] is now purely the user-facing sidebar
     /// label and is free to change without touching anything here.
     ///
-    /// Deeplinks are deliberately *not* on this vocabulary: `warp://settings`
+    /// Deeplinks are deliberately *not* on this vocabulary: `coconut://settings`
     /// uses its own snake_cased allowlist (see
     /// `settings_section_for_simple_subpage`).
     pub fn slug(self) -> &'static str {
@@ -244,7 +244,7 @@ impl SettingsSection {
             Self::Keybindings => "Keyboard shortcuts",
             Self::Privacy => "Privacy",
             Self::Scripting => "Scripting",
-            Self::Warpify => "Warpify",
+            Self::Warpify => "Attach shell",
             Self::ThirdPartyCLIAgents => "Third party CLI agents",
             Self::CodeIndexing => "Indexing and projects",
             Self::EditorAndCodeReview => "Editor and Code Review",
@@ -267,7 +267,7 @@ impl SettingsSection {
             "Keyboard shortcuts" => Self::Keybindings,
             "Privacy" => Self::Privacy,
             "Scripting" => Self::Scripting,
-            "Warpify" => Self::Warpify,
+            "Attach shell" | "Warpify" => Self::Warpify,
             "Third party CLI agents" | "ThirdPartyCLIAgents" => Self::ThirdPartyCLIAgents,
             // "Code" named the combined page before it split in two.
             "Indexing and projects" | "CodeIndexing" | "Code" => Self::CodeIndexing,
@@ -280,7 +280,7 @@ impl SettingsSection {
 }
 
 /// Resolves a stable, friendly deeplink slug (used by
-/// `warp://settings?widget=<slug>`) to the settings page and `&'static str`
+/// `coconut://settings?widget=<slug>`) to the settings page and `&'static str`
 /// widget id it should scroll to.
 ///
 /// Only allowlisted widgets are linkable, so the public URL contract stays

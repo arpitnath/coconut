@@ -41,7 +41,7 @@ define_settings_group!(CodeSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "code.editor.use_warp_as_default_editor",
-        description: "Whether Warp is used as the default code editor.",
+        description: "Whether Coconut is used as the default code editor.",
     }
     // Whether or not the user has manually dismissed the code toolbelt new feature popup.
     dismissed_code_toolbelt_new_feature_popup: DismissedCodeToolbeltNewFeaturePopup {
@@ -175,7 +175,7 @@ define_settings_group!(CodeSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "code.editor.auto_save",
-        description: "Whether the Warp text editor automatically saves changes as you type and when the editor loses focus.",
+        description: "Whether the Coconut text editor automatically saves changes as you type and when the editor loses focus.",
     },
     // Starts a language server for a file's project when the file opens, if the server is
     // installed and the user has not disabled it for that project.

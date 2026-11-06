@@ -39,14 +39,14 @@ use crate::{ChannelState, OpenPath, quake_mode_window_id, quake_mode_window_is_o
 
 const DESKTOP_REDIRECT_URI_PATH: &str = "/desktop_redirect";
 
-/// Args for the `warp://settings` deeplink family, dispatched to the
+/// Args for the `coconut://settings` deeplink family, dispatched to the
 /// `root_view:open_settings_in_{existing,new}_window` actions.
 pub enum OpenSettingsArgs {
-    /// `warp://settings` — open a settings tab on the default page.
+    /// `coconut://settings` — open a settings tab on the default page.
     Default,
-    /// `warp://settings?q=<query>` — open settings with the search bar pre-filled.
+    /// `coconut://settings?q=<query>` — open settings with the search bar pre-filled.
     Search { query: String },
-    /// `warp://settings?widget=<widget_id>` — open settings scrolled to a widget.
+    /// `coconut://settings?widget=<widget_id>` — open settings scrolled to a widget.
     Widget {
         page: SettingsSection,
         widget_id: &'static str,
@@ -126,17 +126,17 @@ impl UriHost {
             }
             UriHost::Settings => {
                 // We support opening different settings pages through URI:
-                // - warp://settings - opens a settings tab on the default page
-                // - warp://settings?q={query} - opens settings with the search bar pre-filled
-                // - warp://settings?widget={widget_id} - opens settings scrolled to a widget
-                // - warp://settings/billing_and_usage - opens billing and usage settings page
-                // - warp://settings/environments - opens environments settings page
-                // - warp://settings/mcp - opens MCP servers settings page
-                // - warp://settings/platform - opens platform settings page
-                // - warp://settings/appearance - opens appearance settings page (themes, fonts, etc.)
-                // - warp://settings/warp_agent - opens the Warp Agent settings page (inference / API keys)
+                // - coconut://settings - opens a settings tab on the default page
+                // - coconut://settings?q={query} - opens settings with the search bar pre-filled
+                // - coconut://settings?widget={widget_id} - opens settings scrolled to a widget
+                // - coconut://settings/billing_and_usage - opens billing and usage settings page
+                // - coconut://settings/environments - opens environments settings page
+                // - coconut://settings/mcp - opens MCP servers settings page
+                // - coconut://settings/platform - opens platform settings page
+                // - coconut://settings/appearance - opens appearance settings page (themes, fonts, etc.)
+                // - coconut://settings/warp_agent - opens the Warp Agent settings page (inference / API keys)
                 let query_string: HashMap<_, _> = url.query_pairs().collect();
-                // A bare `warp://settings` (or a trailing slash) yields an empty path
+                // A bare `coconut://settings` (or a trailing slash) yields an empty path
                 // segment; treat that as "no sub-page" so the query-param routing below
                 // handles it.
                 let settings_sub_page: Option<String> = url
@@ -195,7 +195,7 @@ impl UriHost {
                                 ctx,
                             );
                         } else if maybe_simple_subpage.is_none() {
-                            // Bare `warp://settings` opens the default settings page.
+                            // Bare `coconut://settings` opens the default settings page.
                             let args = OpenSettingsArgs::Default;
                             dispatch_action_in_new_or_existing_window(
                                 primary_window_id,
@@ -462,12 +462,12 @@ fn find_matching_config_name<'a>(
         .find(|&config| config.name.to_lowercase() == target_name_lower)
 }
 
-/// Handles `warp://tab_config/<name>` deeplinks.
+/// Handles `coconut://tab_config/<name>` deeplinks.
 ///
 /// Resolution rules:
 /// - `<name>` is matched case-insensitively against each tab config's file
-///   stem, so both `warp://tab_config/my_tab` and
-///   `warp://tab_config/my_tab.toml` work.
+///   stem, so both `coconut://tab_config/my_tab` and
+///   `coconut://tab_config/my_tab.toml` work.
 /// - When `?new_window=true` (or no Warp window is open) the tab config opens
 ///   in a brand-new window. Otherwise it opens as a new tab in the active
 ///   window.
@@ -688,7 +688,7 @@ impl Action {
             Self::Docker | Self::OpenFileEditor { .. } | Self::OpenRepo => W::default(),
             Self::NewTab => W::ShowPrimaryWindow(WindowActivationFallbackBehavior::Notify {
                 title: "New tab created".to_owned(),
-                description: "Go to Warp to see your new tab.".to_owned(),
+                description: "Go to Coconut to see your new tab.".to_owned(),
             }),
             Self::NewWindow => W::Nothing,
         }

@@ -14,7 +14,7 @@ fn plain_text_leads_with_numbers_and_indents_children() {
             ProcessRow {
                 pid: 1,
                 depth: 0,
-                name: "warp-oss".into(),
+                name: "coconut".into(),
                 label: None,
                 rss_bytes: 200 * 1024 * 1024,
                 cpu: 3.0,
@@ -32,6 +32,6 @@ fn plain_text_leads_with_numbers_and_indents_children() {
     };
     let text = snapshot.plain_text();
     assert!(text.starts_with("2 processes · 206 MB resident\n"));
-    assert!(text.contains("   200 MB   3.0%       1  warp-oss\n"));
+    assert!(text.contains("   200 MB   3.0%       1  coconut\n"));
     assert!(text.contains("     6 MB   0.0%       2    zsh  tab 1 · ~/code\n"));
 }

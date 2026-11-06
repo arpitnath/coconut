@@ -101,7 +101,7 @@ impl SshRemoteServerChoiceView {
         let install = appearance
             .ui_builder()
             .button(ButtonVariant::Accent, self.install_mouse_state.clone())
-            .with_centered_text_label("Install Warp's SSH extension".to_owned())
+            .with_centered_text_label("Install Coconut's SSH extension".to_owned())
             .build()
             .with_cursor(Cursor::PointingHand)
             .on_click(|ctx, _, _| {
@@ -171,7 +171,7 @@ impl SshRemoteServerChoiceView {
         let manage_settings_link = appearance
             .ui_builder()
             .link(
-                "Manage Warpify settings".into(),
+                "Manage Attach shell settings".into(),
                 None,
                 Some(Box::new(|ctx| {
                     ctx.dispatch_typed_action(SshRemoteServerChoiceViewAction::OpenWarpifySettings);

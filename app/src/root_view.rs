@@ -658,7 +658,7 @@ fn open_project_in_new_window(id: &ProjectId, ctx: &mut AppContext) {
     });
 }
 
-/// Maps a `warp://settings` deeplink to the workspace action that opens it.
+/// Maps a `coconut://settings` deeplink to the workspace action that opens it.
 fn workspace_action_for_open_settings(args: &OpenSettingsArgs) -> WorkspaceAction {
     match args {
         OpenSettingsArgs::Default => WorkspaceAction::ShowSettings,
