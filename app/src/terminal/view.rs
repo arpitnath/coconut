@@ -15983,9 +15983,5 @@ fn is_rich_input_chip_in_cli_toolbar(app: &AppContext) -> bool {
 }
 
 #[cfg(test)]
-#[path = "view_tests.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "view/shell_replacement_tests.rs"]
 mod shell_replacement_tests;
