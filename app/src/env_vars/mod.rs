@@ -1,11 +1,11 @@
-pub use cloud_object_models::{EnvVar, EnvVarCollection, EnvVarValue};
+pub use code_types::{EnvVar, EnvVarCollection, EnvVarValue};
 use itertools::Itertools;
 use warp_util::path::ShellFamily;
 
 #[cfg(test)]
 pub mod view {
     pub mod command_dialog {
-        pub use cloud_object_models::EnvVarSecretCommand;
+        pub use code_types::EnvVarSecretCommand;
     }
 }
 

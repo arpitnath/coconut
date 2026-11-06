@@ -10,12 +10,8 @@ use warp_core::channel::ChannelState;
 #[cfg(windows)]
 mod process_handle;
 
-pub mod agent;
-pub mod artifact;
 pub mod completions;
 pub mod local_control;
-pub mod scope;
-pub mod skill;
 
 pub const OZ_RUN_ID_ENV: &str = "OZ_RUN_ID";
 

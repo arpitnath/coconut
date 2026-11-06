@@ -113,9 +113,4 @@ pub fn initialize_settings_for_tests_with_mode(
     CodeSettings::register(app);
     crate::settings::ProjectsSettings::register(app);
     SemanticSelection::register(app);
-
-    app.update(|ctx| {
-        // Add settings models that are backed by secure storage, not user preferences.
-        ctx.add_singleton_model(ai::api_keys::ApiKeyManager::new);
-    });
 }
