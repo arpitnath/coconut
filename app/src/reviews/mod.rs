@@ -451,6 +451,69 @@ pub async fn open(
     })
 }
 
+/// How long a checkout may sit unopened before the sweep removes it.
+pub const IDLE_LIMIT: chrono::Duration = chrono::Duration::hours(6);
+
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Sweeps idle review checkouts at startup and every hour.
+pub struct ReviewSweeper;
+
+impl warpui::Entity for ReviewSweeper {
+    type Event = ();
+}
+
+impl warpui::SingletonEntity for ReviewSweeper {}
+
+impl ReviewSweeper {
+    pub fn new(ctx: &mut warpui::ModelContext<Self>) -> Self {
+        Self::schedule(std::time::Duration::ZERO, ctx);
+        Self
+    }
+
+    fn schedule(after: std::time::Duration, ctx: &mut warpui::ModelContext<Self>) {
+        use warpui::SingletonEntity as _;
+
+        let dir = crate::projects::ProjectsModel::config_dir(ctx);
+        let dbs: Vec<PathBuf> = crate::projects::ProjectsModel::as_ref(ctx)
+            .projects_by_last_opened()
+            .into_iter()
+            .filter(|(_, config)| config.review.as_ref().is_some_and(|review| review.pr.is_some()))
+            .map(|(id, _)| dir.join(id.as_str()).join("trail.sqlite"))
+            .collect();
+        ctx.spawn(
+            async move {
+                warpui::r#async::Timer::after(after).await;
+                let stores = dbs
+                    .iter()
+                    .filter(|db| db.exists())
+                    .filter_map(|db| store::ReviewStore::at(db));
+                sweep(stores.collect()).await;
+            },
+            |_, _, ctx| Self::schedule(SWEEP_EVERY, ctx),
+        );
+    }
+}
+
+/// Removes checkouts idle longer than [`IDLE_LIMIT`]; their reviews stay in the stores.
+pub async fn sweep(stores: Vec<store::ReviewStore>) {
+    let cutoff = chrono::Utc::now() - IDLE_LIMIT;
+    for store in stores {
+        for checkout in store.checkouts() {
+            if checkout.last_active > cutoff || !checkout.worktree.exists() {
+                continue;
+            }
+            match git::remove_checkout(&checkout.worktree).await {
+                Ok(()) => log::info!("Removed the idle review checkout of {}", checkout.pr),
+                Err(err) => log::warn!(
+                    "Failed to remove {}: {err:#}",
+                    checkout.worktree.display()
+                ),
+            }
+        }
+    }
+}
+
 /// Selected lines in the review's centre view.
 #[expect(dead_code, reason = "read by line bar providers")]
 pub struct LineSelection {
