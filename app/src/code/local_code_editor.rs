@@ -85,7 +85,7 @@ use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::{CommitSha, DiffKind};
 use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
-use crate::code::{blame, blame_card, edit_log, git_base, git_stage};
+use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage};
 use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -459,6 +459,8 @@ pub struct LocalCodeEditorView {
     split_diff: Option<ViewHandle<SplitDiffView>>,
     /// Which lines of a diff tab's file agent turns wrote, as of the last save.
     agent_blame: Option<blame::FileBlame>,
+    /// Set when an agent session changed the file since its last commit.
+    agent_touch: Option<agent_touch::Touch>,
     diff_layout_mouse_states: [MouseStateHandle; 2],
     /// The committed text last set as the diff base.
     git_base: Option<String>,
@@ -784,6 +786,7 @@ impl LocalCodeEditorView {
             commit_diff_path: None,
             split_diff: None,
             agent_blame: None,
+            agent_touch: None,
             diff_layout_mouse_states: Default::default(),
             git_base: None,
             git_index: None,
@@ -2810,6 +2813,18 @@ impl LocalCodeEditorView {
         }
         let edit_log = edit_log::LogLocation::current(ctx)
             .and_then(|location| location.log_path(&repo_root));
+        if let Some(log) = edit_log.clone() {
+            let (root, rel) = (repo_root.clone(), path.clone());
+            ctx.spawn(
+                async move { agent_touch::touched(&root, &log, &[rel.clone()]).await.remove(&rel) },
+                |me, touch, ctx| {
+                    if me.agent_touch != touch {
+                        me.agent_touch = touch;
+                        ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
+                    }
+                },
+            );
+        }
         if self.git_diff.is_some() {
             let Some(log) = edit_log else {
                 return;
@@ -2840,6 +2855,10 @@ impl LocalCodeEditorView {
             },
         );
         self.blame_request = Some(handle);
+    }
+
+    pub fn is_agent_touched(&self) -> bool {
+        self.agent_touch.is_some()
     }
 
     /// Tells the side-by-side diff which of the buffer's lines agents wrote.

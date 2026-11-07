@@ -602,9 +602,8 @@ impl CodeView {
             LocalCodeEditorEvent::ActionNotApplied { message } => {
                 CodeView::display_action_not_applied(message.clone(), ctx.window_id(), ctx);
             }
-            LocalCodeEditorEvent::DiffAccepted
-            | LocalCodeEditorEvent::DiffRejected
-            | LocalCodeEditorEvent::DiffStatusUpdated => (),
+            LocalCodeEditorEvent::DiffStatusUpdated => ctx.notify(),
+            LocalCodeEditorEvent::DiffAccepted | LocalCodeEditorEvent::DiffRejected => (),
             LocalCodeEditorEvent::UserEdited => (),
             LocalCodeEditorEvent::VimMinimizeRequested => (),
             LocalCodeEditorEvent::ViewportUpdated => (),
@@ -1834,6 +1833,15 @@ impl CodeView {
         if has_unsaved_changes {
             row.add_child(
                 Container::new(render_unsaved_changes_icon(text_color))
+                    .with_margin_right(TAB_INTERNAL_MARGIN)
+                    .finish(),
+            )
+        }
+
+        if tab_data.editor_view.as_ref(app).is_agent_touched() {
+            let green = ColorU::from(theme.terminal_colors().normal.green);
+            row.add_child(
+                Container::new(render_unsaved_changes_icon(green))
                     .with_margin_right(TAB_INTERNAL_MARGIN)
                     .finish(),
             )
