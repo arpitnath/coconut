@@ -502,8 +502,8 @@ pub enum WorkspaceAction {
     NewProject,
     /// Open a project's tab group, creating it with the project's default tabs if needed.
     OpenProject(crate::projects::ProjectId),
-    /// Open the project whose git remote matches a GitHub pull request URL.
-    OpenPrUrl(String),
+    /// `workspace:open_review <url>`: open a GitHub pull request in its own review project.
+    OpenReview(String),
     /// Tail a language server's log file in a new terminal pane.
     OpenLspLogs { log_path: std::path::PathBuf },
     /// Open a new window holding a new group for the project.
@@ -639,7 +639,7 @@ impl WorkspaceAction {
             | OpenRepository { .. }
             | SelectTabConfig(_)
             | OpenProject(_)
-            | OpenPrUrl(_)
+            | OpenReview(_)
             | OpenLspLogs { .. }
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's

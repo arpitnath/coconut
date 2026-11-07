@@ -1904,6 +1904,23 @@ impl CodeEditorView {
         }
     }
 
+    pub(crate) fn diff_hunk_count(&self, app: &AppContext) -> usize {
+        self.model.as_ref(app).diff().as_ref(app).diff_hunk_count()
+    }
+
+    /// Moves the cursor to the first line of the change at `index`.
+    pub(crate) fn jump_to_diff_hunk(&self, index: usize, ctx: &mut ViewContext<Self>) {
+        let start = {
+            let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+            diff.line_range_by_diff_hunk_index(index)
+                .map(|range| range.start)
+        };
+        if let Some(line) = start {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
+    }
+
     pub fn navigate_next_diff_hunk(&self, ctx: &mut ViewContext<Self>) {
         self.nav_bar.update(ctx, |nav_bar, ctx| {
             nav_bar.navigate_down(ctx);

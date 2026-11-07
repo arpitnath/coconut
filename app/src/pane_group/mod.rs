@@ -116,6 +116,7 @@ use focus_state::PaneGroupFocusState;
 pub use pane::code_pane::CodePane;
 pub use pane::file_pane::FilePane;
 pub use pane::process_panel_pane::ProcessPanelPane;
+pub use pane::review_pane::ReviewPane;
 pub use pane::settings_pane::SettingsPane;
 pub use pane::terminal_pane::TerminalPane;
 pub use pane::{
@@ -1404,6 +1405,9 @@ impl PaneGroup {
             }
             LeafContents::Processes => Err(anyhow::anyhow!(
                 "Process panel should not have been persisted, as it cannot be restored"
+            )),
+            LeafContents::Review => Err(anyhow::anyhow!(
+                "Review panes are reopened from their project, not restored"
             )),
             LeafContents::GetStarted => {
                 if !FeatureFlag::GetStartedTab.is_enabled() {

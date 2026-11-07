@@ -1270,7 +1270,7 @@ fn root_name(root: &Path) -> String {
 }
 
 /// VS Code's colours for the status letters.
-fn status_color(letter: char, appearance: &Appearance) -> ColorU {
+pub(crate) fn status_color(letter: char, appearance: &Appearance) -> ColorU {
     let ansi = match letter {
         'M' => AnsiColorIdentifier::Yellow,
         'A' | 'U' => AnsiColorIdentifier::Green,

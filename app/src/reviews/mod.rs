@@ -5,6 +5,12 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 pub mod git;
+mod palette;
+pub mod store;
+mod tree;
+pub mod view;
+
+pub use view::init;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]
@@ -306,10 +312,6 @@ impl Review {
         self.files.iter().find(|file| file.path == path)
     }
 
-    pub fn commit(&self, sha: &str) -> Option<&Commit> {
-        self.commits.iter().find(|commit| commit.sha == sha)
-    }
-
     /// Recomputes `read_files` from the chunk verdicts: a file is read when every chunk of it is.
     pub fn recompute_read(&mut self) {
         let mut by_path: HashMap<&str, Vec<Verdict>> = HashMap::new();
@@ -354,6 +356,119 @@ impl Review {
         self.recompute_read();
         count
     }
+}
+
+/// A review ready to read, with its checkout's tree and how to reach GitHub for blobs.
+pub struct Opened {
+    pub review: Review,
+    pub tree: Vec<String>,
+    pub auth: git::Auth,
+    /// The head moved since the stored review.
+    pub head_changed: bool,
+}
+
+/// Fetches the PR, checks out its head and resumes the stored review, or rebuilds it for a new
+/// head with read marks carried over.
+pub async fn open(
+    pr: PrRef,
+    store: store::ReviewStore,
+    local_clone: Option<PathBuf>,
+    path_env: Option<String>,
+) -> anyhow::Result<Opened> {
+    let auth = git::Auth::load(path_env).await;
+    let meta = git::pr_meta(&pr, &auth).await?;
+    let checkout = git::checkout(&pr, &meta, local_clone.as_deref(), &auth).await?;
+    let prev = store.load(&pr);
+    let (review, head_changed) = match prev {
+        Some(mut prev) if prev.head_sha == meta.head_sha => {
+            prev.dir = checkout.dir;
+            store.save(&prev)?;
+            (prev, false)
+        }
+        prev => {
+            let dir = checkout.dir;
+            let commits = git::commits(&dir, &checkout.base_sha, &meta.head_sha, &auth).await?;
+            let mut chunks = Vec::new();
+            for commit in &commits {
+                for file in git::commit_files(&dir, commit, &auth).await? {
+                    chunks.push(Chunk {
+                        sha: commit.sha.clone(),
+                        path: file.path,
+                        status: file.status,
+                        adds: file.adds,
+                        dels: file.dels,
+                        verdict: Verdict::None,
+                    });
+                }
+            }
+            let files = git::pr_files(&dir, &checkout.base_sha, &meta.head_sha, &auth).await?;
+            let changed_since = match &prev {
+                Some(prev) => {
+                    let pairs: HashMap<&str, String> = prev
+                        .files
+                        .iter()
+                        .map(|file| (file.path.as_str(), file.blob_pair()))
+                        .collect();
+                    files
+                        .iter()
+                        .filter(|file| pairs.get(file.path.as_str()) != Some(&file.blob_pair()))
+                        .map(|file| file.path.clone())
+                        .collect()
+                }
+                None => HashSet::new(),
+            };
+            let mut review = Review {
+                pr: pr.clone(),
+                title: meta.title,
+                author: meta.author,
+                body: meta.body,
+                base_ref: meta.base_ref,
+                head_sha: meta.head_sha,
+                base_sha: checkout.base_sha,
+                prev_head_sha: prev.as_ref().map(|prev| prev.head_sha.clone()),
+                dir,
+                commits,
+                chunks,
+                files,
+                read_files: HashMap::new(),
+                changed_since,
+                signals: HashMap::new(),
+            };
+            match &prev {
+                Some(prev) => review.carry_over(&prev.read_files),
+                None => review.recompute_read(),
+            }
+            store.save(&review)?;
+            (review, prev.is_some())
+        }
+    };
+    let tree = git::ls_tree(&review.dir, &review.head_sha, &auth).await?;
+    Ok(Opened {
+        review,
+        tree,
+        auth,
+        head_changed,
+    })
+}
+
+/// Selected lines in the review's centre view.
+#[expect(dead_code, reason = "read by line bar providers")]
+pub struct LineSelection {
+    pub path: String,
+    pub rev: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Adds actions to the bar shown under selected lines.
+pub trait LineBarProvider {
+    fn labels(&self, selection: &LineSelection, app: &warpui::AppContext) -> Vec<String>;
+    fn run(
+        &self,
+        item: usize,
+        selection: &LineSelection,
+        ctx: &mut warpui::ViewContext<view::ReviewView>,
+    );
 }
 
 /// Appends one line to `~/.coconut/events.jsonl`, so reading can be measured later. Never read

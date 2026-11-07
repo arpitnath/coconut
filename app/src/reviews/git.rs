@@ -105,7 +105,6 @@ pub async fn git(dir: &Path, args: &[&str], auth: &Auth) -> Result<String> {
 pub struct PrMeta {
     pub title: String,
     pub author: String,
-    pub merged: bool,
     pub base_ref: String,
     /// The base commit GitHub compares against; the only usable base once the PR is merged.
     pub base_sha: String,
@@ -115,7 +114,7 @@ pub struct PrMeta {
 }
 
 pub async fn pr_meta(pr: &PrRef, auth: &Auth) -> Result<PrMeta> {
-    let jq = "{title, author: .user.login, merged, baseRef: .base.ref, baseSha: .base.sha, headSha: .head.sha, cloneUrl: .base.repo.clone_url, body: (.body // \"\")}";
+    let jq = "{title, author: .user.login, baseRef: .base.ref, baseSha: .base.sha, headSha: .head.sha, cloneUrl: .base.repo.clone_url, body: (.body // \"\")}";
     let api = format!("repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number);
     let out = gh(&["api", &api, "--jq", jq], auth.path_env.as_deref()).await?;
     Ok(serde_json::from_str(&out)?)
@@ -146,16 +145,15 @@ pub async fn checkout(
     std::fs::create_dir_all(root)?;
     let present = dir.join(".git").exists();
     let repo = match local_clone {
+        _ if present => dir.clone(),
         Some(clone) => clone.to_path_buf(),
         None => {
-            if !present {
-                let mut cmd = Command::new("git");
-                cmd.args(["clone", "--quiet", "--filter=blob:none", "--no-checkout"])
-                    .arg(&meta.clone_url)
-                    .arg(&dir)
-                    .envs(auth.env());
-                run(cmd, GIT_TIMEOUT, "git clone").await?;
-            }
+            let mut cmd = Command::new("git");
+            cmd.args(["clone", "--quiet", "--filter=blob:none", "--no-checkout"])
+                .arg(&meta.clone_url)
+                .arg(&dir)
+                .envs(auth.env());
+            run(cmd, GIT_TIMEOUT, "git clone").await?;
             dir.clone()
         }
     };

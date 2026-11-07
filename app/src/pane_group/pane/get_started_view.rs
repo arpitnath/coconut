@@ -114,7 +114,7 @@ impl GetStartedView {
         if url.is_empty() {
             return;
         }
-        ctx.dispatch_typed_action(&WorkspaceAction::OpenPrUrl(url.to_string()));
+        ctx.dispatch_typed_action(&WorkspaceAction::OpenReview(url.to_string()));
         self.close(ctx);
     }
 

@@ -135,6 +135,8 @@ pub enum LeafContents {
     GetStarted,
     /// The live process panel. Not persisted: it is a view over the running process table.
     Processes,
+    /// A pull request review. Not persisted: its project reopens it.
+    Review,
 }
 
 #[cfg(feature = "local_fs")]
@@ -150,7 +152,7 @@ impl LeafContents {
     /// restoration to fail and the whole tab to disappear on restart.
     pub(crate) fn is_persisted(&self) -> bool {
         match self {
-            LeafContents::Processes => false,
+            LeafContents::Processes | LeafContents::Review => false,
             LeafContents::Terminal(_)
             | LeafContents::Notebook(_)
             | LeafContents::Code(_)

@@ -246,7 +246,8 @@ impl TryFrom<PaneNodeSnapshot> for PaneTemplateType {
                 | LeafContents::Settings(_)
                 | LeafContents::CodeReview(_)
                 | LeafContents::GetStarted
-                | LeafContents::Processes => Err(()),
+                | LeafContents::Processes
+                | LeafContents::Review => Err(()),
             },
         }
     }

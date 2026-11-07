@@ -170,8 +170,8 @@ use crate::pane_group::{
 };
 use crate::persistence::ModelEvent;
 use crate::projects::{
-    NewProjectModal, NewProjectModalEvent, ProjectId, ProjectManagementModel, ProjectsModel,
-    ProjectsModelEvent,
+    NewProjectModal, NewProjectModalEvent, ProjectConfig, ProjectId, ProjectManagementModel,
+    ProjectsModel, ProjectsModelEvent, ReviewSection, Role,
 };
 use crate::prompt::editor_modal::{
     EditorModal as PromptEditorModal, EditorModalEvent as PromptEditorModalEvent,
@@ -4952,50 +4952,33 @@ impl Workspace {
         self.create_project_group(id, ctx);
     }
 
-    fn open_pr_url(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
-        let window_id = ctx.window_id();
-        let mut toast = |toast: DismissibleToast<WorkspaceAction>, ctx: &mut ViewContext<Self>| {
+    /// Opens the pull request in a review project of its own, creating the project the first time.
+    fn open_review(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        let pr = crate::reviews::PrRef::parse(url);
+        let Some((pr, checkout)) = pr.and_then(|pr| Some((pr.clone(), pr.checkout_dir()?))) else {
+            let window_id = ctx.window_id();
             ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                let toast = DismissibleToast::error("Not a GitHub pull request URL".to_owned());
                 toast_stack.add_ephemeral_toast(toast, window_id, ctx);
             });
-        };
-        let mut segments = url.split("github.com/").nth(1).unwrap_or_default().split('/');
-        let (Some(owner), Some(repo), Some("pull"), Some(number)) = (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) else {
-            toast(
-                DismissibleToast::error("Not a GitHub pull request URL".to_owned()),
-                ctx,
-            );
             return;
         };
-        let slug = format!("{owner}/{repo}");
-        let project = ProjectsModel::as_ref(ctx)
-            .projects_by_last_opened()
-            .into_iter()
-            .find(|(_, config)| {
-                config.canonical_roots().iter().any(|root| {
-                    std::fs::read_to_string(root.join(".git/config"))
-                        .is_ok_and(|git_config| git_config.contains(&slug))
-                })
-            })
-            .map(|(id, _)| id.clone());
-        match project {
-            Some(id) => {
-                self.open_project(id, ctx);
-                toast(
-                    DismissibleToast::default(format!("Run: gh pr checkout {number}")),
-                    ctx,
-                );
+        let name = format!("{}/{}#{}", pr.owner, pr.repo, pr.number);
+        let id = ProjectId(crate::projects::slugify(&name));
+        if ProjectsModel::as_ref(ctx).get(&id).is_none() {
+            let mut config = ProjectConfig::new(name, vec![checkout], Role::Review);
+            config.review = Some(ReviewSection {
+                pr: Some(pr.url()),
+                ..Default::default()
+            });
+            if let Err(err) =
+                ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.save(id.clone(), config, ctx))
+            {
+                log::warn!("Failed to create the review project {}: {err:#}", id.as_str());
+                return;
             }
-            None => toast(
-                DismissibleToast::error(format!("No project has a {slug} remote")),
-                ctx,
-            ),
         }
+        self.open_project(id, ctx);
     }
 
     /// Creates a group for the project in this window with its default tabs, even when the
@@ -5027,7 +5010,10 @@ impl Workspace {
         for tab in &tabs {
             self.open_project_default_tab(group_id, tab, ctx);
         }
-        if let Some(index) = self.view_index_in_group(group_id, ViewKind::Editor) {
+        let first = self
+            .view_index_in_group(group_id, ViewKind::Editor)
+            .or_else(|| self.view_index_in_group(group_id, ViewKind::Review));
+        if let Some(index) = first {
             self.activate_tab(index, ctx);
         }
         self.sync_tab_projects(ctx);
@@ -15698,7 +15684,7 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
-            OpenPrUrl(url) => self.open_pr_url(url, ctx),
+            OpenReview(url) => self.open_review(url, ctx),
             OpenLspLogs { log_path } => self.open_lsp_logs(log_path, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {

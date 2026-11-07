@@ -9,7 +9,8 @@ use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
-use crate::pane_group::{CodePane, PaneGroup};
+use crate::pane_group::{CodePane, PaneGroup, ReviewPane};
+use crate::reviews::PrRef;
 use crate::projects::{
     ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
 };
@@ -40,6 +41,7 @@ impl Workspace {
                 self.new_tab_in_group(group_id, ctx);
                 self.close_left_panel_of_active_tab(ctx);
             }
+            ViewKind::Review if self.add_pr_review_view(group_id, ctx) => {}
             ViewKind::Review => {
                 let root = self.project_root_for_group(group_id, ctx);
                 self.next_tab_directory = root.clone();
@@ -57,6 +59,30 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Adds the review of the pull request the group's project reads; false when it reads none.
+    fn add_pr_review_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) -> bool {
+        let Some((id, config)) = self.group_project(group_id, ctx) else {
+            return false;
+        };
+        let Some(pr) = config
+            .review
+            .as_ref()
+            .and_then(|review| review.pr.as_deref())
+            .and_then(PrRef::parse)
+        else {
+            return false;
+        };
+        let db = ProjectsModel::config_dir(ctx)
+            .join(id.as_str())
+            .join("trail.sqlite");
+        let pane = ReviewPane::new(pr, db, ctx);
+        let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
+        self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
+        self.apply_view_kind(self.active_tab_index, ViewKind::Review, Vec::new(), ctx);
+        self.close_left_panel_of_active_tab(ctx);
+        true
     }
 
     /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.
