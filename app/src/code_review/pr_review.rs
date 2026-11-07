@@ -6,11 +6,14 @@ use std::sync::Arc;
 use chrono::{DateTime, Local, Utc};
 use warp_editor::render::model::LineCount;
 use warpui::elements::ScrollbarWidth;
-use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
+use warpui::elements::new_scrollable::{
+    NewScrollable, NewScrollableElement, ScrollableAppearance, SingleAxisConfig,
+};
 use warpui::elements::{
-    Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-    Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement,
-    Radius, Rect, Shrinkable, Text,
+    Border, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, List, ListState, MainAxisAlignment,
+    MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, ScrollStateHandle, Shrinkable,
+    Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::{EditableBinding, FixedBinding};
@@ -181,10 +184,16 @@ struct ThreadFilter {
     picking_commit: bool,
 }
 
-enum ThreadItem<'a> {
-    Ask(&'a Doubt),
-    Note(&'a Entry),
+/// A conversation card, by its index in the doubts or the entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreadKey {
+    Ask(usize),
+    Note(usize),
 }
+
+/// Conversation cards around the scroll position whose answers get a Markdown view.
+const ANSWERS_BEHIND: usize = 4;
+const ANSWERS_AHEAD: usize = 12;
 
 /// What the sidebar shows per file, for the review and base on screen.
 #[derive(Default)]
@@ -255,6 +264,11 @@ pub(super) struct PrReview {
     /// Answers as Markdown, once for the cards in the diff and once for the conversation.
     answers: HashMap<String, ViewHandle<RichTextEditorView>>,
     thread_answers: HashMap<String, ViewHandle<RichTextEditorView>>,
+    /// The conversation's cards in order, one row each in `thread_list`.
+    thread_keys: Vec<ThreadKey>,
+    thread_list: ListState<()>,
+    thread_scroll: ScrollStateHandle,
+    thread_picker_scroll: ClippedScrollStateHandle,
     open_doubts: HashSet<String>,
     entry: ViewHandle<EntryTarget>,
     thread: ThreadFilter,
@@ -346,7 +360,7 @@ impl PrReview {
     }
 
     /// The conversation, oldest first, through the filter.
-    fn thread_items(&self) -> Vec<ThreadItem<'_>> {
+    fn thread_items(&self) -> Vec<ThreadKey> {
         let in_commit: Option<HashSet<&str>> = self.thread.commit.as_ref().map(|sha| {
             self.review
                 .iter()
@@ -357,20 +371,22 @@ impl PrReview {
         });
         let shown = |path: &str| in_commit.as_ref().is_none_or(|paths| paths.contains(path));
         let ids: HashSet<&str> = self.doubts.iter().map(|d| d.id.as_str()).collect();
-        let mut items: Vec<(DateTime<Utc>, ThreadItem<'_>)> = self
+        let mut items: Vec<(DateTime<Utc>, ThreadKey)> = self
             .doubts
             .iter()
-            .filter(|d| shown(&d.path))
-            .map(|d| (d.at, ThreadItem::Ask(d)))
+            .enumerate()
+            .filter(|(_, d)| shown(&d.path))
+            .map(|(index, d)| (d.at, ThreadKey::Ask(index)))
             .collect();
         if !self.thread.asks {
             items.extend(
                 self.entries
                     .iter()
-                    .filter(|e| shown(&e.path))
-                    .filter(|e| !ids.contains(e.entry_id.as_str()))
-                    .filter(|e| !e.reply_to.as_deref().is_some_and(|id| ids.contains(id)))
-                    .map(|e| (e.created, ThreadItem::Note(e))),
+                    .enumerate()
+                    .filter(|(_, e)| shown(&e.path))
+                    .filter(|(_, e)| !ids.contains(e.entry_id.as_str()))
+                    .filter(|(_, e)| !e.reply_to.as_deref().is_some_and(|id| ids.contains(id)))
+                    .map(|(index, e)| (e.created, ThreadKey::Note(index))),
             );
         }
         items.sort_by_key(|(at, _)| *at);
@@ -511,6 +527,10 @@ impl CodeReviewView {
             entries,
             answers: HashMap::new(),
             thread_answers: HashMap::new(),
+            thread_keys: Vec::new(),
+            thread_list: self.pr_thread_list(ctx),
+            thread_scroll: ScrollStateHandle::default(),
+            thread_picker_scroll: ClippedScrollStateHandle::default(),
             open_doubts: HashSet::new(),
             entry,
             thread: ThreadFilter::default(),
@@ -520,7 +540,7 @@ impl CodeReviewView {
             mice: Default::default(),
         }));
         self.file_sidebar_expanded = true;
-        self.pr_answer_editors(ctx);
+        self.pr_thread_changed(ctx);
         ctx.subscribe_to_model(&CLIAgentSessionsModel::handle(ctx), |me, _, event, ctx| {
             me.on_agent_event(event, ctx);
         });
@@ -1193,8 +1213,40 @@ impl CodeReviewView {
         self.pr_thread_changed(ctx);
     }
 
-    /// The conversation list renders from this view's state.
-    fn pr_thread_changed(&self, ctx: &mut ViewContext<Self>) {
+    /// The conversation list renders from this view's state: brings its rows up to date, keeping
+    /// the scroll position when cards were only appended.
+    fn pr_thread_changed(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(pr) = self.pr.as_ref() else {
+            return;
+        };
+        let keys = pr.thread_items();
+        let list = if keys.starts_with(&pr.thread_keys) {
+            None
+        } else {
+            Some(self.pr_thread_list(ctx))
+        };
+        let Some(pr) = self.pr.as_mut() else {
+            return;
+        };
+        match list {
+            Some(list) => {
+                pr.thread_list = list;
+                for _ in &keys {
+                    pr.thread_list.add_item();
+                }
+            }
+            None => {
+                for row in 0..pr.thread_keys.len() {
+                    pr.thread_list.invalidate_height_for_index(row);
+                }
+                for _ in pr.thread_keys.len()..keys.len() {
+                    pr.thread_list.add_item();
+                }
+            }
+        }
+        pr.thread_keys = keys;
+        let index = pr.thread_list.get_scroll_index();
+        self.pr_mount_answers(index, ctx);
         self.comment_list_view.update(ctx, |_, ctx| ctx.notify());
     }
 
@@ -1369,7 +1421,6 @@ impl CodeReviewView {
                     pr.put_entry(Entry::answer(&doubt));
                     answered.push(doubt.path);
                 }
-                me.pr_answer_editors(ctx);
                 for path in &answered {
                     me.pr_relayout(path);
                 }
@@ -1379,25 +1430,66 @@ impl CodeReviewView {
         );
     }
 
-    /// The Markdown views that answered doubts render in.
-    fn pr_answer_editors(&mut self, ctx: &mut ViewContext<Self>) {
+    /// The Markdown views that answers render in: for the open cards in the diff, and for the
+    /// conversation cards near `thread_index`.
+    fn pr_mount_answers(&mut self, thread_index: usize, ctx: &mut ViewContext<Self>) {
         let Some(pr) = self.pr.as_ref() else {
             return;
         };
-        let missing: Vec<(String, String)> = pr
+        let start = thread_index.saturating_sub(ANSWERS_BEHIND);
+        let near = pr.thread_keys.iter().enumerate().skip(start);
+        let thread = near
+            .take(ANSWERS_BEHIND + ANSWERS_AHEAD)
+            .filter_map(|(row, key)| match *key {
+                ThreadKey::Ask(index) => Some((Some(row), pr.doubts.get(index)?)),
+                ThreadKey::Note(_) => None,
+            })
+            .filter(|(_, d)| !pr.thread_answers.contains_key(&d.id));
+        let inline = pr
             .doubts
             .iter()
-            .filter(|d| !d.answer.is_empty() && !pr.answers.contains_key(&d.id))
-            .map(|d| (d.id.clone(), d.answer.clone()))
+            .filter(|d| pr.open_doubts.contains(&d.id) && !pr.answers.contains_key(&d.id))
+            .map(|d| (None, d));
+        let missing: Vec<(Option<usize>, String, String)> = thread
+            .chain(inline)
+            .filter(|(_, d)| !d.answer.is_empty())
+            .map(|(row, d)| (row, d.id.clone(), d.answer.clone()))
             .collect();
-        for (id, answer) in missing {
-            let inline = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
-            let thread = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
-            if let Some(pr) = self.pr.as_mut() {
-                pr.answers.insert(id.clone(), inline);
-                pr.thread_answers.insert(id, thread);
+        for (row, id, answer) in missing {
+            let editor = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
+            let Some(pr) = self.pr.as_mut() else {
+                return;
+            };
+            match row {
+                Some(row) => {
+                    pr.thread_answers.insert(id, editor);
+                    pr.thread_list.invalidate_height_for_index(row);
+                }
+                None => {
+                    pr.answers.insert(id, editor);
+                }
             }
         }
+    }
+
+    fn pr_thread_list(&self, ctx: &mut ViewContext<Self>) -> ListState<()> {
+        let handle = self.handle.clone();
+        let (list, scrolled) = ListState::new_with_scroll_preservation(
+            move |index, _, app| match handle.upgrade(app) {
+                Some(view) => view.as_ref(app).render_pr_thread_item(index, app),
+                None => Empty::new().finish(),
+            },
+            |_, _, _| None,
+        );
+        ctx.spawn_stream_local(
+            scrolled,
+            |me, offset, ctx| {
+                me.pr_mount_answers(offset.list_item_index(), ctx);
+                me.comment_list_view.update(ctx, |_, ctx| ctx.notify());
+            },
+            |_, _| {},
+        );
+        list
     }
 
     fn pr_jump_to_doubt(&mut self, id: &str, ctx: &mut ViewContext<Self>) {
@@ -2165,7 +2257,6 @@ impl CodeReviewView {
         let fg = theme.active_ui_text_color().into_solid();
         let muted = theme.nonactive_ui_text_color().into_solid();
         let size = appearance.ui_font_size();
-        let items = pr.thread_items();
         let filter =
             |on: bool, label: String| text(label, size, if on { fg } else { muted }, appearance);
         let commit = pr
@@ -2184,7 +2275,7 @@ impl CodeReviewView {
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_spacing(6.)
             .with_child(text(
-                format!("Conversation {}", items.len()),
+                format!("Conversation {}", pr.thread_keys.len()),
                 size,
                 fg,
                 appearance,
@@ -2209,11 +2300,14 @@ impl CodeReviewView {
             ))
             .finish();
         let mut body = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(8.);
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         if pr.thread.picking_commit {
+            let mut picker = Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(8.);
             for commit in &review.commits {
-                body.add_child(pr.row(
+                picker.add_child(pr.row(
                     &["thread-commit", &commit.sha],
                     text(
                         format!("{} {}", short(&commit.sha), commit.subject),
@@ -2225,28 +2319,85 @@ impl CodeReviewView {
                     appearance,
                 ));
             }
+            let picker = NewScrollable::vertical(
+                SingleAxisConfig::Clipped {
+                    handle: pr.thread_picker_scroll.clone(),
+                    child: picker.finish(),
+                },
+                theme.nonactive_ui_detail().into(),
+                theme.active_ui_detail().into(),
+                warpui::elements::Fill::None,
+            )
+            .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
+            .finish();
+            body.add_child(
+                Container::new(ConstrainedBox::new(picker).with_max_height(240.).finish())
+                    .with_horizontal_padding(16.)
+                    .with_padding_top(16.)
+                    .finish(),
+            );
         }
-        if items.is_empty() {
-            body.add_child(text(
-                "Press + in the gutter to comment; type @ to ask a session.",
-                size,
-                muted,
-                appearance,
-            ));
+        if pr.thread_keys.is_empty() {
+            body.add_child(
+                Container::new(text(
+                    "Press + in the gutter to comment; type @ to ask a session.",
+                    size,
+                    muted,
+                    appearance,
+                ))
+                .with_uniform_padding(16.)
+                .finish(),
+            );
+        } else {
+            let list = NewScrollable::vertical(
+                SingleAxisConfig::Manual {
+                    handle: pr.thread_scroll.clone(),
+                    child: NewScrollableElement::finish_scrollable(List::new(
+                        pr.thread_list.clone(),
+                    )),
+                },
+                theme.nonactive_ui_detail().into(),
+                theme.active_ui_detail().into(),
+                warpui::elements::Fill::None,
+            )
+            .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
+            .with_propagate_mousewheel_if_not_handled(true)
+            .finish();
+            body.add_child(Expanded::new(1., list).finish());
         }
-        for item in items {
-            body.add_child(match item {
-                ThreadItem::Ask(doubt) => self.render_pr_ask(
+        Some((header, body.finish()))
+    }
+
+    /// One conversation card, padded as a row of the conversation list.
+    fn render_pr_thread_item(&self, row: usize, app: &AppContext) -> Box<dyn Element> {
+        let Some(pr) = self.pr.as_ref() else {
+            return Empty::new().finish();
+        };
+        let card = match pr.thread_keys.get(row) {
+            Some(ThreadKey::Ask(index)) => pr.doubts.get(*index).map(|doubt| {
+                self.render_pr_ask(
                     pr,
                     doubt,
                     Some(pr.thread_answers.get(&doubt.id)),
                     "thread",
                     PrAction::Jump(doubt.id.clone()),
                     app,
-                ),
-                ThreadItem::Note(entry) => self.render_pr_note(pr, entry, app),
-            });
-        }
-        Some((header, body.finish()))
+                )
+            }),
+            Some(ThreadKey::Note(index)) => pr
+                .entries
+                .get(*index)
+                .map(|entry| self.render_pr_note(pr, entry, app)),
+            None => None,
+        };
+        let Some(card) = card else {
+            return Empty::new().finish();
+        };
+        let last = row + 1 == pr.thread_keys.len();
+        Container::new(card)
+            .with_horizontal_padding(16.)
+            .with_padding_top(if row == 0 { 16. } else { 8. })
+            .with_padding_bottom(if last { 16. } else { 0. })
+            .finish()
     }
 }
