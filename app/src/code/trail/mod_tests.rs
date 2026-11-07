@@ -114,6 +114,7 @@ fn imports_the_jsonl_log_once() {
     let location = LogLocation {
         config_dir: config_dir.clone(),
         projects: vec![("demo".to_string(), vec![repo.clone()])],
+        trail_disabled: Vec::new(),
     };
     let log = config_dir.join("demo/edits.jsonl");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();

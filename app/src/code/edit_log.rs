@@ -1,17 +1,17 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use warp_util::git::run_git_command;
 
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
+use super::blame::MAX_BLAME_LINES;
+use super::trail::{self, FileChange, TrailStore};
 use crate::projects::{ProjectsModel, root_for_path};
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{CLIAgentEvent, CLIAgentEventType};
@@ -25,43 +25,20 @@ pub const AGENT_CLAUDE: &str = "claude";
 const MAX_PROMPT_CHARS: usize = 200;
 const EDIT_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "Write", "NotebookEdit"];
 
-/// One agent turn's change to one file, as git blobs in the repo's object store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EditRecord {
-    pub turn_id: String,
-    pub session_id: String,
-    pub agent: String,
-    /// First line of the prompt, at most 200 characters.
-    pub prompt: String,
-    pub started: DateTime<Utc>,
-    pub ended: DateTime<Utc>,
-    pub repo_root: String,
-    /// Relative to `repo_root`.
-    pub path: String,
-    /// `None` for a file the turn created.
-    pub before: Option<String>,
-    pub after: String,
-}
-
 pub fn first_line(prompt: &str) -> String {
     let line = prompt.lines().map(str::trim).find(|line| !line.is_empty());
     line.unwrap_or_default().chars().take(MAX_PROMPT_CHARS).collect()
 }
 
-/// Records in file order; lines that don't parse are skipped.
-pub fn parse_records(text: &str) -> Vec<EditRecord> {
-    text.lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
-}
-
-/// Where edit logs live: beside the project file for repos inside a project, in
-/// `~/.coconut/edits` for the rest.
+/// Where agent trails live: beside the project file for repos inside a project, in
+/// `~/.coconut` for the rest.
 #[derive(Debug, Clone, Default)]
 pub struct LogLocation {
     pub config_dir: PathBuf,
     /// Project slug and its roots.
     pub projects: Vec<(String, Vec<PathBuf>)>,
+    /// Slugs of projects whose trail is turned off.
+    pub trail_disabled: Vec<String>,
 }
 
 impl LogLocation {
@@ -73,11 +50,21 @@ impl LogLocation {
         let projects = ProjectsModel::as_ref(ctx).projects_by_last_opened();
         Some(Self {
             config_dir: ProjectsModel::config_dir(ctx),
+            trail_disabled: projects
+                .iter()
+                .filter(|(_, config)| !config.trail_enabled())
+                .map(|(id, _)| id.as_str().to_string())
+                .collect(),
             projects: projects
                 .into_iter()
                 .map(|(id, config)| (id.as_str().to_string(), config.canonical_roots().to_vec()))
                 .collect(),
         })
+    }
+
+    pub fn trail_enabled(&self, repo_root: &Path) -> bool {
+        self.project_for(repo_root)
+            .is_none_or(|slug| !self.trail_disabled.contains(&slug))
     }
 
     pub fn project_for(&self, path: &Path) -> Option<String> {
@@ -108,14 +95,6 @@ impl LogLocation {
 fn root_hash(repo_root: &Path) -> String {
     let digest = Sha256::digest(repo_root.to_string_lossy().as_bytes());
     format!("{digest:x}").chars().take(16).collect()
-}
-
-/// The records for `path` in the log, oldest first.
-pub fn records_for(log: &Path, repo_root: &str, path: &str) -> Vec<EditRecord> {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let mut records = parse_records(&text);
-    records.retain(|record| record.repo_root == repo_root && record.path == path);
-    records
 }
 
 /// Sent after an agent turn ends and its records, if any, are written.
@@ -217,13 +196,6 @@ pub fn observe<T: Entity>(event: &CLIAgentEvent, location: LogLocation, ctx: &mu
     }
 }
 
-struct Touched {
-    repo_root: PathBuf,
-    path: String,
-    before: Option<String>,
-    after: String,
-}
-
 struct Turn {
     id: String,
     prompt: String,
@@ -267,26 +239,41 @@ async fn work(jobs: async_channel::Receiver<Job>) {
                     if files.is_empty() {
                         log::info!("[edit-log] turn {} edited no files in the transcript", turn.id);
                     }
+                    let mut by_root: Vec<(PathBuf, Vec<FileChange>)> = Vec::new();
                     for file in files {
-                        let Some(touched) =
+                        let Some((repo_root, change)) =
                             touch(&job.location, &file, job.cwd.as_deref()).await
                         else {
                             continue;
                         };
-                        paths.push(touched.repo_root.clone());
-                        let record = record_for(&job.session_id, &turn, &touched, job.at);
-                        log::info!(
-                            "[edit-log] turn {} file {} before {} after {}",
-                            turn.id,
-                            touched.path,
-                            touched.before.as_deref().unwrap_or("none"),
-                            touched.after
-                        );
-                        if touched.before.as_deref() == Some(touched.after.as_str()) {
+                        paths.push(repo_root.clone());
+                        log::info!("[edit-log] turn {} file {}", turn.id, change.path);
+                        if change.before.as_ref() == Some(&change.after) {
                             continue;
                         }
-                        if let Err(err) = append(&job.location, &record) {
-                            log::warn!("Failed to record an agent edit: {err:#}");
+                        match by_root.iter_mut().find(|(root, _)| *root == repo_root) {
+                            Some((_, changes)) => changes.push(change),
+                            None => by_root.push((repo_root, vec![change])),
+                        }
+                    }
+                    for (index, (repo_root, changes)) in by_root.iter().enumerate() {
+                        let record = trail::Turn {
+                            turn_id: match index {
+                                0 => turn.id.clone(),
+                                _ => format!("{}-{index}", turn.id),
+                            },
+                            session_id: job.session_id.clone(),
+                            agent: AGENT_CLAUDE.to_string(),
+                            prompt: turn.prompt.clone(),
+                            started: turn.started,
+                            ended: job.at,
+                            repo_root: repo_root.to_string_lossy().into_owned(),
+                            transcript_path: transcript.clone(),
+                        };
+                        let recorded = TrailStore::for_repo(&job.location, repo_root)
+                            .map(|store| store.record_turn(&record, changes));
+                        if let Some(Err(err)) = recorded {
+                            log::warn!("Failed to record an agent turn: {err:#}");
                         }
                     }
                 } else {
@@ -298,7 +285,13 @@ async fn work(jobs: async_channel::Receiver<Job>) {
     }
 }
 
-async fn touch(location: &LogLocation, file: &str, cwd: Option<&str>) -> Option<Touched> {
+/// The file's repo root and its change, for files in repos whose trail is on and within the
+/// blame size limit.
+async fn touch(
+    location: &LogLocation,
+    file: &str,
+    cwd: Option<&str>,
+) -> Option<(PathBuf, FileChange)> {
     let mut absolute = PathBuf::from(file);
     if absolute.is_relative() {
         absolute = Path::new(cwd?).join(absolute);
@@ -309,76 +302,34 @@ async fn touch(location: &LogLocation, file: &str, cwd: Option<&str>) -> Option<
         .await
         .ok()?;
     let repo_root = PathBuf::from(top.trim());
+    if !location.trail_enabled(&repo_root) {
+        return None;
+    }
     let path = absolute
         .strip_prefix(&repo_root)
         .ok()
         .map(|path| path.to_string_lossy().replace('\\', "/"))?;
-    let after = snapshot(&repo_root, &absolute).await?;
-    let before = previous_blob(location, &repo_root, &path).await;
-    Some(Touched {
-        repo_root,
-        path,
-        before,
-        after,
-    })
+    let after = std::fs::read(&absolute).ok()?;
+    if after.iter().filter(|byte| **byte == b'\n').count() > MAX_BLAME_LINES {
+        return None;
+    }
+    let before = previous_contents(location, &repo_root, &path).await;
+    Some((repo_root, FileChange { path, before, after }))
 }
 
-async fn snapshot(repo_root: &Path, file: &Path) -> Option<String> {
-    let file = file.to_str()?;
-    let sha = run_git_command(repo_root, &["hash-object", "-w", "--", file])
+/// The file as the last recorded turn left it, else as it is in HEAD.
+async fn previous_contents(location: &LogLocation, repo_root: &Path, path: &str) -> Option<Vec<u8>> {
+    let last = TrailStore::for_repo(location, repo_root).and_then(|store| {
+        let (_, file) = store.turns_for_path(repo_root, path).pop()?;
+        store.object(&file.after_hash)
+    });
+    if last.is_some() {
+        return last;
+    }
+    let head = run_git_command(repo_root, &["cat-file", "blob", &format!("HEAD:{path}")])
         .await
         .ok()?;
-    Some(sha.trim().to_string())
-}
-
-/// The blob the file had when the last recorded turn ended, else the one in HEAD.
-async fn previous_blob(location: &LogLocation, repo_root: &Path, path: &str) -> Option<String> {
-    let root = repo_root.to_string_lossy();
-    let last = location
-        .log_path(repo_root)
-        .and_then(|log| records_for(&log, &root, path).pop());
-    if let Some(last) = last {
-        return Some(last.after);
-    }
-    let sha = run_git_command(repo_root, &["rev-parse", &format!("HEAD:{path}")])
-        .await
-        .ok()?;
-    Some(sha.trim().to_string())
-}
-
-fn record_for(
-    session_id: &str,
-    turn: &Turn,
-    touched: &Touched,
-    ended: DateTime<Utc>,
-) -> EditRecord {
-    EditRecord {
-        turn_id: turn.id.clone(),
-        session_id: session_id.to_string(),
-        agent: AGENT_CLAUDE.to_string(),
-        prompt: turn.prompt.clone(),
-        started: turn.started,
-        ended,
-        repo_root: touched.repo_root.to_string_lossy().into_owned(),
-        path: touched.path.clone(),
-        before: touched.before.clone(),
-        after: touched.after.clone(),
-    }
-}
-
-fn append(location: &LogLocation, record: &EditRecord) -> anyhow::Result<()> {
-    let path = location
-        .log_path(Path::new(&record.repo_root))
-        .ok_or_else(|| anyhow::anyhow!("no edit log location"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(file, "{}", serde_json::to_string(record)?)?;
-    Ok(())
+    Some(head.into_bytes())
 }
 
 /// Files the transcript's edit-tool calls changed after `since`, without repeats, in order.
