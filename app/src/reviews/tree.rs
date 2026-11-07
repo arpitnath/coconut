@@ -162,54 +162,6 @@ fn counts(dir: &Dir, read: &HashMap<&str, bool>) -> (usize, usize) {
     (changed, done)
 }
 
-/// Subsequence match with a bonus at path boundaries; shorter paths win.
-pub fn fuzzy<'a>(query: &str, paths: &'a [String], limit: usize) -> Vec<&'a str> {
-    let query: Vec<char> = query
-        .to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let needle: String = query.iter().collect();
-    let mut scored: Vec<(f32, &str)> = Vec::new();
-    for path in paths {
-        let lower: Vec<char> = path.to_lowercase().chars().collect();
-        let mut matched = 0;
-        let mut score = 0.;
-        let mut last: Option<usize> = None;
-        for (i, c) in lower.iter().enumerate() {
-            if matched == query.len() {
-                break;
-            }
-            if *c != query[matched] {
-                continue;
-            }
-            let boundary = i == 0 || "/._-".contains(lower[i - 1]);
-            score += if boundary {
-                3.
-            } else if last.is_some_and(|last| last + 1 == i) {
-                2.
-            } else {
-                1.
-            };
-            last = Some(i);
-            matched += 1;
-        }
-        if matched < query.len() {
-            continue;
-        }
-        let lower: String = lower.into_iter().collect();
-        if lower.rsplit('/').next().is_some_and(|base| base.contains(&needle)) {
-            score += 5.;
-        }
-        scored.push((score - path.len() as f32 / 100., path));
-    }
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.into_iter().take(limit).map(|(_, path)| path).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,15 +195,5 @@ mod tests {
         assert_eq!(keys(rows), ["a/b/c/", "a/b/c/x.rs", "a/b/c/y.rs", "d/", "top.rs"]);
         let toggled: HashSet<String> = ["a/b/c/".to_string()].into_iter().collect();
         assert_eq!(keys(repo.rows(&toggled, &read)), ["a/b/c/", "d/", "top.rs"]);
-    }
-
-    #[test]
-    fn fuzzy_prefers_file_names() {
-        let paths: Vec<String> = ["src/view.rs", "src/reviews/tree.rs", "docs/overview.md"]
-            .iter()
-            .map(|p| p.to_string())
-            .collect();
-        assert_eq!(fuzzy("tree", &paths, 5), ["src/reviews/tree.rs"]);
-        assert_eq!(fuzzy("view", &paths, 5)[0], "src/view.rs");
     }
 }

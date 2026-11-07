@@ -6,18 +6,17 @@ use std::time::Duration;
 
 use pathfinder_geometry::vector::vec2f;
 use warp_editor::content::buffer::InitialBufferState;
-use warp_editor::editor::NavigationKey;
 use warp_editor::render::element::VerticalExpansionBehavior;
 use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
     Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox,
     Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Fill, Flex,
     FormattedTextElement, HighlightedHyperlink, Hoverable, MainAxisSize, MouseStateHandle,
-    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, Rect,
+    OffsetPositioning, Padding, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, Rect,
     ScrollbarWidth, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
-use warpui::keymap::FixedBinding;
+use warpui::keymap::{EditableBinding, FixedBinding};
 use warpui::platform::Cursor;
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::{
@@ -27,21 +26,24 @@ use warpui::{
 
 use super::signals;
 use super::git::{self, Auth};
-use super::palette::{Palette, PaletteRow, kbd};
 use super::store::ReviewStore;
-use super::tree::{RowKind, Tree, fuzzy};
+use super::tree::{RowKind, Tree};
 use super::{
     Chunk, LineBarProvider, LineSelection, Opened, PrRef, Review, Verdict, is_noise, log_event,
     reading_order,
 };
 use crate::appearance::Appearance;
 use crate::code::changes_view::status_color;
+use crate::code::file_tree::{ITEM_FONT_SIZE, render_tree_row};
+use crate::code::icon_from_file_path;
+use crate::ui_components::blended_colors;
+use crate::ui_components::icons::Icon;
+use crate::ui_components::item_highlight::{ImageOrIcon, ItemHighlightState};
+use crate::view_components::action_button::{ActionButtonTheme, SecondaryTheme};
+use warp_core::ui::theme::color::internal_colors;
 use crate::code::editor::view::{CodeEditorEvent, CodeEditorRenderOptions, CodeEditorView};
 use crate::code::split_diff::SplitDiffView;
-use crate::editor::{
-    EditorView, Event as EditorEvent, InteractionState, PropagateAndNoOpNavigationKeys,
-    SingleLineEditorOptions, TextOptions,
-};
+use crate::editor::InteractionState;
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view;
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
@@ -54,10 +56,18 @@ mod agent_panel;
 use agent_panel::{Ask, AskAction, AskBar};
 
 const SIDEBAR_WIDTH: f32 = 320.;
-const FONT_SIZE: f32 = 13.;
+/// The editor footer's and toolbar's font size.
+const FONT_SIZE: f32 = 12.;
+/// The Changes tool's badge font size.
 const SMALL: f32 = 11.;
-const INDENT: f32 = 14.;
+/// The editor tab strip's spacing.
+const TAB_MARGIN: f32 = 8.;
+const TAB_INTERNAL_MARGIN: f32 = 4.;
+const TAB_PADDING: f32 = 2.;
+const BUTTON_PADDING: f32 = 4.;
+const FOOTER_HEIGHT: f32 = 24.;
 const METER_WIDTH: f32 = 120.;
+const LETTER_COLUMN_WIDTH: f32 = 16.;
 const CONTEXT_LINES: usize = 3;
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const LINE_BAR_ITEMS: usize = 8;
@@ -70,16 +80,33 @@ mod lookup;
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
-    let keys = id!("ReviewView") & !id!("ReviewPalette") & !id!("ReviewTyping");
+    let keys = id!("ReviewView") & !id!("ReviewTyping");
     app.register_fixed_bindings([
         FixedBinding::new("j", ReviewAction::Move(true), keys.clone()),
         FixedBinding::new("k", ReviewAction::Move(false), keys.clone()),
         FixedBinding::new("space", ReviewAction::Hunk(true), keys.clone()),
         FixedBinding::new("shift-space", ReviewAction::Hunk(false), keys.clone()),
-        FixedBinding::new("u", ReviewAction::MarkRead, keys.clone()),
+        FixedBinding::new("u", ReviewAction::MarkRead, keys),
         FixedBinding::new("escape", ReviewAction::Escape, id!("ReviewView")),
-        FixedBinding::new("cmd-k", ReviewAction::OpenPalette, keys),
     ]);
+    let commands = [
+        ("review:mark_read", "Review: Mark read, open the next unread", ReviewAction::MarkRead),
+        ("review:next_file", "Review: Next file", ReviewAction::Move(true)),
+        ("review:previous_file", "Review: Previous file", ReviewAction::Move(false)),
+        ("review:next_change", "Review: Next change", ReviewAction::Hunk(true)),
+        ("review:skip_noise", "Review: Skip noise files", ReviewAction::SkipNoise),
+        ("review:show_unified", "Review: Show unified", ReviewAction::SetSplit(false)),
+        ("review:show_split", "Review: Show split", ReviewAction::SetSplit(true)),
+        ("review:show_whole_file", "Review: Show the whole file", ReviewAction::SetWholeFile(true)),
+        ("review:show_changes", "Review: Show the changes only", ReviewAction::SetWholeFile(false)),
+        ("review:sync", "Review: Sync with GitHub", ReviewAction::Sync),
+        ("review:description", "Review: Toggle the PR description", ReviewAction::ToggleDescription),
+        ("review:agent", "Review: Toggle the agent panel", ReviewAction::Agent),
+        ("review:doubts", "Review: Go to Doubts", ReviewAction::Tab(Tab::Doubts)),
+    ];
+    app.register_editable_bindings(commands.map(|(name, description, action)| {
+        EditableBinding::new(name, description, action).with_context_predicate(id!("ReviewView"))
+    }));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +164,6 @@ pub enum ReviewAction {
     ToggleDescription,
     Sync,
     Agent,
-    OpenPalette,
     LineBar { provider: usize, item: usize },
     CardRow(usize),
     Ask(AskAction),
@@ -164,7 +190,6 @@ struct Mice {
     description: MouseStateHandle,
     sync: MouseStateHandle,
     agent: MouseStateHandle,
-    palette: MouseStateHandle,
     prev: MouseStateHandle,
     next: MouseStateHandle,
     since: [MouseStateHandle; 2],
@@ -198,7 +223,6 @@ pub struct ReviewView {
     since: bool,
     show_description: bool,
     hunk: Option<usize>,
-    palette: Option<Palette>,
     toast: Option<String>,
     toast_timer: Option<SpawnedFutureHandle>,
     /// Actions on selected lines, added by other features.
@@ -240,7 +264,6 @@ impl ReviewView {
             since: false,
             show_description: false,
             hunk: None,
-            palette: None,
             toast: None,
             toast_timer: None,
             line_bar: vec![Box::new(lookup::Intel)],
@@ -495,11 +518,14 @@ impl ReviewView {
             me.load = None;
             let changes_only = before.is_some() && !me.split && !me.whole_file;
             let editor = ctx.add_typed_action_view(|ctx| {
-                let mut editor = CodeEditorView::new(
+                let editor = CodeEditorView::new(
                     None,
                     None,
                     CodeEditorRenderOptions::new(VerticalExpansionBehavior::FillMaxHeight),
                     ctx,
+                );
+                let mut editor = editor.with_horizontal_scrollbar_appearance(
+                    ScrollableAppearance::new(ScrollbarWidth::Auto, true),
                 );
                 editor.set_show_nav_bar(false);
                 editor.set_interaction_state(InteractionState::Selectable, ctx);
@@ -779,173 +805,18 @@ impl ReviewView {
         ctx.notify();
     }
 
-    fn open_palette(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.review.is_none() {
-            return;
-        }
-        let input = ctx.add_typed_action_view(|ctx| {
-            let appearance = Appearance::as_ref(ctx);
-            let mut editor = EditorView::single_line(
-                SingleLineEditorOptions {
-                    text: TextOptions::ui_text(Some(14.), appearance),
-                    propagate_and_no_op_vertical_navigation_keys:
-                        PropagateAndNoOpNavigationKeys::Always,
-                    ..Default::default()
-                },
-                ctx,
-            );
-            editor.set_placeholder_text("file name or action…", ctx);
-            editor
-        });
-        ctx.subscribe_to_view(&input, |me, _, event, ctx| match event {
-            EditorEvent::Edited(_) => {
-                if let Some(palette) = &mut me.palette {
-                    palette.index = 0;
-                }
-                ctx.notify();
-            }
-            EditorEvent::Escape => me.close_palette(ctx),
-            EditorEvent::Navigate(NavigationKey::Up) => me.move_palette(false, ctx),
-            EditorEvent::Navigate(NavigationKey::Down) => me.move_palette(true, ctx),
-            EditorEvent::Enter => {
-                let rows = me.palette_rows(ctx);
-                let index = me.palette.as_ref().map_or(0, |palette| palette.index);
-                if let Some(row) = rows.into_iter().nth(index) {
-                    me.handle_action(&row.action, ctx);
-                }
-            }
-            _ => {}
-        });
-        ctx.focus(&input);
-        self.palette = Some(Palette::new(input));
-        ctx.notify();
-    }
-
-    fn close_palette(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.palette.take().is_some() {
-            ctx.focus_self();
-            ctx.notify();
-        }
-    }
-
-    fn move_palette(&mut self, down: bool, ctx: &mut ViewContext<Self>) {
-        let count = self.palette_rows(ctx).len();
-        if let Some(palette) = &mut self.palette {
-            palette.index = if down {
-                (palette.index + 1).min(count.saturating_sub(1))
-            } else {
-                palette.index.saturating_sub(1)
-            };
-        }
-        ctx.notify();
-    }
-
-    fn palette_rows(&self, app: &AppContext) -> Vec<PaletteRow> {
-        let (Some(review), Some(palette)) = (&self.review, &self.palette) else {
-            return Vec::new();
+    /// Shows `path`, an absolute path inside the checkout; false for any other path.
+    pub fn open_absolute(&mut self, path: &std::path::Path, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(relative) = self
+            .review
+            .as_ref()
+            .and_then(|review| path.strip_prefix(&review.dir).ok())
+        else {
+            return false;
         };
-        let query = palette.input.as_ref(app).buffer_text(app);
-        let action = |label: String, terms: &'static str, hint, action| PaletteRow {
-            kind: "action".to_string(),
-            label,
-            sub: None,
-            hint,
-            action,
-            terms,
-        };
-        let mut actions = Vec::new();
-        let diff_shown = matches!(self.focus, Some(Focus::File(_) | Focus::Chunk { .. }));
-        if diff_shown {
-            let label = if self.shown_read() {
-                "Mark unread"
-            } else {
-                "Mark read, open the next unread"
-            };
-            actions.push(action(
-                label.to_string(),
-                "mark read unread understood",
-                Some("u"),
-                ReviewAction::MarkRead,
-            ));
-        }
-        actions.push(action("Next file".into(), "", Some("j"), ReviewAction::Move(true)));
-        actions.push(action("Previous file".into(), "", Some("k"), ReviewAction::Move(false)));
-        let split_shown = self.split && !self.whole_file;
-        actions.push(action(
-            if split_shown { "Show unified" } else { "Show split" }.into(),
-            "layout split unified side by side",
-            None,
-            ReviewAction::SetSplit(!split_shown),
-        ));
-        actions.push(action(
-            if self.whole_file {
-                "Show the changes only"
-            } else {
-                "Show the whole file"
-            }
-            .into(),
-            "scope whole file changes only",
-            None,
-            ReviewAction::SetWholeFile(!self.whole_file),
-        ));
-        actions.push(action(
-            if self.show_description {
-                "Hide the PR description"
-            } else {
-                "Show the PR description"
-            }
-            .into(),
-            "description body",
-            None,
-            ReviewAction::ToggleDescription,
-        ));
-        actions.push(action("Sync with GitHub".into(), "", None, ReviewAction::Sync));
-        actions.push(action(
-            "Show the agent panel".into(),
-            "agent claude session terminal",
-            None,
-            ReviewAction::Agent,
-        ));
-        let noise = noise_left(review);
-        if noise > 0 {
-            let plural = if noise == 1 { "" } else { "s" };
-            actions.push(action(
-                format!("Skip {noise} noise file{plural}"),
-                "",
-                None,
-                ReviewAction::SkipNoise,
-            ));
-        }
-        for tab in Tab::ALL {
-            actions.push(action(
-                format!("Go to {}", tab.label()),
-                "",
-                None,
-                ReviewAction::Tab(tab),
-            ));
-        }
-        let matches = fuzzy(&query, &self.tree, 60);
-        let (changed, other): (Vec<&str>, Vec<&str>) = matches
-            .into_iter()
-            .partition(|path| review.file(path).is_some());
-        let files = changed
-            .into_iter()
-            .chain(other)
-            .map(|path| {
-                let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-                PaletteRow {
-                    kind: review
-                        .file(path)
-                        .map_or_else(|| "file".to_string(), |file| file.status.clone()),
-                    label: name.to_string(),
-                    sub: Some(dir.to_string()),
-                    hint: None,
-                    action: ReviewAction::OpenPath(path.to_string()),
-                    terms: "",
-                }
-            })
-            .collect();
-        Palette::filter(&query, actions, files)
+        self.open_path(relative.to_string_lossy().into_owned(), ctx);
+        ctx.notify();
+        true
     }
 
     fn selection(&self, app: &AppContext) -> Option<LineSelection> {
@@ -998,9 +869,6 @@ impl TypedActionView for ReviewView {
     type Action = ReviewAction;
 
     fn handle_action(&mut self, action: &ReviewAction, ctx: &mut ViewContext<Self>) {
-        if !matches!(action, ReviewAction::OpenPalette) {
-            self.close_palette(ctx);
-        }
         match action {
             ReviewAction::Tab(tab) => self.switch_tab(*tab, ctx),
             ReviewAction::OpenPath(path) => self.open_path(path.clone(), ctx),
@@ -1065,7 +933,6 @@ impl TypedActionView for ReviewView {
             }
             ReviewAction::Agent => self.toggle_agent(ctx),
             ReviewAction::Ask(action) => self.handle_ask(action, ctx),
-            ReviewAction::OpenPalette => self.open_palette(ctx),
             ReviewAction::LineBar { provider, item } => {
                 let (Some(selection), Some(provider)) =
                     (self.selection(ctx), self.line_bar.get(*provider))
@@ -1110,7 +977,8 @@ fn mono(
         .finish()
 }
 
-/// A bordered button; `on` marks the active half of a segmented pair.
+/// The small secondary action button, as the Changes tool draws Commit's neighbours; `on` marks
+/// the active half of a segmented pair.
 fn button(
     label: Box<dyn Element>,
     on: bool,
@@ -1118,27 +986,73 @@ fn button(
     action: ReviewAction,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let theme = appearance.theme();
     Hoverable::new(mouse_state.clone(), move |state| {
         let mut container = Container::new(label)
-            .with_horizontal_padding(10.)
-            .with_vertical_padding(3.)
-            .with_border(Border::all(1.).with_border_fill(if state.is_hovered() {
-                theme.nonactive_ui_text_color()
-            } else {
-                theme.outline()
-            }))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)));
-        if on {
-            container = container.with_background(theme.background());
-        } else {
-            container = container.with_background(theme.surface_2());
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(BUTTON_PADDING)
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+        if let Some(border) = SecondaryTheme.border(appearance) {
+            container = container.with_border(Border::all(1.).with_border_fill(border));
+        }
+        if let Some(background) = SecondaryTheme.background(on || state.is_hovered(), appearance) {
+            container = container.with_background(background);
         }
         container.finish()
     })
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()
+}
+
+/// A button's label in the secondary button's text style.
+fn button_text(content: impl Into<std::borrow::Cow<'static, str>>, appearance: &Appearance) -> Box<dyn Element> {
+    Text::new_inline(content, appearance.ui_font_family(), FONT_SIZE)
+        .with_color(SecondaryTheme.text_color(false, None, appearance))
+        .with_style(Properties::default().weight(Weight::Semibold))
+        .finish()
+}
+
+/// What a sidebar row shows before its trailing marks.
+struct TreeLabel {
+    icon: ImageOrIcon,
+    is_expanded: Option<bool>,
+    depth: usize,
+    name: String,
+    /// Shown dim after the name, as the Changes tool shows a file's directory.
+    parent: Option<String>,
+    /// Read, noise, or not changed by the PR.
+    dim: bool,
+}
+
+/// Counts and badges, in the Changes tool's small badge style.
+fn small(
+    content: impl Into<std::borrow::Cow<'static, str>>,
+    color: pathfinder_color::ColorU,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    text(content, SMALL, color, appearance)
+}
+
+/// The status letter column of the Changes tool.
+fn status_letter(status: &str, appearance: &Appearance) -> Box<dyn Element> {
+    let letter = status.chars().next().unwrap_or(' ');
+    ConstrainedBox::new(
+        Align::new(
+            Text::new_inline(letter.to_string(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+                .with_color(status_color(letter, appearance))
+                .finish(),
+        )
+        .right()
+        .finish(),
+    )
+    .with_width(LETTER_COLUMN_WIDTH)
+    .finish()
+}
+
+fn file_icon(path: &str, appearance: &Appearance) -> ImageOrIcon {
+    icon_from_file_path(path, appearance)
+        .map(ImageOrIcon::Image)
+        .unwrap_or(ImageOrIcon::Icon(Icon::File))
 }
 
 fn gap(width: f32) -> Box<dyn Element> {
@@ -1148,10 +1062,11 @@ fn gap(width: f32) -> Box<dyn Element> {
 }
 
 impl ReviewView {
-    fn render_top(&self, review: &Review, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_top(&self, review: &Review, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
-        let muted = theme.nonactive_ui_text_color().into_solid();
+        let fg = blended_colors::text_main(theme, theme.background());
+        let muted = blended_colors::text_sub(theme, theme.background());
         let total = review.files.len();
         let read = review.read_files.len();
         let fraction = if total == 0 {
@@ -1179,14 +1094,6 @@ impl ReviewView {
         .with_width(METER_WIDTH)
         .with_height(4.)
         .finish();
-        let title = Text::new_inline(
-            format!("#{} {}", review.pr.number, review.title),
-            appearance.ui_font_family(),
-            FONT_SIZE + 1.,
-        )
-        .with_color(fg)
-        .with_style(Properties::default().weight(Weight::Bold))
-        .finish();
         let meta = format!(
             "{}/{} · {} · {} ← {}",
             review.pr.owner,
@@ -1195,63 +1102,44 @@ impl ReviewView {
             review.base_ref,
             short(&review.head_sha)
         );
-        let mut sync = Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(text("Sync", FONT_SIZE, fg, appearance));
-        if !review.changed_since.is_empty() {
-            sync.add_child(
-                Container::new(text(
-                    format!("{} changed", review.changed_since.len()),
-                    SMALL,
-                    muted,
-                    appearance,
-                ))
-                .with_margin_left(6.)
-                .with_horizontal_padding(5.)
-                .with_background(theme.outline())
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                .finish(),
-            );
-        }
-        let palette = Flex::row()
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(text("Open, search, actions…", FONT_SIZE, muted, appearance))
-            .with_child(gap(8.))
-            .with_child(kbd("⌘K", appearance))
-            .finish();
+        let sync = if review.changed_since.is_empty() {
+            "Sync".to_string()
+        } else {
+            format!("Sync · {} changed", review.changed_since.len())
+        };
         let row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(Expanded::new(1., Clipped::new(title).finish()).finish())
-            .with_child(gap(12.))
-            .with_child(text(meta, FONT_SIZE, muted, appearance))
-            .with_child(gap(12.))
+            .with_child(
+                Expanded::new(1., Clipped::new(text(meta, FONT_SIZE, muted, appearance)).finish())
+                    .finish(),
+            )
             .with_child(meter)
-            .with_child(gap(8.))
+            .with_child(gap(TAB_MARGIN))
             .with_child(
                 Text::new_inline(read.to_string(), appearance.ui_font_family(), FONT_SIZE)
                     .with_color(fg)
-                    .with_style(Properties::default().weight(Weight::Bold))
+                    .with_style(Properties::default().weight(Weight::Semibold))
                     .finish(),
             )
             .with_child(text(format!(" of {total} read"), FONT_SIZE, muted, appearance))
-            .with_child(gap(12.))
+            .with_child(gap(TAB_MARGIN))
             .with_child(button(
-                text("Description", FONT_SIZE, fg, appearance),
+                button_text("Description", appearance),
                 self.show_description,
                 &self.mice.description,
                 ReviewAction::ToggleDescription,
                 appearance,
             ))
-            .with_child(gap(8.))
+            .with_child(gap(TAB_INTERNAL_MARGIN))
             .with_child(button(
-                sync.finish(),
+                button_text(sync, appearance),
                 false,
                 &self.mice.sync,
                 ReviewAction::Sync,
                 appearance,
             ))
-            .with_child(gap(8.))
+            .with_child(gap(TAB_INTERNAL_MARGIN))
             .with_child(button(
                 self.agent_label(appearance),
                 self.ask_panel_open(),
@@ -1259,27 +1147,17 @@ impl ReviewView {
                 ReviewAction::Agent,
                 appearance,
             ))
-            .with_child(gap(8.))
-            .with_child(button(
-                palette,
-                false,
-                &self.mice.palette,
-                ReviewAction::OpenPalette,
-                appearance,
-            ))
             .finish();
         Container::new(row)
-            .with_horizontal_padding(14.)
-            .with_vertical_padding(8.)
-            .with_background(theme.surface_2())
+            .with_horizontal_padding(TAB_MARGIN)
+            .with_vertical_padding(TAB_PADDING)
+            .with_background(theme.background())
             .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
             .finish()
     }
 
     fn render_sidebar(&self, review: &Review, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
-        let muted = theme.nonactive_ui_text_color().into_solid();
         let mut tabs = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
         for (tab, mouse_state) in Tab::ALL.into_iter().zip(&self.mice.tabs) {
             let on = tab == self.tab;
@@ -1287,15 +1165,21 @@ impl ReviewView {
             let name = self.tab_label(tab);
             tabs.add_child(
                 Hoverable::new(mouse_state.clone(), move |state| {
-                    let color = if on || state.is_hovered() { fg } else { muted };
-                    let mut label = Container::new(text(name, FONT_SIZE, color, appearance))
-                        .with_horizontal_padding(10.)
-                        .with_vertical_padding(3.)
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)));
+                    let color = if on || state.is_hovered() {
+                        blended_colors::text_main(theme, theme.surface_1())
+                    } else {
+                        blended_colors::text_sub(theme, theme.surface_1())
+                    };
+                    let mut label = Container::new(
+                        Text::new_inline(name, appearance.ui_font_family(), appearance.ui_font_size())
+                            .with_color(color)
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .finish(),
+                    )
+                    .with_vertical_padding(TAB_PADDING + TAB_INTERNAL_MARGIN)
+                    .with_horizontal_padding(TAB_PADDING + TAB_MARGIN);
                     if on {
-                        label = label
-                            .with_background(theme.background())
-                            .with_border(Border::all(1.).with_border_fill(theme.outline()));
+                        label = label.with_background(theme.background());
                     }
                     label.finish()
                 })
@@ -1303,14 +1187,12 @@ impl ReviewView {
                 .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
                 .finish(),
             );
-            tabs.add_child(gap(4.));
         }
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(
                 Container::new(tabs.finish())
-                    .with_horizontal_padding(10.)
-                    .with_vertical_padding(8.)
+                    .with_background(theme.surface_1())
                     .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
                     .finish(),
             );
@@ -1320,7 +1202,7 @@ impl ReviewView {
             column.add_child(
                 Container::new(
                     Align::new(button(
-                        text(format!("Skip {noise} noise file{plural}"), FONT_SIZE, fg, appearance),
+                        button_text(format!("Skip {noise} noise file{plural}"), appearance),
                         false,
                         &self.mice.noise,
                         ReviewAction::SkipNoise,
@@ -1359,7 +1241,7 @@ impl ReviewView {
         );
         ConstrainedBox::new(
             Container::new(column.finish())
-                .with_background(theme.surface_2())
+                .with_background(theme.background())
                 .with_border(Border::right(1.).with_border_fill(theme.outline()))
                 .finish(),
         )
@@ -1373,9 +1255,7 @@ impl ReviewView {
 
     fn render_tree(&self, review: &Review, repo: bool, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
         let muted = theme.nonactive_ui_text_color().into_solid();
-        let dim = theme.disabled_ui_text_color().into_solid();
         let green = theme.ui_green_color();
         let (tree, toggled, prefix) = if repo {
             (&self.repo_tree, &self.toggled_repo, "r:")
@@ -1396,9 +1276,8 @@ impl ReviewView {
         };
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         for row in tree.rows(toggled, &read) {
-            let indent = 8. + row.depth as f32 * INDENT;
             let mouse_state = self.row_mouse(&format!("{prefix}{}", row.key));
-            let (line, action, is_current) = match &row.kind {
+            let element = match &row.kind {
                 RowKind::Dir {
                     name,
                     open,
@@ -1406,72 +1285,38 @@ impl ReviewView {
                     read,
                 } => {
                     let done = *changed > 0 && read == changed;
-                    let color = if done || (repo && *changed == 0) { dim } else { muted };
-                    let mut line = Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_child(
-                            ConstrainedBox::new(mono(if *open { "▾" } else { "▸" }, muted, appearance))
-                                .with_width(14.)
-                                .finish(),
-                        )
-                        .with_child(
-                            Expanded::new(
-                                1.,
-                                Clipped::new(text(name.clone(), FONT_SIZE, color, appearance))
-                                    .finish(),
-                            )
-                            .finish(),
-                        );
+                    let mut trailing = Vec::new();
                     if *changed > 0 {
                         let count = if done {
                             "✓".to_string()
                         } else {
                             (changed - read).to_string()
                         };
-                        line.add_child(mono(count, muted, appearance));
+                        trailing.push(small(count, muted, appearance));
                     }
-                    let action = ReviewAction::ToggleDir {
-                        repo,
-                        key: row.key.clone(),
-                    };
-                    (line.finish(), action, false)
+                    self.tree_row(
+                        TreeLabel {
+                            icon: ImageOrIcon::Icon(Icon::Folder),
+                            is_expanded: Some(*open),
+                            depth: row.depth,
+                            name: name.clone(),
+                            parent: None,
+                            dim: done || (repo && *changed == 0),
+                        },
+                        trailing,
+                        false,
+                        mouse_state,
+                        ReviewAction::ToggleDir {
+                            repo,
+                            key: row.key.clone(),
+                        },
+                        appearance,
+                    )
                 }
                 RowKind::File { path } => {
                     let file = review.file(path);
                     let is_read = file.is_some() && review.is_read(path);
-                    let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                    let name_color = match file {
-                        None => dim,
-                        Some(_) if is_read => dim,
-                        Some(file) if is_noise(file) => muted,
-                        Some(_) => fg,
-                    };
-                    let status = file.map(|file| file.status.clone()).unwrap_or_default();
-                    let status_fill = status
-                        .chars()
-                        .next()
-                        .map_or(muted, |letter| status_color(letter, appearance));
-                    let mut line = Flex::row()
-                        .with_main_axis_size(MainAxisSize::Max)
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_child(
-                            ConstrainedBox::new(mono(if is_read { "✓" } else { "" }, green, appearance))
-                                .with_width(14.)
-                                .finish(),
-                        )
-                        .with_child(
-                            ConstrainedBox::new(mono(status, status_fill, appearance))
-                                .with_width(14.)
-                                .finish(),
-                        )
-                        .with_child(
-                            Expanded::new(
-                                1.,
-                                Clipped::new(text(name, FONT_SIZE, name_color, appearance)).finish(),
-                            )
-                            .finish(),
-                        );
+                    let mut trailing = Vec::new();
                     if let Some(file) = file {
                         let mut badges: Vec<String> = Vec::new();
                         if review.changed_since.contains(path) {
@@ -1491,63 +1336,81 @@ impl ReviewView {
                         } else if let Some(badge) = file.kind.badge() {
                             badges.push(badge.to_string());
                         }
-                        for badge in badges {
-                            line.add_child(
-                                Container::new(
-                                    Text::new_inline(badge, appearance.ui_font_family(), 10.)
-                                        .with_color(muted)
-                                        .finish(),
-                                )
-                                .with_margin_left(4.)
-                                .with_horizontal_padding(5.)
-                                .with_background(theme.outline())
-                                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                                .finish(),
-                            );
+                        trailing.extend(badges.into_iter().map(|badge| small(badge, muted, appearance)));
+                        if is_read {
+                            trailing.push(small("✓", green, appearance));
                         }
-                        line.add_child(
-                            Container::new(mono(
-                                format!("+{}/-{}", file.adds, file.dels),
-                                muted,
-                                appearance,
-                            ))
-                            .with_margin_left(6.)
-                            .finish(),
-                        );
+                        trailing.push(small(format!("+{}/-{}", file.adds, file.dels), muted, appearance));
+                        trailing.push(status_letter(&file.status, appearance));
                     }
-                    let is_current = current == Some(path.as_str());
-                    (line.finish(), ReviewAction::OpenPath(path.clone()), is_current)
+                    self.tree_row(
+                        TreeLabel {
+                            icon: file_icon(path, appearance),
+                            is_expanded: None,
+                            depth: row.depth,
+                            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+                            parent: None,
+                            dim: file.is_none_or(|file| is_read || is_noise(file)),
+                        },
+                        trailing,
+                        current == Some(path.as_str()),
+                        mouse_state,
+                        ReviewAction::OpenPath(path.clone()),
+                        appearance,
+                    )
                 }
             };
-            column.add_child(self.render_row(line, indent, is_current, mouse_state, action, appearance));
+            column.add_child(element);
         }
         column.finish()
     }
 
-    fn render_row(
+    /// A row drawn with the editor file tree's row element.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_row(
         &self,
-        line: Box<dyn Element>,
-        indent: f32,
+        label: TreeLabel,
+        trailing: Vec<Box<dyn Element>>,
         is_current: bool,
         mouse_state: MouseStateHandle,
         action: ReviewAction,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
         Hoverable::new(mouse_state, move |state| {
-            let mut row = Container::new(line)
-                .with_padding_left(indent)
-                .with_padding_right(10.)
-                .with_vertical_padding(3.)
-                .with_border(Border::left(3.).with_border_fill(if is_current {
-                    theme.accent().into()
-                } else {
-                    Fill::None
-                }));
-            if is_current || state.is_hovered() {
-                row = row.with_background(theme.background());
+            let highlight = ItemHighlightState::new(is_current, state);
+            let theme = appearance.theme();
+            let color = if label.dim {
+                theme.disabled_ui_text_color().into_solid()
+            } else {
+                highlight.text_and_icon_color(appearance)
+            };
+            let mut name = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(label.name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+                        .with_color(color)
+                        .finish(),
+                );
+            if let Some(parent) = label.parent.filter(|parent| !parent.is_empty()) {
+                name.add_child(
+                    Container::new(
+                        Text::new_inline(parent, appearance.ui_font_family(), ITEM_FONT_SIZE - 1.)
+                            .with_color(theme.disabled_ui_text_color().into_solid())
+                            .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                );
             }
-            row.finish()
+            render_tree_row(
+                label.icon,
+                label.is_expanded,
+                label.depth,
+                Clipped::new(name.finish()).finish(),
+                trailing,
+                highlight,
+                appearance,
+            )
         })
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
@@ -1556,10 +1419,7 @@ impl ReviewView {
 
     fn render_commits(&self, review: &Review, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
         let muted = theme.nonactive_ui_text_color().into_solid();
-        let dim = theme.disabled_ui_text_color().into_solid();
-        let accent = theme.accent().into_solid();
         let green = theme.ui_green_color();
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         for commit in &review.commits {
@@ -1570,7 +1430,8 @@ impl ReviewView {
                 .collect();
             let open = mine.iter().filter(|chunk| chunk.verdict == Verdict::None).count();
             let done = !mine.is_empty() && open == 0;
-            let is_current = matches!(&self.focus, Some(Focus::Chunk { sha, .. }) if sha == &commit.sha);
+            let is_current =
+                matches!(&self.focus, Some(Focus::Chunk { sha, .. }) if sha == &commit.sha);
             let subject = format!(
                 "{}{}",
                 if commit.is_merge() { "⎇ " } else { "" },
@@ -1581,29 +1442,16 @@ impl ReviewView {
             } else {
                 format!("{open}/{}", mine.len())
             };
-            let line = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(mono(short(&commit.sha).to_string(), accent, appearance))
-                .with_child(gap(6.))
-                .with_child(
-                    Expanded::new(
-                        1.,
-                        Clipped::new(text(
-                            subject,
-                            12.,
-                            if done { dim } else if is_current { fg } else { muted },
-                            appearance,
-                        ))
-                        .finish(),
-                    )
-                    .finish(),
-                )
-                .with_child(mono(count, muted, appearance))
-                .finish();
-            column.add_child(self.render_row(
-                line,
-                12.,
+            column.add_child(self.tree_row(
+                TreeLabel {
+                    icon: ImageOrIcon::Icon(Icon::GitCommit),
+                    is_expanded: None,
+                    depth: 0,
+                    name: subject,
+                    parent: Some(short(&commit.sha).to_string()),
+                    dim: done,
+                },
+                vec![small(count, muted, appearance)],
                 is_current,
                 self.row_mouse(&format!("k:{}", commit.sha)),
                 ReviewAction::OpenCommit(commit.sha.clone()),
@@ -1612,27 +1460,23 @@ impl ReviewView {
             for chunk in mine {
                 let current = matches!(&self.focus, Some(Focus::Chunk { sha, path }) if sha == &chunk.sha && path == &chunk.path);
                 let read = chunk.verdict != Verdict::None;
-                let line = Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        ConstrainedBox::new(mono(if read { "✓" } else { "" }, green, appearance))
-                            .with_width(14.)
-                            .finish(),
-                    )
-                    .with_child(
-                        Expanded::new(
-                            1.,
-                            Clipped::new(mono(chunk.path.clone(), if read { dim } else { fg }, appearance))
-                                .finish(),
-                        )
-                        .finish(),
-                    )
-                    .with_child(mono(format!("+{}/-{}", chunk.adds, chunk.dels), muted, appearance))
-                    .finish();
-                column.add_child(self.render_row(
-                    line,
-                    26.,
+                let (parent, name) = chunk.path.rsplit_once('/').unwrap_or(("", &chunk.path));
+                let mut trailing = Vec::new();
+                if read {
+                    trailing.push(small("✓", green, appearance));
+                }
+                trailing.push(small(format!("+{}/-{}", chunk.adds, chunk.dels), muted, appearance));
+                trailing.push(status_letter(&chunk.status, appearance));
+                column.add_child(self.tree_row(
+                    TreeLabel {
+                        icon: file_icon(&chunk.path, appearance),
+                        is_expanded: None,
+                        depth: 1,
+                        name: name.to_string(),
+                        parent: Some(parent.to_string()),
+                        dim: read,
+                    },
+                    trailing,
                     current,
                     self.row_mouse(&format!("h:{}:{}", chunk.sha, chunk.path)),
                     ReviewAction::OpenChunk {
@@ -1665,7 +1509,7 @@ impl ReviewView {
         };
         if !matches!(focus, Focus::Repo(_)) {
             row.add_child(button(
-                text("‹", FONT_SIZE, fg, appearance),
+                button_text("‹", appearance),
                 false,
                 &self.mice.prev,
                 ReviewAction::Move(false),
@@ -1673,7 +1517,7 @@ impl ReviewView {
             ));
             row.add_child(gap(4.));
             row.add_child(button(
-                text("›", FONT_SIZE, fg, appearance),
+                button_text("›", appearance),
                 false,
                 &self.mice.next,
                 ReviewAction::Move(true),
@@ -1725,11 +1569,11 @@ impl ReviewView {
                            first_on: bool,
                            mice: &[MouseStateHandle; 2],
                            actions: [ReviewAction; 2]| {
-            row.add_child(gap(12.));
+            row.add_child(gap(TAB_MARGIN));
             for (index, (label, action)) in labels.into_iter().zip(actions).enumerate() {
                 let on = (index == 0) == first_on;
                 row.add_child(button(
-                    text(label, FONT_SIZE, if on { fg } else { muted }, appearance),
+                    button_text(label, appearance),
                     on,
                     &mice[index],
                     action,
@@ -1782,8 +1626,9 @@ impl ReviewView {
     fn bar_container(&self, row: Box<dyn Element>, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
         Container::new(row)
-            .with_horizontal_padding(12.)
-            .with_vertical_padding(8.)
+            .with_horizontal_padding(TAB_MARGIN)
+            .with_vertical_padding(TAB_PADDING + TAB_INTERNAL_MARGIN)
+            .with_background(theme.background())
             .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
             .finish()
     }
@@ -1791,7 +1636,6 @@ impl ReviewView {
     fn render_line_bar(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         let selection = self.selection(app)?;
         let appearance = Appearance::as_ref(app);
-        let fg = appearance.theme().active_ui_text_color().into_solid();
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
         let mut index = 0;
         for (provider_index, provider) in self.line_bar.iter().enumerate() {
@@ -1801,7 +1645,7 @@ impl ReviewView {
                 };
                 index += 1;
                 row.add_child(button(
-                    text(label, FONT_SIZE, fg, appearance),
+                    button_text(label, appearance),
                     false,
                     &mouse_state,
                     ReviewAction::LineBar {
@@ -1838,7 +1682,7 @@ impl ReviewView {
                 .collect::<Vec<_>>()
                 .join("   ");
             column.add_child(
-                Container::new(text(line, SMALL + 1., muted, appearance))
+                Container::new(text(line, FONT_SIZE, muted, appearance))
                     .with_horizontal_padding(12.)
                     .with_vertical_padding(4.)
                     .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
@@ -1912,27 +1756,34 @@ impl ReviewView {
             .finish(),
         };
         column.add_child(Expanded::new(1., diff).finish());
+        let main = blended_colors::text_main(theme, theme.background());
+        let sub = blended_colors::text_sub(theme, theme.background());
         let mut hints = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
         for (keys, label) in [
-            (&["j", "k"][..], "next / previous"),
-            (&["space"][..], "next change"),
-            (&["u"][..], "mark read"),
-            (&["⌘K"][..], "everything else"),
-            (&["esc"][..], "close"),
+            ("j k", "next / previous"),
+            ("space", "next change"),
+            ("u", "mark read"),
+            ("⌘K", "everything else"),
+            ("esc", "close"),
         ] {
-            for key in keys {
-                hints.add_child(kbd(key, appearance));
-                hints.add_child(gap(4.));
-            }
-            hints.add_child(text(label, SMALL + 1., muted, appearance));
+            hints.add_child(text(keys, FONT_SIZE, main, appearance));
+            hints.add_child(gap(4.));
+            hints.add_child(text(label, FONT_SIZE, sub, appearance));
             hints.add_child(gap(16.));
         }
         column.add_child(
-            Container::new(hints.finish())
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(6.)
-                .with_border(Border::top(1.).with_border_fill(theme.outline()))
+            Container::new(
+                ConstrainedBox::new(
+                    Container::new(hints.finish())
+                        .with_padding(Padding::uniform(4.))
+                        .finish(),
+                )
+                .with_height(FOOTER_HEIGHT)
                 .finish(),
+            )
+            .with_background(theme.background())
+            .with_border(Border::top(2.).with_border_fill(internal_colors::neutral_2(theme)))
+            .finish(),
         );
         column.finish()
     }
@@ -1945,9 +1796,6 @@ impl View for ReviewView {
 
     fn keymap_context(&self, app: &AppContext) -> warpui::keymap::Context {
         let mut context = Self::default_keymap_context();
-        if self.palette.is_some() {
-            context.set.insert("ReviewPalette");
-        }
         if self.ask_typing(app) {
             context.set.insert("ReviewTyping");
         }
@@ -1981,7 +1829,7 @@ impl View for ReviewView {
         let body = body.finish();
         let screen = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_top(review, appearance))
+            .with_child(self.render_top(review, app))
             .with_child(Expanded::new(1., body).finish())
             .finish();
         let mut stack = Stack::new().with_child(
@@ -1989,11 +1837,6 @@ impl View for ReviewView {
                 .with_background(theme.background())
                 .finish(),
         );
-        if let Some(palette) = &self.palette {
-            let rows = self.palette_rows(app);
-            let (element, position) = palette.render(&rows, self.tree.len(), appearance);
-            stack.add_positioned_overlay_child(element, position);
-        }
         if let Some(card) = self.render_hover(app) {
             stack.add_positioned_overlay_child(
                 card,

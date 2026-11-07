@@ -7,7 +7,6 @@ use std::path::PathBuf;
 pub mod doubts;
 pub mod git;
 pub mod open_modal;
-mod palette;
 pub mod signals;
 pub mod store;
 mod tree;

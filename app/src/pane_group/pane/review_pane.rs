@@ -29,6 +29,10 @@ impl ReviewPane {
             pane_configuration,
         }
     }
+
+    pub fn review_view(&self, app: &AppContext) -> ViewHandle<ReviewView> {
+        self.view.as_ref(app).child(app)
+    }
 }
 
 impl PaneContent for ReviewPane {

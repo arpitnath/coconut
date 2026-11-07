@@ -10096,7 +10096,7 @@ impl Workspace {
                 line_and_column_arg,
             } => {
                 #[cfg(feature = "local_fs")]
-                {
+                if !self.open_in_active_review(Path::new(path), ctx) {
                     // Build a LocalOrRemotePath for the file. For remote sessions
                     // the host_id comes from the active working directory.
                     let location = {

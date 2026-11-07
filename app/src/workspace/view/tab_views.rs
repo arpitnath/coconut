@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use warpui::platform::FilePickerConfiguration;
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
@@ -59,6 +59,24 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Shows `path` in the active Review view when it lies in that review's checkout.
+    pub(super) fn open_in_active_review(&self, path: &Path, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(tab) = self
+            .tabs
+            .get(self.active_tab_index)
+            .filter(|tab| tab.kind == ViewKind::Review)
+        else {
+            return false;
+        };
+        let pane_group = tab.pane_group.as_ref(ctx);
+        let review = pane_group.tab_strip_pane_ids().into_iter().find_map(|id| {
+            pane_group
+                .downcast_pane_by_id::<ReviewPane>(id)
+                .map(|pane| pane.review_view(ctx))
+        });
+        review.is_some_and(|review| review.update(ctx, |view, ctx| view.open_absolute(path, ctx)))
     }
 
     /// Adds the review of the pull request the group's project reads; false when it reads none.
