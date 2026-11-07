@@ -29,6 +29,7 @@ pub(super) fn parse(body: &str) -> Option<CLIAgentEvent> {
     let tool_input_preview = raw.tool_input.as_ref().and_then(|val| {
         val.get("command")
             .or_else(|| val.get("file_path"))
+            .or_else(|| val.get("notebook_path"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
     });

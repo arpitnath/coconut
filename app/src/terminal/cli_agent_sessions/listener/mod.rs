@@ -1,6 +1,7 @@
 use warpui::{EntityId, ModelContext, ModelHandle, SingletonEntity};
 
 use super::{CLIAgentEvent, CLIAgentSessionsModel};
+use crate::code::edit_log::{self, LogLocation};
 use crate::features::FeatureFlag;
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{
@@ -159,6 +160,15 @@ impl CLIAgentSessionHandler for Osc9FallbackSessionHandler {
     }
 }
 
+fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionListener>) {
+    if event.agent != CLIAgent::Claude {
+        return;
+    }
+    if let Some(location) = LogLocation::current(ctx) {
+        edit_log::observe(event, location, ctx);
+    }
+}
+
 /// Per-agent listener that subscribes to PTY events and forwards them to the
 /// sessions model. Stored on [`super::CLIAgentSession`] so its lifetime is
 /// tied to the session; dropping the handle cleans up the subscription.
@@ -197,6 +207,7 @@ impl CLIAgentSessionListener {
                     return;
                 };
                 if let Some(event) = me.inner.handle_event(parsed) {
+                    observe_edits(&event, ctx);
                     CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, ctx| {
                         sessions_model.update_from_event(view_id, &event, ctx);
                     });

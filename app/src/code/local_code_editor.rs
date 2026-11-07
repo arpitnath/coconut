@@ -85,7 +85,7 @@ use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::{CommitSha, DiffKind};
 use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
-use crate::code::{blame, blame_card, git_base, git_stage};
+use crate::code::{blame, blame_card, edit_log, git_base, git_stage};
 use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -709,6 +709,17 @@ impl LocalCodeEditorView {
             },
             |_, _| {},
         );
+
+        if ctx.has_singleton_model::<edit_log::EditNotifier>() {
+            ctx.subscribe_to_model(&edit_log::EditNotifier::handle(ctx), |me, _, event, ctx| {
+                let Some((repo_root, path)) = me.git_location.clone() else {
+                    return;
+                };
+                if event.paths.iter().any(|touched| touched.starts_with(&repo_root)) {
+                    me.refresh_blame(repo_root, path, ctx);
+                }
+            });
+        }
 
         // Re-lint after a typing pause.
         let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
@@ -2792,10 +2803,12 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.blame_request.take() {
             previous.abort();
         }
+        let edit_log = edit_log::LogLocation::current(ctx)
+            .and_then(|location| location.log_path(&repo_root));
         let handle = ctx.spawn(
             async move {
                 let remote = blame::remote_url(&repo_root).await;
-                (blame::load(&repo_root, &path).await, remote)
+                (blame::load(&repo_root, &path, edit_log.as_deref()).await, remote)
             },
             |me, (loaded, remote), ctx| {
                 me.blame_request = None;
@@ -2859,9 +2872,16 @@ impl LocalCodeEditorView {
             end.size(),
         );
         let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 60);
+        let is_agent = annotation.as_deref().is_some_and(blame::Annotation::is_agent);
         let mut overlays = vec![
             Anchored::new(
-                blame_card::render_inline(text, max_width, self.blame_text_mouse.clone(), app),
+                blame_card::render_inline(
+                    text,
+                    is_agent,
+                    max_width,
+                    self.blame_text_mouse.clone(),
+                    app,
+                ),
                 anchor,
                 AnchoredPlacement::RightOf,
             )
@@ -2873,12 +2893,16 @@ impl LocalCodeEditorView {
             .iter()
             .any(|mouse| mouse.lock().ok().is_some_and(|state| state.is_hovered()));
         if let (true, Some(annotation)) = (hovered, annotation) {
-            let url = self
-                .blame_remote
-                .as_ref()
-                .map(|remote| format!("{remote}/commit/{}", annotation.sha()));
+            let url = self.blame_remote.as_ref().zip(annotation.sha()).map(
+                |(remote, sha)| format!("{remote}/commit/{sha}"),
+            );
+            let (title, detail) = match annotation.session_label() {
+                Some(label) => (label, Some(annotation.summary.clone())),
+                None => (annotation.short_sha().unwrap_or_default().to_string(), None),
+            };
             let tip = blame_card::render_tooltip(
-                annotation.short_sha(),
+                &title,
+                detail.as_deref(),
                 url,
                 self.blame_tip_mouse.clone(),
                 app,
