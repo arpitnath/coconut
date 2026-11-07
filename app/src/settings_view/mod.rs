@@ -151,7 +151,6 @@ pub(super) fn render_beta_chip(appearance: &Appearance) -> Box<dyn Element> {
 pub enum SettingsViewEvent {
     Pane(PaneEvent),
     StartResize,
-    LaunchNetworkLogging,
     ShowToast {
         message: String,
         flavor: ToastFlavor,

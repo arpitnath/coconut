@@ -7,9 +7,6 @@ cfg_if::cfg_if! {
 }
 
 pub mod agents_panel_view;
-pub mod network_log;
-pub mod network_log_pane_manager;
-pub mod network_log_view;
 pub mod process_monitor;
 pub mod process_panel_manager;
 pub mod process_panel_view;

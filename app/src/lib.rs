@@ -111,7 +111,6 @@ use repo_metadata::{
 #[cfg(feature = "local_fs")]
 use settings::import::model::ImportedConfigModel;
 use settings_view::pane_manager::SettingsPaneManager;
-use system::network_log_pane_manager::NetworkLogPaneManager;
 use system::process_panel_manager::ProcessPanelManager;
 use terminal::general_settings::GeneralSettings;
 use terminal::keys_settings::KeysSettings;
@@ -152,7 +151,6 @@ use warp_errors::{report_error, report_if_error};
 #[cfg(feature = "local_fs")]
 use warp_files::FileModel;
 use warp_logging::{LogDestination, LogFrontend};
-use crate::system::network_log::NetworkLogModel;
 use warpui::integration::TestDriver;
 use warpui::modals::{AlertDialogWithCallbacks, AppModalCallback};
 use warpui::platform::TerminationMode;
@@ -867,8 +865,6 @@ pub(crate) fn initialize_app(
         ctx.set_zoom_factor(WindowSettings::as_ref(ctx).zoom_level.as_zoom_factor());
     }
 
-    ctx.add_singleton_model(|_ctx| NetworkLogModel::default());
-
     ctx.add_singleton_model(|_ctx| GPUState::new());
 
     PrivacySettings::register_singleton(ctx);
@@ -953,7 +949,6 @@ pub(crate) fn initialize_app(
     App::record_last_active_timestamp();
 
     ctx.add_singleton_model(|_| SettingsPaneManager::new());
-    ctx.add_singleton_model(|_| NetworkLogPaneManager::default());
     ctx.add_singleton_model(|_| ProcessPanelManager::default());
 
     #[cfg(target_os = "macos")]
