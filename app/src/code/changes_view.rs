@@ -531,6 +531,7 @@ impl ChangesView {
     ) -> Box<dyn Element> {
         let rows = section.rows(group);
         let count = rows.len();
+        let by_agents = rows.iter().filter(|row| row.agent.is_some()).count();
         let title = group.title();
         let index = Group::ALL.iter().position(|g| *g == group).unwrap_or_default();
         let (mouse_state, button_states) = &section.header_states[index];
@@ -583,6 +584,21 @@ impl ChangesView {
             .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
             .finish();
             right.add_child(Container::new(badge).with_margin_left(4.).finish());
+            if by_agents > 0 {
+                right.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            format!("\u{b7} {by_agents} by agents"),
+                            appearance.ui_font_family(),
+                            BADGE_FONT_SIZE,
+                        )
+                        .with_color(theme.disabled_ui_text_color().into())
+                        .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                );
+            }
             Container::new(
                 Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
