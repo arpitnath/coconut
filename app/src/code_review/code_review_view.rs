@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
+use instant::Instant;
 use itertools::Itertools;
 #[cfg(feature = "local_fs")]
 use num_traits::SaturatingSub;
@@ -2608,6 +2609,7 @@ impl CodeReviewView {
             return;
         };
 
+        let started = Instant::now();
         let lazy = self.lazy_editors(ctx);
         let mut previous = match self
             .active_repo
@@ -2709,6 +2711,12 @@ impl CodeReviewView {
         }
         self.pr_after_load(ctx);
 
+        log::debug!(
+            "[perf] review invalidate_all {:?} ({} files, {} editors mounted)",
+            started.elapsed(),
+            diff_data.files.len(),
+            self.mounted_editor_count()
+        );
         ctx.notify();
     }
 
@@ -2821,7 +2829,8 @@ impl CodeReviewView {
         indices: impl IntoIterator<Item = usize>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let mut mounted = false;
+        let started = Instant::now();
+        let mut mounted = 0;
         for index in indices {
             let Some(CodeReviewViewState::Loaded(state)) = self.state_mut() else {
                 return;
@@ -2840,11 +2849,27 @@ impl CodeReviewView {
             }
             self.viewported_list_state
                 .invalidate_height_for_index(index);
-            mounted = true;
+            mounted += 1;
         }
-        if mounted {
+        if mounted > 0 {
             self.update_editor_comment_markers(ctx);
             ctx.notify();
+            log::debug!(
+                "[perf] review mounted {mounted} editors in {:?} ({} mounted in total)",
+                started.elapsed(),
+                self.mounted_editor_count()
+            );
+        }
+    }
+
+    fn mounted_editor_count(&self) -> usize {
+        match self.state() {
+            CodeReviewViewState::Loaded(state) => state
+                .file_states
+                .values()
+                .filter(|file| file.editor_state.is_some())
+                .count(),
+            _ => 0,
         }
     }
 
@@ -4579,15 +4604,21 @@ impl CodeReviewView {
     ) -> Box<dyn Element> {
         let view = self.handle.clone();
         let rows = move |range: Range<usize>, app: &AppContext| {
+            let started = Instant::now();
             let rows: Vec<_> = match view.upgrade(app) {
                 Some(view) => {
                     let me = view.as_ref(app);
                     range
+                        .clone()
                         .filter_map(|index| me.render_file_sidebar_item(index, app))
                         .collect()
                 }
                 None => Vec::new(),
             };
+            log::debug!(
+                "[perf] review sidebar rows {range:?} built {:?}",
+                started.elapsed()
+            );
             rows.into_iter()
         };
         let list = UniformList::new(
