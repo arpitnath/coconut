@@ -1122,6 +1122,7 @@ pub(crate) fn initialize_app(
 
     ctx.add_singleton_model(crate::projects::ProjectsModel::new);
     ctx.add_singleton_model(|_| crate::code::edit_log::EditNotifier);
+    ctx.add_singleton_model(crate::code::session_names::SessionNames::new);
 
     ctx.add_singleton_model(move |_| History::new(command_history));
 
