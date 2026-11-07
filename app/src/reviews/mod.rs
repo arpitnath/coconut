@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
 
+pub mod doubts;
 pub mod git;
 mod palette;
 pub mod store;

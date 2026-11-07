@@ -95,6 +95,27 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    review_doubts (pr, id) {
+        pr -> Text,
+        id -> Text,
+        path -> Text,
+        line_start -> Integer,
+        line_end -> Integer,
+        question -> Text,
+        snippet -> Text,
+        answer -> Text,
+        session_id -> Nullable<Text>,
+        marker -> Text,
+        title -> Text,
+        done -> Bool,
+        resolved -> Bool,
+        seen -> Bool,
+        head_sha -> Text,
+        at -> TimestamptzSqlite,
+    }
+}
+
 diesel::joinable!(turn_files -> turns (turn_id));
 
 diesel::allow_tables_to_appear_in_same_query!(turns, turn_files, objects);

@@ -1,0 +1,70 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use super::*;
+use crate::reviews::Review;
+
+fn pr() -> PrRef {
+    PrRef::parse("https://github.com/o/r/pull/7").unwrap()
+}
+
+fn doubt() -> Doubt {
+    Doubt::new(
+        "src/a.rs".to_string(),
+        (3, 5),
+        " why? ".to_string(),
+        "let a = 1;".to_string(),
+        "0123456789abcdef".to_string(),
+    )
+}
+
+#[test]
+fn composes_the_message_with_the_marker() {
+    let d = doubt();
+    assert_eq!(d.place(), "src/a.rs:3-5");
+    assert_eq!(place("x", 4, 4), "x:4");
+    assert_eq!(
+        d.message(&pr()),
+        format!(
+            "Review comment on src/a.rs:3-5 (PR #7 o/r, head 0123456) {}\n```\nlet a = 1;\n```\nwhy?",
+            d.marker
+        )
+    );
+    assert_eq!(base36(0), "0");
+    assert_eq!(base36(36 * 36 + 35), "10z");
+}
+
+#[test]
+fn store_keeps_doubts_per_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ReviewStore::at(&dir.path().join("trail.sqlite")).unwrap();
+    let review = Review {
+        pr: pr(),
+        title: String::new(),
+        author: String::new(),
+        body: String::new(),
+        base_ref: "main".to_string(),
+        head_sha: "h".to_string(),
+        base_sha: "b".to_string(),
+        prev_head_sha: None,
+        dir: PathBuf::new(),
+        commits: Vec::new(),
+        chunks: Vec::new(),
+        files: Vec::new(),
+        read_files: HashMap::new(),
+        changed_since: HashSet::new(),
+        signals: HashMap::new(),
+    };
+    store.save(&review).unwrap();
+    let mut d = doubt();
+    store.save_doubt(&review.pr, &d).unwrap();
+    d.answer = "because".to_string();
+    d.done = true;
+    store.save_doubt(&review.pr, &d).unwrap();
+    let loaded = store.doubts(&review.pr);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].answer, "because");
+    assert_eq!(loaded[0].id, d.id);
+    store.save(&review).unwrap();
+    assert_eq!(store.doubts(&review.pr).len(), 1);
+}
