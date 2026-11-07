@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use string_offset::CharOffset;
 use warp_editor::render::model::LineCount;
 use warpui::elements::{
     Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
@@ -2009,6 +2010,53 @@ impl CodeReviewView {
             &format!("mark:{path}"),
             text(label, appearance.ui_font_size(), color, appearance),
             PrAction::MarkFile(path.to_string()),
+            appearance,
+        ))
+    }
+
+    /// "change i/n" on the file at the top of the viewport (i is the last hunk that has reached
+    /// the top), "n changes" on the others.
+    pub(super) fn render_pr_change_label(
+        &self,
+        path: &str,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Option<Box<dyn Element>> {
+        self.pr.as_ref()?;
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return None;
+        };
+        let (index, _, file) = state.file_states.get_full(path)?;
+        let count = file.file_diff.hunks.len();
+        if count == 0 {
+            return None;
+        }
+        let label = if index == self.viewported_list_state.get_scroll_index() {
+            let top = self.viewported_list_state.get_scroll_offset().as_f32();
+            let editor = file.editor_state.as_ref()?.editor.as_ref(app).editor();
+            let reached = file
+                .file_diff
+                .hunks
+                .iter()
+                .filter(|hunk| {
+                    let line = LineCount::from(hunk.new_start_line.max(1) - 1);
+                    let location = EditorLineLocation::Current {
+                        line_number: line,
+                        line_range: line..LineCount::from(hunk.new_start_line.max(1)),
+                    };
+                    let (start, _) = editor.read(app, |view, ctx| view.line_location_to_offsets(&location, ctx));
+                    self.get_match_character_bounds(index, start, start + CharOffset::from(1), app)
+                        .is_some_and(|(y, _)| y.as_f32() <= top + 1.)
+                })
+                .count();
+            format!("change {}/{count}", reached.max(1))
+        } else {
+            format!("{count} changes")
+        };
+        Some(text(
+            label,
+            SMALL + 1.,
+            appearance.theme().nonactive_ui_text_color().into_solid(),
             appearance,
         ))
     }

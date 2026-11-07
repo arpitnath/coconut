@@ -2063,7 +2063,7 @@ impl CodeReviewView {
         _editor_index: usize,
         _start_offset: CharOffset,
         _end_offset: CharOffset,
-        _ctx: &ViewContext<Self>,
+        _ctx: &AppContext,
     ) -> Option<(Pixels, Pixels)> {
         unreachable!("get_match_character_bounds should not run on wasm");
     }
@@ -2074,7 +2074,7 @@ impl CodeReviewView {
         editor_index: usize,
         start_offset: CharOffset,
         end_offset: CharOffset,
-        ctx: &ViewContext<Self>,
+        ctx: &AppContext,
     ) -> Option<(Pixels, Pixels)> {
         let CodeReviewViewState::Loaded(state) = self.state() else {
             return None;
@@ -4870,6 +4870,9 @@ impl CodeReviewView {
             );
         }
 
+        if let Some(label) = self.render_pr_change_label(&file.file_diff.file_path, appearance, app) {
+            right_row.add_child(Container::new(label).with_margin_left(8.).finish());
+        }
         if let Some(mark) = self.render_pr_mark_button(&file.file_diff.file_path, appearance) {
             right_row.add_child(
                 EventHandler::new(Container::new(mark).with_margin_left(4.).finish())
