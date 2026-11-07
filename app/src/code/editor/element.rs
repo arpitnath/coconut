@@ -317,6 +317,8 @@ pub struct EditorWrapperState {
     comment_mouse_state: MouseStateHandle,
     /// The gutter's width from the last layout, for callers positioning things over the code.
     gutter_width: Mutex<f32>,
+    /// The line a drag from a comment "+" started on and the line it is over now.
+    comment_drag: Mutex<Option<(EditorLineLocation, EditorLineLocation)>>,
 }
 
 impl EditorWrapperState {
@@ -1160,6 +1162,7 @@ impl<V: EditorView> EditorWrapper<V> {
         gutter_element_height: f32,
         on_click_action: Option<CodeEditorViewAction>,
         shift_action: Option<CodeEditorViewAction>,
+        drag_line: Option<EditorLineLocation>,
         appearance: &Appearance,
         gutter_button: &dyn GutterButton,
     ) -> Box<dyn Element> {
@@ -1231,6 +1234,15 @@ impl<V: EditorView> EditorWrapper<V> {
                 let action = on_click_action.clone();
                 button = button.on_click(move |event, _app, _position| {
                     event.dispatch_typed_action(action.clone());
+                });
+            }
+
+            if let Some(line) = drag_line {
+                let state = self.state_handle.clone();
+                button = button.on_mouse_down_with_modifiers(move |_, _, _, modifiers| {
+                    if !modifiers.shift {
+                        *state.comment_drag.lock() = Some((line.clone(), line.clone()));
+                    }
                 });
             }
         }
@@ -1374,6 +1386,7 @@ impl<V: EditorView> EditorWrapper<V> {
         appearance: &Appearance,
         comment_button: &CommentButton,
     ) -> Box<dyn Element> {
+        let attached = attached_comment.is_some();
         let (on_click_action, comment_button, mouse_state) = if self
             .comment_box
             .as_ref()
@@ -1408,12 +1421,14 @@ impl<V: EditorView> EditorWrapper<V> {
         };
         let shift_action = (self.extend_comment_ranges && self.comment_box.is_some())
             .then(|| CodeEditorViewAction::ExtendCommentRange { line: line.clone() });
+        let drag_line = (self.extend_comment_ranges && !attached).then(|| line.clone());
 
         self.render_gutter_button(
             mouse_state,
             gutter_element_height,
             on_click_action,
             shift_action,
+            drag_line,
             appearance,
             &comment_button,
         )
@@ -1818,6 +1833,27 @@ impl<V: EditorView> Element for EditorWrapper<V> {
 
             ctx.scene.stop_layer();
 
+            if let Some((start, end)) = self.state_handle.comment_drag.lock().as_ref()
+                && !start.is_same_line(end)
+            {
+                let row = |line: &EditorLineLocation| {
+                    gutter_elements
+                        .iter()
+                        .find(|element| element.line == *line)
+                        .map(|element| (element.offset.as_f32(), element.height))
+                };
+                if let (Some(a), Some(b)) = (row(start), row(end)) {
+                    let top = a.0.min(b.0);
+                    let bottom = (a.0 + a.1).max(b.0 + b.1);
+                    ctx.scene
+                        .draw_rect_without_hit_recording(RectF::new(
+                            origin + vec2f(0., top),
+                            vec2f(wrapper_size.x(), bottom - top),
+                        ))
+                        .with_background(Appearance::as_ref(app).theme().accent_overlay());
+                }
+            }
+
             if FeatureFlag::InlineCodeReview.is_enabled()
                 && let Some(comment_box) = &mut self.comment_box
                 && let Some((offset, height)) = inline_comment_gutter_element
@@ -1907,6 +1943,39 @@ impl<V: EditorView> Element for EditorWrapper<V> {
                     gutter_handled = true;
                 }
             }
+        }
+
+        match event.raw_event() {
+            Event::LeftMouseDragged { position, .. } => {
+                let over = self
+                    .gutter_element_range_containing_position(*position, true)
+                    .and_then(|range| match range {
+                        GutterRange::DiffHunk { line, .. } => line.line_number().map(|_| line),
+                        GutterRange::HiddenSection { .. } => None,
+                    });
+                let mut drag = self.state_handle.comment_drag.lock();
+                if let (Some((_, current)), Some(over)) = (drag.as_mut(), over)
+                    && *current != over
+                {
+                    *current = over;
+                    ctx.notify();
+                }
+            }
+            Event::LeftMouseUp { .. } => {
+                let drag = self.state_handle.comment_drag.lock().take();
+                if let Some((start, end)) = drag
+                    && !start.is_same_line(&end)
+                {
+                    ctx.dispatch_typed_action(CodeEditorViewAction::NewCommentOnLine {
+                        line: start,
+                    });
+                    ctx.dispatch_typed_action(CodeEditorViewAction::ExtendCommentRange {
+                        line: end,
+                    });
+                    ctx.notify();
+                }
+            }
+            _ => {}
         }
 
         // Handle mouse events for hover state and clicks
