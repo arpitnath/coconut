@@ -781,7 +781,6 @@ impl<P: BackingView> View for PaneHeader<P> {
                 self.pane_configuration.clone(),
                 clickable_stack,
                 self.mouse_state_handles.draggable_state.clone(),
-                app,
             )
         } else {
             clickable_stack
@@ -964,7 +963,6 @@ pub fn render_pane_header_draggable<P: BackingView>(
     pane_configuration: ModelHandle<PaneConfiguration>,
     element: Box<dyn Element>,
     draggable_state: DraggableState,
-    app: &AppContext,
 ) -> Box<dyn Element> {
     Draggable::new(draggable_state, element)
         .with_drag_bounds_callback(|_, window_size| Some(RectF::new(Vector2F::zero(), window_size)))
@@ -1080,10 +1078,9 @@ pub fn render_pane_header_draggable<P: BackingView>(
                 })
             }
         })
-        .with_alternate_drag_element(render_draggable_placeholder_element(
-            pane_configuration,
-            app,
-        ))
+        .with_alternate_drag_element_builder(move |app| {
+            render_draggable_placeholder_element(pane_configuration.clone(), app)
+        })
         .finish()
 }
 
