@@ -1,7 +1,5 @@
 //! Tracks open process panels across windows so that we show at most one per
 //! window and can focus the existing one when reopened.
-//!
-//! Mirrors [`crate::system::network_log_pane_manager::NetworkLogPaneManager`].
 use std::collections::HashMap;
 
 use warpui::{Entity, SingletonEntity, WindowId};

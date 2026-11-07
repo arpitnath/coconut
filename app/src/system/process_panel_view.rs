@@ -1,6 +1,6 @@
 //! A compact, read-only side pane listing this app's process tree, refreshed once a second while
 //! open. The full-width table lives in [`crate::system::process_monitor_view`]; this pane is the
-//! glance-while-working surface. Modelled on [`crate::system::network_log_view::NetworkLogView`].
+//! glance-while-working surface.
 use std::time::Duration;
 
 use warp_editor::content::buffer::InitialBufferState;

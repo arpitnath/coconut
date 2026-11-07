@@ -548,9 +548,6 @@ pub enum WorkspaceAction {
     },
     /// Opens the settings.toml file in a code editor pane.
     OpenSettingsFile,
-    /// Opens (or focuses) the in-app network log pane as a right-split of the
-    /// active pane group. Gated on `ContextFlag::NetworkLogConsole`.
-    OpenNetworkLogPane,
     /// Opens the live process panel as a right-split of the active pane group.
     OpenProcessPanel,
     /// Shows or hides the full-width process monitor in place of the active tab's content.
@@ -774,7 +771,6 @@ impl WorkspaceAction {
             | TabConfigSidecarEditConfig { .. }
             | TabConfigSidecarRemoveConfig { .. }
             | OpenSettingsFile
-            | OpenNetworkLogPane
             | OpenProcessPanel
             | ToggleProcessMonitor
             | OpenAgentsPanel
