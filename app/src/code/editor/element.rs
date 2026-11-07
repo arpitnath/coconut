@@ -700,11 +700,15 @@ impl<V: EditorView> EditorWrapper<V> {
             let Some(entry) = blame.lines.get(line_number.as_usize()) else {
                 continue;
             };
-            let group = entry.as_deref().map(|annotation| annotation.sha());
+            let group = entry.as_deref().map(blame::Annotation::group_key);
             let starts_group = previous != Some(group);
             previous = Some(group);
             let text = starts_group.then(|| {
-                let mut color = color;
+                let mut color = if entry.as_deref().is_some_and(blame::Annotation::is_agent) {
+                    ColorU::from(theme.terminal_colors().normal.green)
+                } else {
+                    color
+                };
                 color.a = (color.a as f32 * (0.35 + 0.65 * blame.fade(entry.as_deref()))) as u8;
                 let mut text = ConstrainedBox::new(
                     Text::new_inline(

@@ -56,3 +56,46 @@ fn newest_is_brightest_and_oldest_dimmest() {
     let middle = age_fade(now - Duration::days(30), newest, oldest, now);
     assert!(middle > 0. && middle < 1.);
 }
+
+fn turn(before: &str, after: &str, id: &str) -> super::Turn {
+    super::Turn {
+        annotation: std::sync::Arc::new(super::Annotation {
+            author: "claude".to_string(),
+            time: Utc.timestamp_opt(1_700_000_000, 0).unwrap(),
+            summary: "p".to_string(),
+            source: super::AnnotationSource::Session {
+                session_id: "s".to_string(),
+                agent: "claude".to_string(),
+                prompt: "p".to_string(),
+                turn_id: id.to_string(),
+            },
+        }),
+        before: before.to_string(),
+        after: after.to_string(),
+    }
+}
+
+#[test]
+fn developer_edit_inside_an_agent_hunk_flips_only_that_line() {
+    let (layer, text) = super::agent_layer(&[turn("a\n", "a\nb\nc\n", "t1")]);
+    let agent_view = remap(&layer, &text, "a\nB\nc\n");
+    let git = vec![None, None, None];
+    let merged = super::lay_under(git, &agent_view);
+    assert!(merged[0].is_none());
+    assert!(merged[1].is_none());
+    assert!(merged[2].as_ref().unwrap().is_agent());
+}
+
+#[test]
+fn later_turns_win_and_committed_lines_stay_git() {
+    let (layer, text) = super::agent_layer(&[
+        turn("a\n", "a\nb\n", "t1"),
+        turn("a\nb\n", "a\nb\nc\n", "t2"),
+    ]);
+    assert_eq!(layer[1].as_ref().unwrap().group_key(), "t1");
+    assert_eq!(layer[2].as_ref().unwrap().group_key(), "t2");
+    let committed = parse_porcelain(&porcelain());
+    let merged = super::lay_under(committed.clone(), &layer);
+    assert!(std::sync::Arc::ptr_eq(merged[0].as_ref().unwrap(), committed[0].as_ref().unwrap()));
+    assert_eq!(text, "a\nb\nc\n");
+}

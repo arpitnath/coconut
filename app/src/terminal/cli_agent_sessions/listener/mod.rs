@@ -3,7 +3,6 @@ use warpui::{EntityId, ModelContext, ModelHandle, SingletonEntity};
 use super::{CLIAgentEvent, CLIAgentSessionsModel};
 use crate::code::edit_log::{self, LogLocation};
 use crate::features::FeatureFlag;
-use crate::projects::ProjectsModel;
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{
     CLIAgentEventPayload, CLIAgentEventSource, CLIAgentEventType, parse_event,
@@ -162,19 +161,12 @@ impl CLIAgentSessionHandler for Osc9FallbackSessionHandler {
 }
 
 fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionListener>) {
-    if event.agent != CLIAgent::Claude || !ctx.has_singleton_model::<ProjectsModel>() {
+    if event.agent != CLIAgent::Claude {
         return;
     }
-    let projects = ProjectsModel::as_ref(ctx);
-    let location = LogLocation {
-        config_dir: ProjectsModel::config_dir(ctx),
-        projects: projects
-            .projects_by_last_opened()
-            .into_iter()
-            .map(|(id, config)| (id.as_str().to_string(), config.canonical_roots().to_vec()))
-            .collect(),
-    };
-    edit_log::observe(event, location);
+    if let Some(location) = LogLocation::current(ctx) {
+        edit_log::observe(event, location);
+    }
 }
 
 /// Per-agent listener that subscribes to PTY events and forwards them to the

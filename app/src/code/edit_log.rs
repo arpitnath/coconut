@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use warp_util::git::run_git_command;
 
-use crate::projects::root_for_path;
+use warpui::{AppContext, SingletonEntity};
+
+use crate::projects::{ProjectsModel, root_for_path};
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{CLIAgentEvent, CLIAgentEventType};
 
@@ -63,6 +65,21 @@ pub struct LogLocation {
 }
 
 impl LogLocation {
+    /// `None` before the projects model exists.
+    pub fn current(ctx: &AppContext) -> Option<Self> {
+        if !ctx.has_singleton_model::<ProjectsModel>() {
+            return None;
+        }
+        let projects = ProjectsModel::as_ref(ctx).projects_by_last_opened();
+        Some(Self {
+            config_dir: ProjectsModel::config_dir(ctx),
+            projects: projects
+                .into_iter()
+                .map(|(id, config)| (id.as_str().to_string(), config.canonical_roots().to_vec()))
+                .collect(),
+        })
+    }
+
     pub fn log_path(&self, repo_root: &Path) -> Option<PathBuf> {
         let project = self
             .projects

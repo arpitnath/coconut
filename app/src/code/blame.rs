@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use similar::{ChangeTag, TextDiff};
 use warp_util::git::run_git_command;
 
+use super::edit_log::{EditRecord, records_for};
 use crate::projects::format_last_opened;
 
 #[cfg(test)]
@@ -20,7 +21,16 @@ pub const MAX_BLAME_LINES: usize = 20_000;
 /// Where an annotation came from. Other sources can be added beside git.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnnotationSource {
-    Git { sha: String },
+    Git {
+        sha: String,
+    },
+    /// An uncommitted line an agent turn wrote; `Annotation::summary` is the turn's prompt.
+    Session {
+        session_id: String,
+        agent: String,
+        prompt: String,
+        turn_id: String,
+    },
 }
 
 /// Who last touched a line, when, and why.
@@ -33,16 +43,125 @@ pub struct Annotation {
 }
 
 impl Annotation {
-    pub fn sha(&self) -> &str {
+    pub fn sha(&self) -> Option<&str> {
         match &self.source {
-            AnnotationSource::Git { sha } => sha,
+            AnnotationSource::Git { sha } => Some(sha),
+            AnnotationSource::Session { .. } => None,
         }
     }
 
-    pub fn short_sha(&self) -> &str {
-        let sha = self.sha();
-        sha.get(..7).unwrap_or(sha)
+    pub fn short_sha(&self) -> Option<&str> {
+        self.sha().map(|sha| sha.get(..7).unwrap_or(sha))
     }
+
+    pub fn is_agent(&self) -> bool {
+        matches!(self.source, AnnotationSource::Session { .. })
+    }
+
+    /// Lines with the same key belong to one commit or one agent turn.
+    pub fn group_key(&self) -> &str {
+        match &self.source {
+            AnnotationSource::Git { sha } => sha,
+            AnnotationSource::Session { turn_id, .. } => turn_id,
+        }
+    }
+
+    /// "claude · session 1a2b3c4d".
+    pub fn session_label(&self) -> Option<String> {
+        match &self.source {
+            AnnotationSource::Session {
+                session_id, agent, ..
+            } => Some(format!(
+                "{agent} · session {}",
+                session_id.get(..8).unwrap_or(session_id)
+            )),
+            AnnotationSource::Git { .. } => None,
+        }
+    }
+}
+
+/// One agent turn's change to a file.
+pub struct Turn {
+    pub annotation: Arc<Annotation>,
+    pub before: String,
+    pub after: String,
+}
+
+/// How many of a file's newest turns are read, to bound the git calls.
+const MAX_TURNS: usize = 20;
+
+fn turn_annotation(record: &EditRecord) -> Arc<Annotation> {
+    Arc::new(Annotation {
+        author: record.agent.clone(),
+        time: record.ended,
+        summary: record.prompt.clone(),
+        source: AnnotationSource::Session {
+            session_id: record.session_id.clone(),
+            agent: record.agent.clone(),
+            prompt: record.prompt.clone(),
+            turn_id: record.turn_id.clone(),
+        },
+    })
+}
+
+async fn blob_text(repo_root: &Path, blob: Option<&str>) -> Option<String> {
+    match blob {
+        Some(blob) => run_git_command(repo_root, &["cat-file", "-p", blob]).await.ok(),
+        None => Some(String::new()),
+    }
+}
+
+async fn load_turns(repo_root: &Path, path: &str, log: &Path) -> Vec<Turn> {
+    let root = dunce::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let mut records = records_for(log, &root.to_string_lossy(), path);
+    records.drain(..records.len().saturating_sub(MAX_TURNS));
+    let mut turns = Vec::new();
+    for record in &records {
+        let (Some(before), Some(after)) = (
+            blob_text(&root, record.before.as_deref()).await,
+            blob_text(&root, Some(&record.after)).await,
+        ) else {
+            continue;
+        };
+        turns.push(Turn {
+            annotation: turn_annotation(record),
+            before,
+            after,
+        });
+    }
+    turns
+}
+
+/// The lines each turn added that later turns kept, as annotations over the last turn's text.
+pub fn agent_layer(turns: &[Turn]) -> (LineAnnotations, String) {
+    let mut layer = LineAnnotations::new();
+    let mut text = String::new();
+    for turn in turns {
+        let carried = remap(&layer, &text, &turn.before);
+        layer = Vec::new();
+        for change in TextDiff::from_lines(&turn.before, &turn.after).iter_all_changes() {
+            match change.tag() {
+                ChangeTag::Equal => layer.push(
+                    change
+                        .old_index()
+                        .and_then(|index| carried.get(index).cloned())
+                        .flatten(),
+                ),
+                ChangeTag::Insert => layer.push(Some(turn.annotation.clone())),
+                ChangeTag::Delete => {}
+            }
+        }
+        text.clone_from(&turn.after);
+    }
+    (layer, text)
+}
+
+/// Git's annotations, with an agent's wherever git has no commit for the line.
+pub fn lay_under(git: LineAnnotations, agent: &LineAnnotations) -> LineAnnotations {
+    git.into_iter()
+        .enumerate()
+        .map(|(index, line)| line.or_else(|| agent.get(index).cloned().flatten()))
+        .collect()
 }
 
 /// One entry per line; `None` is a line git has no commit for yet.
@@ -97,7 +216,7 @@ pub struct FileBlame {
 
 /// Blames `path` (repo-relative) as it is on disk. `None` for files git doesn't track and for
 /// files over [`MAX_BLAME_LINES`].
-pub async fn load(repo_root: &Path, path: &str) -> Option<FileBlame> {
+pub async fn load(repo_root: &Path, path: &str, edit_log: Option<&Path>) -> Option<FileBlame> {
     let text = std::fs::read_to_string(repo_root.join(path)).ok()?;
     if text.lines().count() > MAX_BLAME_LINES {
         return None;
@@ -105,10 +224,15 @@ pub async fn load(repo_root: &Path, path: &str) -> Option<FileBlame> {
     let output = run_git_command(repo_root, &["blame", "--porcelain", "--", path])
         .await
         .ok()?;
-    Some(FileBlame {
-        lines: parse_porcelain(&output),
-        text,
-    })
+    let mut lines = parse_porcelain(&output);
+    if let Some(log) = edit_log {
+        let turns = load_turns(repo_root, path, log).await;
+        if !turns.is_empty() {
+            let (layer, layer_text) = agent_layer(&turns);
+            lines = lay_under(lines, &remap(&layer, &layer_text, &text));
+        }
+    }
+    Some(FileBlame { lines, text })
 }
 
 /// The full message of a commit.
@@ -222,7 +346,7 @@ pub fn remap(saved: &LineAnnotations, saved_text: &str, current: &str) -> LineAn
     mapped
 }
 
-pub const UNCOMMITTED: &str = "Not committed yet";
+pub const UNCOMMITTED: &str = "You, uncommitted";
 
 /// "Arpit, 2 days ago · fix url parsing", with the summary cut to fit `max_chars`.
 pub fn inline_text(annotation: Option<&Annotation>, now: DateTime<Utc>, max_chars: usize) -> String {
