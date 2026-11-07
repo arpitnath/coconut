@@ -649,6 +649,10 @@ impl LeftPanelView {
         #[cfg(feature = "local_fs")]
         self.set_changes_roots(&pane_group, &local_directories, ctx);
         let active_file_model = pane_group.as_ref(ctx).active_file_model().clone();
+        #[cfg(feature = "local_fs")]
+        self.changes_view.update(ctx, |view, ctx| {
+            view.set_active_file_model(active_file_model.clone(), ctx)
+        });
         #[cfg(not(target_family = "wasm"))]
         self.outline_panel.update(ctx, |outline, ctx| {
             outline.set_active_file_model(active_file_model.clone(), ctx);

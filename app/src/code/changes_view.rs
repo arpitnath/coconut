@@ -25,6 +25,7 @@ use warpui::{
 
 use crate::appearance::Appearance;
 use crate::code::editor_management::DiffKind;
+use crate::code::active_file::ActiveFileModel;
 use crate::code::edit_log::EditNotifier;
 use crate::code::git_stage::{self, Discard};
 use crate::projects::root_for_path;
@@ -148,6 +149,7 @@ pub enum ChangesEvent {
 pub struct ChangesView {
     roots: Vec<PathBuf>,
     models: Vec<ModelHandle<GitRepoStatusModel>>,
+    active_file_model: Option<ModelHandle<ActiveFileModel>>,
     sections: Vec<RootChanges>,
     generation: u64,
     scroll_state: ClippedScrollStateHandle,
@@ -201,6 +203,7 @@ impl ChangesView {
         let mut view = Self {
             roots: Vec::new(),
             models: Vec::new(),
+            active_file_model: None,
             sections: Vec::new(),
             generation: 0,
             scroll_state: Default::default(),
@@ -274,9 +277,34 @@ impl ChangesView {
         ctx.notify();
     }
 
+    pub fn set_active_file_model(
+        &mut self,
+        model: ModelHandle<ActiveFileModel>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.active_file_model.as_ref().map(|m| m.id()) == Some(model.id()) {
+            return;
+        }
+        ctx.subscribe_to_model(&model, |_, _, _, ctx| ctx.notify());
+        self.active_file_model = Some(model);
+        ctx.notify();
+    }
+
+    /// The section holding the active editor's file, else the first.
+    fn commit_section(&self, app: &AppContext) -> Option<&RootChanges> {
+        let roots: Vec<PathBuf> = self.sections.iter().map(|s| s.root.clone()).collect();
+        let index = self
+            .active_file_model
+            .as_ref()
+            .and_then(|model| model.as_ref(app).active_file()?.to_local_path())
+            .and_then(|path| root_for_path(&roots, path))
+            .unwrap_or(0);
+        self.sections.get(index)
+    }
+
     fn commit(&mut self, push: bool, ctx: &mut ViewContext<Self>) {
         let message = self.message_editor.as_ref(ctx).buffer_text(ctx);
-        let Some(root) = self.sections.first().map(|section| section.root.clone()) else {
+        let Some(root) = self.commit_section(ctx).map(|section| section.root.clone()) else {
             return;
         };
         if message.trim().is_empty() || self.running.is_some() {
@@ -634,14 +662,9 @@ impl View for ChangesView {
                 continue;
             }
             if multi_root {
-                let name = section
-                    .root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| section.root.display().to_string());
                 column.add_child(
                     Container::new(
-                        Text::new_inline(name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+                        Text::new_inline(root_name(&section.root),appearance.ui_font_family(), ITEM_FONT_SIZE)
                             .with_color(theme.foreground().into())
                             .with_style(Properties::default().weight(Weight::Bold))
                             .finish(),
@@ -663,9 +686,11 @@ impl View for ChangesView {
             }
         }
 
-        let Some(first) = self.sections.first() else {
+        let Some(target) = self.commit_section(app) else {
             return Empty::new().finish();
         };
+        let root_name = multi_root.then(|| root_name(&target.root));
+        let branch = target.branch.as_deref();
 
         let body = if self.total_count() == 0 {
             Align::new(
@@ -691,7 +716,7 @@ impl View for ChangesView {
         Container::new(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(self.render_commit_box(first.branch.as_deref(), app))
+                .with_child(self.render_commit_box(branch, root_name, app))
                 .with_child(Expanded::new(1., body).finish())
                 .finish(),
         )
@@ -702,7 +727,12 @@ impl View for ChangesView {
 }
 
 impl ChangesView {
-    fn render_commit_box(&self, branch: Option<&str>, app: &AppContext) -> Box<dyn Element> {
+    fn render_commit_box(
+        &self,
+        branch: Option<&str>,
+        root_name: Option<String>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let dim = theme.disabled_ui_text_color();
@@ -754,7 +784,10 @@ impl ChangesView {
                         )
                         .with_child(
                             Text::new_inline(
-                                branch.to_string(),
+                                match root_name {
+                                    Some(name) => format!("{branch} \u{b7} {name}"),
+                                    None => branch.to_string(),
+                                },
                                 appearance.ui_font_family(),
                                 BADGE_FONT_SIZE,
                             )
@@ -976,6 +1009,12 @@ fn render_row_button(
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()
+}
+
+fn root_name(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.display().to_string())
 }
 
 /// VS Code's colours for the status letters.
