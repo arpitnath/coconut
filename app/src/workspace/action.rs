@@ -211,6 +211,11 @@ pub enum WorkspaceAction {
     AddTerminalTab {
         hide_homepage: bool,
     },
+    /// Opens a terminal tab in `dir`, in the active tab's group, with `input` typed but not run.
+    AddTerminalTabIn {
+        dir: std::path::PathBuf,
+        input: String,
+    },
     AddTabWithShell {
         shell: AvailableShell,
     },
@@ -626,6 +631,7 @@ impl WorkspaceAction {
             | ToggleTabGroupColor { .. }
             | AddDefaultTab
             | AddTerminalTab { .. }
+            | AddTerminalTabIn { .. }
             | AddTabWithShell { .. }
             | AddGetStartedTab
             | AddDockerSandboxTab

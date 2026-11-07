@@ -101,6 +101,10 @@ impl ReviewStore {
         })
     }
 
+    pub(super) fn trail(&self) -> &TrailStore {
+        &self.trail
+    }
+
     pub fn load(&self, pr: &PrRef) -> Option<Review> {
         let key = pr.key();
         let conn = &mut *self.trail.conn();

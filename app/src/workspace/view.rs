@@ -15636,8 +15636,17 @@ impl TypedActionView for Workspace {
                 );
                 ctx.notify();
             }
+            AddTerminalTabIn { dir, input } => {
+                self.next_tab_directory = Some(dir.clone());
+                match self.tabs.get(self.active_tab_index).and_then(|tab| tab.group_id) {
+                    Some(group_id) => self.new_tab_in_group(group_id, ctx),
+                    None => self.add_terminal_tab(false, ctx),
+                }
+                self.next_tab_directory = None;
+                self.insert_in_input(input, true, false, ctx);
+            }
             AddTabWithShell { shell } => self.add_tab_with_shell(shell.clone(), ctx),
-            AddGetStartedTab => self.add_get_started_tab(ctx),
+            AddGetStartedTab =>self.add_get_started_tab(ctx),
             AddDockerSandboxTab => self.add_docker_sandbox_tab(ctx),
             OpenNewSessionMenu { anchor } => self.open_new_session_dropdown_menu(*anchor, ctx),
             ToggleTabConfigsMenu => self.toggle_tab_configs_menu(ctx),

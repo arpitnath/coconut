@@ -49,6 +49,10 @@ use crate::projects::ProjectsModel;
 #[cfg(feature = "local_tty")]
 use crate::terminal::local_shell::LocalShellState;
 
+#[path = "agent_panel.rs"]
+mod agent_panel;
+use agent_panel::{Ask, AskAction, AskBar};
+
 const SIDEBAR_WIDTH: f32 = 320.;
 const FONT_SIZE: f32 = 13.;
 const SMALL: f32 = 11.;
@@ -66,7 +70,7 @@ mod lookup;
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
-    let keys = id!("ReviewView") & !id!("ReviewPalette");
+    let keys = id!("ReviewView") & !id!("ReviewPalette") & !id!("ReviewTyping");
     app.register_fixed_bindings([
         FixedBinding::new("j", ReviewAction::Move(true), keys.clone()),
         FixedBinding::new("k", ReviewAction::Move(false), keys.clone()),
@@ -136,6 +140,7 @@ pub enum ReviewAction {
     OpenPalette,
     LineBar { provider: usize, item: usize },
     CardRow(usize),
+    Ask(AskAction),
     Escape,
 }
 
@@ -201,6 +206,7 @@ pub struct ReviewView {
     card: Option<lookup::Card>,
     pending_line: Option<usize>,
     hover: hover::HoverState,
+    ask: Ask,
     mice: Mice,
     sidebar_scroll: ClippedScrollStateHandle,
     description_scroll: ClippedScrollStateHandle,
@@ -241,6 +247,7 @@ impl ReviewView {
             card: None,
             pending_line: None,
             hover: Default::default(),
+            ask: Ask::new(ctx),
             mice: Mice {
                 line_bar: (0..LINE_BAR_ITEMS).map(|_| Default::default()).collect(),
                 ..Default::default()
@@ -250,6 +257,8 @@ impl ReviewView {
             pane_configuration,
             focus_handle: None,
         };
+        view.line_bar.push(Box::new(AskBar));
+        view.load_doubts();
         view.open(false, ctx);
         view
     }
@@ -516,6 +525,7 @@ impl ReviewView {
                 editor,
                 split,
             });
+            me.after_shown(ctx);
             ctx.notify();
         }));
         ctx.notify();
@@ -1036,7 +1046,8 @@ impl TypedActionView for ReviewView {
                     self.open(true, ctx);
                 }
             }
-            ReviewAction::Agent => {}
+            ReviewAction::Agent => self.toggle_agent(ctx),
+            ReviewAction::Ask(action) => self.handle_ask(action, ctx),
             ReviewAction::OpenPalette => self.open_palette(ctx),
             ReviewAction::LineBar { provider, item } => {
                 let (Some(selection), Some(provider)) =
@@ -1225,8 +1236,8 @@ impl ReviewView {
             ))
             .with_child(gap(8.))
             .with_child(button(
-                text("Agent", FONT_SIZE, fg, appearance),
-                false,
+                self.agent_label(appearance),
+                self.ask_panel_open(),
                 &self.mice.agent,
                 ReviewAction::Agent,
                 appearance,
@@ -1256,10 +1267,11 @@ impl ReviewView {
         for (tab, mouse_state) in Tab::ALL.into_iter().zip(&self.mice.tabs) {
             let on = tab == self.tab;
             let action = ReviewAction::Tab(tab);
+            let name = self.tab_label(tab);
             tabs.add_child(
                 Hoverable::new(mouse_state.clone(), move |state| {
                     let color = if on || state.is_hovered() { fg } else { muted };
-                    let mut label = Container::new(text(tab.label(), FONT_SIZE, color, appearance))
+                    let mut label = Container::new(text(name, FONT_SIZE, color, appearance))
                         .with_horizontal_padding(10.)
                         .with_vertical_padding(3.)
                         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)));
@@ -1309,14 +1321,7 @@ impl ReviewView {
             Tab::Changes => self.render_tree(review, false, appearance),
             Tab::Repo => self.render_tree(review, true, appearance),
             Tab::Commits => self.render_commits(review, appearance),
-            Tab::Doubts => Container::new(text(
-                "no doubts yet: click a line, then Ask a doubt",
-                FONT_SIZE,
-                muted,
-                appearance,
-            ))
-            .with_uniform_padding(12.)
-            .finish(),
+            Tab::Doubts => self.render_doubts(appearance),
         };
         column.add_child(
             Expanded::new(
@@ -1823,11 +1828,16 @@ impl ReviewView {
                     .finish(),
             );
         }
-        if let Some(line_bar) = self.render_line_bar(app) {
+        if let Some(composer) = self.render_composer(app) {
+            column.add_child(composer);
+        } else if let Some(line_bar) = self.render_line_bar(app) {
             column.add_child(line_bar);
         }
         if let Some(card) = self.render_card(app) {
             column.add_child(card);
+        }
+        if let Some(answers) = self.render_answers(app) {
+            column.add_child(answers);
         }
         if self.show_description {
             let body = if review.body.trim().is_empty() {
@@ -1916,10 +1926,13 @@ impl View for ReviewView {
         "ReviewView"
     }
 
-    fn keymap_context(&self, _: &AppContext) -> warpui::keymap::Context {
+    fn keymap_context(&self, app: &AppContext) -> warpui::keymap::Context {
         let mut context = Self::default_keymap_context();
         if self.palette.is_some() {
             context.set.insert("ReviewPalette");
+        }
+        if self.ask_typing(app) {
+            context.set.insert("ReviewTyping");
         }
         context
     }
@@ -1941,11 +1954,14 @@ impl View for ReviewView {
                 .with_background(theme.background())
                 .finish();
         };
-        let body = Flex::row()
+        let mut body = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(self.render_sidebar(review, appearance))
-            .with_child(Expanded::new(1., self.render_main(review, app)).finish())
-            .finish();
+            .with_child(Expanded::new(1., self.render_main(review, app)).finish());
+        if let Some(panel) = self.render_agent_panel(app) {
+            body.add_child(panel);
+        }
+        let body = body.finish();
         let screen = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(self.render_top(review, appearance))
