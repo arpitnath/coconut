@@ -434,23 +434,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "080e9890a082662b09c1ad45f567faeeb47f22b5fb23895fbe1e651e718e25ca"
 
 [[package]]
-name = "app-installation-detection"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "axum-extra",
- "command",
- "nix 0.26.4",
- "tokio",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "win32job",
-]
-
-[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13250,7 +13233,6 @@ dependencies = [
  "aho-corasick",
  "alphanumeric-sort",
  "anyhow",
- "app-installation-detection",
  "arrayvec",
  "asset_cache",
  "asset_macro",
@@ -13486,7 +13468,6 @@ dependencies = [
  "warp-command-signatures",
  "warp-workflows",
  "warp_assets",
- "warp_channel_config",
  "warp_cli",
  "warp_completer",
  "warp_core",
@@ -13580,15 +13561,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "warp_channel_config"
-version = "0.0.0"
-dependencies = [
- "command",
- "serde_json",
- "warp_core",
-]
-
-[[package]]
 name = "warp_cli"
 version = "0.0.0"
 dependencies = [
@@ -13665,7 +13637,6 @@ dependencies = [
  "lazy_static",
  "line-ending",
  "log",
- "mockito",
  "objc2-foundation 0.3.2",
  "parking_lot",
  "pin-project",
@@ -13798,15 +13769,8 @@ dependencies = [
 name = "warp_isolation_platform"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "command",
  "log",
  "serde",
- "serde_json",
- "serial_test",
- "thiserror 2.0.17",
  "warp_core",
 ]
 

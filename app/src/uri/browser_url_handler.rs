@@ -1,8 +1,6 @@
 use url::Url;
 use warp_errors::report_error;
 
-use super::browser_url_resolution::resolve_browser_url;
-
 const DEFAULT_TITLE: &str = "Coconut";
 
 pub fn update_browser_url(url: Option<Url>, force_redirect: bool) {
@@ -10,7 +8,12 @@ pub fn update_browser_url(url: Option<Url>, force_redirect: bool) {
     if url.is_none() && current_url.is_none() {
         report_error!("Failed to get the base url");
     }
-    let new_url = resolve_browser_url(current_url, url, force_redirect);
+    let new_url = url.or_else(|| {
+        let mut base = current_url?;
+        base.set_path("/app");
+        base.set_query(None);
+        Some(base)
+    });
 
     if let Some(unwrapped_url) = new_url.and_then(safe_browser_navigation_url) {
         let window = gloo::utils::window();

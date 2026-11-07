@@ -1,6 +1,10 @@
 mod config;
 mod state;
 
+#[cfg(test)]
+#[path = "network_silence_tests.rs"]
+mod network_silence_tests;
+
 use std::fmt;
 
 pub use config::*;
@@ -20,15 +24,6 @@ impl Channel {
     pub fn is_dogfood(&self) -> bool {
         match self {
             Channel::Integration | Channel::Coconut => false,
-        }
-    }
-
-    /// Whether this channel honors the `--server-root-url` / `--ws-server-url` /
-    /// `--session-sharing-server-url` flags (and their `WARP_*` env-var equivalents).
-    pub fn allows_server_url_overrides(&self) -> bool {
-        match self {
-            Channel::Integration => true,
-            Channel::Coconut => false,
         }
     }
 

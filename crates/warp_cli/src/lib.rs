@@ -64,31 +64,6 @@ pub struct RemoteServerIdentityArgs {
 #[command(name = "coconut")]
 #[clap(subcommand_precedence_over_arg = true)]
 pub struct Args {
-    /// API key for server authentication.
-    #[arg(
-        long = "api-key",
-        env = "WARP_API_KEY",
-        hide = true,
-        hide_env_values = true
-    )]
-    api_key: Option<String>,
-
-    /// Override the server root URL.
-    #[arg(long = "server-root-url", hide = true, env = "WARP_SERVER_ROOT_URL")]
-    server_root_url: Option<String>,
-
-    /// Override the websocket server URL.
-    #[arg(long = "ws-server-url", hide = true, env = "WARP_WS_SERVER_URL")]
-    ws_server_url: Option<String>,
-
-    /// Override the session sharing server URL.
-    #[arg(
-        long = "session-sharing-server-url",
-        hide = true,
-        env = "WARP_SESSION_SHARING_SERVER_URL"
-    )]
-    session_sharing_server_url: Option<String>,
-
     #[command(subcommand)]
     command: Option<Command>,
 
@@ -157,23 +132,6 @@ impl Args {
     /// Extract the main Warp application args.
     pub fn into_app_args(self) -> AppArgs {
         self.args
-    }
-
-    /// Returns the API key if provided.
-    pub fn api_key(&self) -> Option<&String> {
-        self.api_key.as_ref()
-    }
-
-    pub fn server_root_url(&self) -> Option<&str> {
-        self.server_root_url.as_deref()
-    }
-
-    pub fn ws_server_url(&self) -> Option<&str> {
-        self.ws_server_url.as_deref()
-    }
-
-    pub fn session_sharing_server_url(&self) -> Option<&str> {
-        self.session_sharing_server_url.as_deref()
     }
 }
 

@@ -579,14 +579,11 @@ pub fn install_script(staging_tarball_path: Option<&str>) -> String {
         .replace("{staging_tarball_path}", staging_tarball_path.unwrap_or(""))
 }
 
-/// Construct the download URL from the server root URL.
-///
-/// For example, given `https://app.warp.dev`, returns
-/// `https://app.warp.dev/download/cli`.
+/// Where the remote daemon tarball is fetched from when installing it on an SSH host.
+pub const REMOTE_SERVER_DOWNLOAD_URL: &str = "https://app.warp.dev/download/cli";
+
 fn download_url() -> String {
-    let base = ChannelState::server_root_url();
-    let base = base.trim_end_matches('/');
-    format!("{base}/download/cli")
+    REMOTE_SERVER_DOWNLOAD_URL.to_owned()
 }
 
 /// Maps the client's [`Channel`] to the server's download channel parameter.
