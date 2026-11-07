@@ -4505,7 +4505,7 @@ impl CodeReviewView {
             .with_margin_right(4.)
             .finish(),
         );
-        for tag in tags {
+        for &tag in tags {
             file_and_directory.add_child(
                 Container::new(
                     Text::new(

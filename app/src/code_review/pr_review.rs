@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
@@ -183,6 +184,52 @@ enum ThreadItem<'a> {
     Note(&'a Entry),
 }
 
+/// What the sidebar shows per file, for the review and base on screen.
+#[derive(Default)]
+struct Marks {
+    read: HashSet<String>,
+    /// Kind badge, `ws`, and signal glyphs.
+    tags: HashMap<String, Vec<&'static str>>,
+    noise_left: usize,
+}
+
+impl Marks {
+    fn new(review: &Review, base: &Base) -> Self {
+        let read = match base {
+            Base::Commit { sha, .. } => review
+                .chunks
+                .iter()
+                .filter(|c| &c.sha == sha && c.verdict != Verdict::None)
+                .map(|c| c.path.clone())
+                .collect(),
+            Base::Pr | Base::Since => review.read_files.keys().cloned().collect(),
+        };
+        let mut tags: HashMap<String, Vec<&'static str>> = HashMap::new();
+        for file in &review.files {
+            let file_tags = tags.entry(file.path.clone()).or_default();
+            file_tags.extend(file.kind.badge());
+            if file.ws_only {
+                file_tags.push("ws");
+            }
+        }
+        for (path, found) in &review.signals {
+            tags.entry(path.clone())
+                .or_default()
+                .extend(found.iter().filter_map(|signal| signals::glyph(&signal.kind)));
+        }
+        let noise_left = review
+            .files
+            .iter()
+            .filter(|file| is_noise(file) && !review.is_read(&file.path))
+            .count();
+        Self {
+            read,
+            tags,
+            noise_left,
+        }
+    }
+}
+
 pub(super) struct PrReview {
     pr: PrRef,
     store: Option<ReviewStore>,
@@ -210,16 +257,28 @@ pub(super) struct PrReview {
     outbox: Vec<Outgoing>,
     /// Terminals handed a doubt that the user has not submitted yet.
     pasted: HashSet<EntityId>,
-    mice: RefCell<HashMap<String, MouseStateHandle>>,
+    marks: Marks,
+    mice: RefCell<HashMap<u64, MouseStateHandle>>,
 }
 
 impl PrReview {
-    fn mouse(&self, key: &str) -> MouseStateHandle {
+    // ponytail: hashed keys, a collision shares one hover state between two controls.
+    fn mouse(&self, key: &[&str]) -> MouseStateHandle {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
         self.mice
             .borrow_mut()
-            .entry(key.to_string())
+            .entry(hasher.finish())
             .or_default()
             .clone()
+    }
+
+    fn refresh_marks(&mut self) {
+        self.marks = self
+            .review
+            .as_ref()
+            .map(|review| Marks::new(review, &self.base))
+            .unwrap_or_default();
     }
 
     fn queued(&self, id: &str) -> bool {
@@ -293,7 +352,7 @@ impl PrReview {
                 .collect()
         });
         let shown = |path: &str| in_commit.as_ref().is_none_or(|paths| paths.contains(path));
-        let doubt = |id: &str| self.doubts.iter().find(|d| d.id == id);
+        let ids: HashSet<&str> = self.doubts.iter().map(|d| d.id.as_str()).collect();
         let mut items: Vec<(DateTime<Utc>, ThreadItem<'_>)> = self
             .doubts
             .iter()
@@ -305,8 +364,8 @@ impl PrReview {
                 self.entries
                     .iter()
                     .filter(|e| shown(&e.path))
-                    .filter(|e| doubt(&e.entry_id).is_none())
-                    .filter(|e| e.reply_to.as_deref().and_then(doubt).is_none())
+                    .filter(|e| !ids.contains(e.entry_id.as_str()))
+                    .filter(|e| !e.reply_to.as_deref().is_some_and(|id| ids.contains(id)))
                     .map(|e| (e.created, ThreadItem::Note(e))),
             );
         }
@@ -316,53 +375,12 @@ impl PrReview {
 
     /// Whether `path` reads as done in what the panel shows.
     fn is_read(&self, path: &str) -> bool {
-        let Some(review) = &self.review else {
-            return false;
-        };
-        match &self.base {
-            Base::Commit { sha, .. } => review
-                .chunks
-                .iter()
-                .any(|c| &c.sha == sha && c.path == path && c.verdict != Verdict::None),
-            Base::Pr | Base::Since => review.is_read(path),
-        }
-    }
-
-    /// The sidebar's tags for a file: kind badge, `ws`, and signal glyphs.
-    fn tags(&self, path: &str) -> Vec<&'static str> {
-        let Some(review) = &self.review else {
-            return Vec::new();
-        };
-        let mut tags = Vec::new();
-        if let Some(file) = review.file(path) {
-            tags.extend(file.kind.badge());
-            if file.ws_only {
-                tags.push("ws");
-            }
-        }
-        if let Some(found) = review.signals.get(path) {
-            tags.extend(
-                found
-                    .iter()
-                    .filter_map(|signal| signals::glyph(&signal.kind)),
-            );
-        }
-        tags
-    }
-
-    fn noise_left(&self) -> usize {
-        self.review.as_ref().map_or(0, |review| {
-            review
-                .files
-                .iter()
-                .filter(|file| is_noise(file) && !review.is_read(&file.path))
-                .count()
-        })
+        self.marks.read.contains(path)
     }
 
     fn pill(
         &self,
-        key: &str,
+        key: &[&str],
         label: Box<dyn Element>,
         action: PrAction,
         appearance: &Appearance,
@@ -388,7 +406,7 @@ impl PrReview {
 
     fn row(
         &self,
-        key: &str,
+        key: &[&str],
         child: Box<dyn Element>,
         action: PrAction,
         appearance: &Appearance,
@@ -494,6 +512,7 @@ impl CodeReviewView {
             thread: ThreadFilter::default(),
             outbox: Vec::new(),
             pasted: HashSet::new(),
+            marks: Marks::default(),
             mice: Default::default(),
         }));
         self.file_sidebar_expanded = true;
@@ -664,9 +683,10 @@ impl CodeReviewView {
                 (sha.clone(), parent)
             }
         };
+        let (dir, auth) = (review.dir.clone(), pr.auth.clone());
         pr.base = base;
         pr.hunk = None;
-        let (dir, auth) = (review.dir.clone(), pr.auth.clone());
+        pr.refresh_marks();
         ctx.spawn(
             async move { git::git(&dir, &["checkout", "--quiet", "--detach", &rev], &auth).await },
             move |me, result, ctx| {
@@ -962,6 +982,7 @@ impl CodeReviewView {
         {
             log::warn!("Failed to save a review verdict: {err:#}");
         }
+        pr.refresh_marks();
         count
     }
 
@@ -1486,7 +1507,7 @@ impl CodeReviewView {
             .with_child(Container::new(meter).with_margin_right(6.).finish());
         if pr.description.is_some() {
             right.add_child(pr.pill(
-                "description",
+                &["description"],
                 text("Description", size, fg, appearance),
                 PrAction::ToggleDescription,
                 appearance,
@@ -1494,7 +1515,7 @@ impl CodeReviewView {
         }
         let sync = if pr.syncing { "Syncing…" } else { "Sync" };
         right.add_child(pr.pill(
-            "sync",
+            &["sync"],
             text(sync, size, fg, appearance),
             PrAction::Sync,
             appearance,
@@ -1502,7 +1523,7 @@ impl CodeReviewView {
         let changed = review.changed_since.len();
         if changed > 0 && review.prev_head_sha.is_some() {
             right.add_child(pr.pill(
-                "since",
+                &["since"],
                 text(
                     format!("{changed} changed"),
                     size,
@@ -1520,7 +1541,7 @@ impl CodeReviewView {
             "Agent".to_string()
         };
         right.add_child(pr.pill(
-            "agent",
+            &["agent"],
             text(agent, size, fg, appearance),
             PrAction::Thread(true),
             appearance,
@@ -1596,7 +1617,7 @@ impl CodeReviewView {
                 (
                     format!("Commit {} {subject}", short(sha)),
                     Some(pr.pill(
-                        "banner-mark-commit",
+                        &["banner-mark-commit"],
                         text("Mark commit read", size, fg, appearance),
                         PrAction::MarkCommit(sha.clone()),
                         appearance,
@@ -1613,7 +1634,7 @@ impl CodeReviewView {
             row.add_child(extra);
         }
         row.add_child(pr.pill(
-            "banner-back",
+            &["banner-back"],
             text("Back to the PR", size, fg, appearance),
             PrAction::BackToPr,
             appearance,
@@ -1630,9 +1651,10 @@ impl CodeReviewView {
     }
 
     /// The sidebar's dim state and tags for a changed file.
-    pub(super) fn pr_file_marks(&self, path: &str) -> Option<(bool, Vec<&'static str>)> {
+    pub(super) fn pr_file_marks(&self, path: &str) -> Option<(bool, &[&'static str])> {
         let pr = self.pr.as_ref()?;
-        Some((pr.is_read(path), pr.tags(path)))
+        let tags = pr.marks.tags.get(path).map_or(&[][..], Vec::as_slice);
+        Some((pr.is_read(path), tags))
     }
 
     /// The tabs over the sidebar, and the Commits or Doubts list in place of the files.
@@ -1669,8 +1691,8 @@ impl CodeReviewView {
         ] {
             let color = if tab == Some(pr.tab) { fg } else { muted };
             tabs.add_child(pr.row(
-                &format!("tab:{label}"),
-                text(label, size, color, appearance),
+                &["tab", &label],
+                text(label.clone(), size, color, appearance),
                 action,
                 appearance,
             ));
@@ -1684,7 +1706,7 @@ impl CodeReviewView {
             );
         match pr.tab {
             PrTab::Files => {
-                let noise = pr.noise_left();
+                let noise = pr.marks.noise_left;
                 let mut counts = Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_cross_axis_alignment(CrossAxisAlignment::Center)
@@ -1706,7 +1728,7 @@ impl CodeReviewView {
                     );
                 if noise > 0 {
                     counts.add_child(pr.pill(
-                        "skip-noise",
+                        &["skip-noise"],
                         text(format!("Skip noise {noise}"), SMALL + 1., fg, appearance),
                         PrAction::SkipNoise,
                         appearance,
@@ -1785,7 +1807,7 @@ impl CodeReviewView {
                 ))
                 .finish();
             column.add_child(pr.row(
-                &format!("commit:{}", commit.sha),
+                &["commit", &commit.sha],
                 row,
                 PrAction::ToggleCommit(commit.sha.clone()),
                 appearance,
@@ -1818,7 +1840,7 @@ impl CodeReviewView {
                     ))
                     .finish();
                 let mut entry = Container::new(pr.row(
-                    &format!("chunk:{}:{}", chunk.sha, chunk.path),
+                    &["chunk", &chunk.sha, &chunk.path],
                     row,
                     PrAction::OpenCommitFile {
                         sha: chunk.sha.clone(),
@@ -1841,7 +1863,7 @@ impl CodeReviewView {
             };
             column.add_child(
                 Container::new(pr.pill(
-                    &format!("mark-commit:{}", commit.sha),
+                    &["mark-commit", &commit.sha],
                     text(label, SMALL + 1., fg, appearance),
                     PrAction::MarkCommit(commit.sha.clone()),
                     appearance,
@@ -1868,7 +1890,7 @@ impl CodeReviewView {
             ("Mark read", theme.active_ui_text_color().into_solid())
         };
         Some(pr.pill(
-            &format!("mark:{path}"),
+            &["mark", path],
             text(label, appearance.ui_font_size(), color, appearance),
             PrAction::MarkFile(path.to_string()),
             appearance,
@@ -1989,13 +2011,13 @@ impl CodeReviewView {
         let state = if fresh { "new answer" } else { pr.state(doubt) };
         let title = format!("you → {} · {} · {state}", doubt.title, when(doubt.at));
         let click = HeaderClickHandler {
-            mouse_state: pr.mouse(&format!("{key}:{}", doubt.id)),
+            mouse_state: pr.mouse(&[key, &doubt.id]),
             on_click: std::rc::Rc::new(move |ctx| {
                 ctx.dispatch_typed_action(CodeReviewAction::Pr(on_header.clone()))
             }),
         };
         let resolve = pr.pill(
-            &format!("{key}-resolve:{}", doubt.id),
+            &[key, "resolve", &doubt.id],
             text(
                 if doubt.resolved {
                     "Resolved ✓"
@@ -2028,7 +2050,7 @@ impl CodeReviewView {
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_child(self.render_pr_place(
                     pr,
-                    &format!("{key}-place:{}", doubt.id),
+                    &[key, "place", &doubt.id],
                     &doubt.path,
                     doubt.line_start,
                     doubt.line_end,
@@ -2057,7 +2079,7 @@ impl CodeReviewView {
     fn render_pr_place(
         &self,
         pr: &PrReview,
-        key: &str,
+        key: &[&str],
         path: &str,
         start: i32,
         end: i32,
@@ -2090,7 +2112,7 @@ impl CodeReviewView {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(self.render_pr_place(
                 pr,
-                &format!("note-place:{}", entry.entry_id),
+                &["note-place", &entry.entry_id],
                 &entry.path,
                 entry.line_start,
                 entry.line_end,
@@ -2146,19 +2168,19 @@ impl CodeReviewView {
                 appearance,
             ))
             .with_child(pr.pill(
-                "thread-pr",
+                &["thread-pr"],
                 filter(pr.thread.commit.is_none(), "Whole PR".to_string()),
                 PrAction::ThreadCommit(None),
                 appearance,
             ))
             .with_child(pr.pill(
-                "thread-commit",
+                &["thread-commit"],
                 filter(pr.thread.commit.is_some(), commit),
                 PrAction::PickThreadCommit,
                 appearance,
             ))
             .with_child(pr.pill(
-                "thread-asks",
+                &["thread-asks"],
                 filter(pr.thread.asks, "Asks".to_string()),
                 PrAction::ThreadAsks,
                 appearance,
@@ -2170,7 +2192,7 @@ impl CodeReviewView {
         if pr.thread.picking_commit {
             for commit in &review.commits {
                 body.add_child(pr.row(
-                    &format!("thread-commit:{}", commit.sha),
+                    &["thread-commit", &commit.sha],
                     text(
                         format!("{} {}", short(&commit.sha), commit.subject),
                         size,
