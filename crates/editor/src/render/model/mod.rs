@@ -164,7 +164,7 @@ pub const DEFAULT_BLOCK_SPACINGS: BlockSpacings = BlockSpacings {
 
 const MIN_HIDDEN_BLOCK_WIDTH: Pixels = Pixels::new(20.);
 const HIDDEN_BLOCK_HEIGHT: Pixels = Pixels::new(20.);
-pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 25;
+pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 20;
 
 /// Thickness of underline decorations in pixels.
 const UNDERLINE_THICKNESS: f32 = 2.;

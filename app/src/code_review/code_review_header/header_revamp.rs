@@ -36,6 +36,14 @@ impl CodeReviewHeader {
             .with_main_axis_alignment(MainAxisAlignment::End)
             .with_cross_axis_alignment(CrossAxisAlignment::Center);
 
+        for button in code_review_header_fields.expand_buttons.iter().flatten() {
+            right_section.add_child(
+                Container::new(ChildView::new(button).finish())
+                    .with_margin_right(4.)
+                    .finish(),
+            );
+        }
+
         if let Some(git_button) = Self::render_git_operations_button(code_review_header_fields) {
             right_section.add_child(git_button);
         }
