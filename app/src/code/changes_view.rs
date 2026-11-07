@@ -7,10 +7,10 @@ use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::AnsiColorIdentifier;
 use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Align, ChildAnchor, Clipped, ClippedScrollStateHandle, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, MainAxisAlignment,
-    MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
-    ParentOffsetBounds, Radius, ScrollbarWidth, Stack, Text,
+    Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox,
+    Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable,
+    MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, Radius, ScrollbarWidth, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
@@ -18,12 +18,15 @@ use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
     AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
+    ViewHandle,
 };
 
 use crate::appearance::Appearance;
 use crate::code::editor_management::DiffKind;
 use crate::code::git_stage::{self, Discard};
 use crate::code::icon_from_file_path;
+use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
+use crate::view_components::action_button::{ActionButton, AdjoinedSide, PrimaryTheme};
 use crate::workspace::Workspace;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
@@ -75,10 +78,13 @@ struct ChangeRow {
 #[derive(Default)]
 struct RootChanges {
     root: PathBuf,
+    branch: Option<String>,
     conflicts: Vec<ChangeRow>,
     staged: Vec<ChangeRow>,
     changes: Vec<ChangeRow>,
     untracked: Vec<ChangeRow>,
+    /// Hover state of each group's title row and its two buttons, in `Group::ALL` order.
+    header_states: [(MouseStateHandle, [MouseStateHandle; 2]); 4],
 }
 
 impl RootChanges {
@@ -110,6 +116,20 @@ pub enum ChangesAction {
         path: PathBuf,
         discard: Discard,
     },
+    StageMany {
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        unstage: bool,
+    },
+    DiscardMany {
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        discard: Discard,
+    },
+    Commit {
+        push: bool,
+    },
+    TogglePushMenu,
 }
 
 pub enum ChangesEvent {
@@ -124,6 +144,14 @@ pub struct ChangesView {
     sections: Vec<RootChanges>,
     generation: u64,
     scroll_state: ClippedScrollStateHandle,
+    message_editor: ViewHandle<EditorView>,
+    commit_button: ViewHandle<ActionButton>,
+    push_menu_button: ViewHandle<ActionButton>,
+    push_menu_open: bool,
+    push_item_mouse_state: MouseStateHandle,
+    /// Whether the running commit also pushes.
+    running: Option<bool>,
+    error: Option<String>,
 }
 
 impl Entity for ChangesView {
@@ -131,14 +159,103 @@ impl Entity for ChangesView {
 }
 
 impl ChangesView {
-    pub fn new(_ctx: &mut ViewContext<Self>) -> Self {
-        Self {
+    pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        let message_editor = ctx.add_typed_action_view(|ctx| {
+            let options = EditorOptions {
+                text: TextOptions::ui_text(Some(ITEM_FONT_SIZE), Appearance::as_ref(ctx)),
+                single_line: false,
+                autogrow: true,
+                soft_wrap: true,
+                ..Default::default()
+            };
+            let mut editor = EditorView::new(options, ctx);
+            editor.set_placeholder_text("Message (\u{2318}Enter to commit)", ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&message_editor, |me, _, event, ctx| match event {
+            EditorEvent::Edited(_) => me.update_buttons(ctx),
+            EditorEvent::CmdEnter => me.commit(false, ctx),
+            _ => {}
+        });
+        let commit_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("Commit", PrimaryTheme)
+                .with_full_width(true)
+                .with_adjoined_side(AdjoinedSide::Right)
+                .on_click(|ctx| ctx.dispatch_typed_action(ChangesAction::Commit { push: false }))
+        });
+        let push_menu_button = ctx.add_typed_action_view(|_| {
+            ActionButton::new("", PrimaryTheme)
+                .with_icon(Icon::ChevronDown)
+                .with_adjoined_side(AdjoinedSide::Left)
+                .on_click(|ctx| ctx.dispatch_typed_action(ChangesAction::TogglePushMenu))
+        });
+        let mut view = Self {
             roots: Vec::new(),
             models: Vec::new(),
             sections: Vec::new(),
             generation: 0,
             scroll_state: Default::default(),
+            message_editor,
+            commit_button,
+            push_menu_button,
+            push_menu_open: false,
+            push_item_mouse_state: Default::default(),
+            running: None,
+            error: None,
+        };
+        view.update_buttons(ctx);
+        view
+    }
+
+    fn update_buttons(&mut self, ctx: &mut ViewContext<Self>) {
+        let empty = self.message_editor.as_ref(ctx).buffer_text(ctx).trim().is_empty();
+        let disabled = empty || self.running.is_some();
+        let label = match self.running {
+            Some(true) => "Pushing\u{2026}",
+            Some(false) => "Committing\u{2026}",
+            None => "Commit",
+        };
+        self.commit_button.update(ctx, |button, ctx| {
+            button.set_disabled(disabled, ctx);
+            button.set_label(label, ctx);
+        });
+        self.push_menu_button
+            .update(ctx, |button, ctx| button.set_disabled(disabled, ctx));
+        ctx.notify();
+    }
+
+    fn commit(&mut self, push: bool, ctx: &mut ViewContext<Self>) {
+        let message = self.message_editor.as_ref(ctx).buffer_text(ctx);
+        let Some(root) = self.sections.first().map(|section| section.root.clone()) else {
+            return;
+        };
+        if message.trim().is_empty() || self.running.is_some() {
+            return;
         }
+        self.push_menu_open = false;
+        self.error = None;
+        self.running = Some(push);
+        self.update_buttons(ctx);
+        ctx.spawn(
+            async move {
+                git_stage::commit(&root, &message).await?;
+                if push {
+                    git_stage::push(&root).await?;
+                }
+                anyhow::Ok(())
+            },
+            |me, result, ctx| {
+                me.running = None;
+                match result {
+                    Ok(()) => me.message_editor.update(ctx, |editor, ctx| {
+                        editor.clear_buffer_and_reset_undo_stack(ctx)
+                    }),
+                    Err(err) => me.error = Some(format!("{err:#}")),
+                }
+                me.update_buttons(ctx);
+                me.refresh(ctx);
+            },
+        );
     }
 
     pub fn total_count(&self) -> usize {
@@ -197,40 +314,89 @@ impl ChangesView {
     }
 
     fn render_group_header(
-        title: &str,
-        count: usize,
+        group: Group,
+        section: &RootChanges,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
+        let rows = section.rows(group);
+        let count = rows.len();
+        let title = group.title();
+        let index = Group::ALL.iter().position(|g| *g == group).unwrap_or_default();
+        let (mouse_state, button_states) = &section.header_states[index];
+        let paths: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
+        let root = section.root.clone();
+        let stage = |unstage| ChangesAction::StageMany {
+            root: root.clone(),
+            paths: paths.clone(),
+            unstage,
+        };
+        let discard = |discard| ChangesAction::DiscardMany {
+            root: root.clone(),
+            paths: paths.clone(),
+            discard,
+        };
+        let buttons = match group {
+            Group::Conflicts => vec![(Icon::Plus, stage(false))],
+            Group::Staged => vec![(Icon::Minus, stage(true))],
+            Group::Changes => vec![
+                (Icon::ReverseLeft, discard(Discard::WorkingTree)),
+                (Icon::Plus, stage(false)),
+            ],
+            Group::Untracked => vec![
+                (Icon::ReverseLeft, discard(Discard::Untracked)),
+                (Icon::Plus, stage(false)),
+            ],
+        };
         let theme = appearance.theme();
         let color = ItemHighlightState::None.text_and_icon_color(appearance);
-        let badge = Container::new(
-            Text::new_inline(count.to_string(), appearance.ui_font_family(), BADGE_FONT_SIZE)
-                .with_color(theme.active_ui_text_color().into_solid())
-                .finish(),
-        )
-        .with_horizontal_padding(6.)
-        .with_vertical_padding(1.)
-        .with_background(theme.surface_3())
-        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-        .finish();
-        Container::new(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(
-                    Text::new_inline(title.to_string(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+        Hoverable::new(mouse_state.clone(), move |state| {
+            let mut right = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+            if state.is_hovered() {
+                for ((icon, action), mouse_state) in buttons.iter().zip(button_states) {
+                    right.add_child(render_row_button(
+                        *icon,
+                        action.clone(),
+                        mouse_state.clone(),
+                        appearance,
+                    ));
+                }
+            }
+            let badge = Container::new(
+                Text::new_inline(count.to_string(), appearance.ui_font_family(), BADGE_FONT_SIZE)
+                    .with_color(theme.active_ui_text_color().into_solid())
+                    .finish(),
+            )
+            .with_horizontal_padding(6.)
+            .with_vertical_padding(1.)
+            .with_background(theme.surface_3())
+            .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+            .finish();
+            right.add_child(Container::new(badge).with_margin_left(4.).finish());
+            Container::new(
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Text::new_inline(
+                            title.to_string(),
+                            appearance.ui_font_family(),
+                            ITEM_FONT_SIZE,
+                        )
                         .with_color(color)
                         .with_style(Properties::default().weight(Weight::Bold))
                         .finish(),
-                )
-                .with_child(badge)
-                .finish(),
-        )
-        .with_padding_top(ITEM_PADDING * 2.)
-        .with_padding_bottom(ITEM_PADDING)
-        .with_padding_left(8.)
-        .with_padding_right(8.)
+                    )
+                    .with_child(right.finish())
+                    .finish(),
+            )
+            .with_padding_top(ITEM_PADDING * 2.)
+            .with_padding_bottom(ITEM_PADDING)
+            .with_padding_left(8.)
+            .with_padding_right(8.)
+            .finish()
+        })
+        .with_defer_events_to_children()
         .finish()
     }
 
@@ -305,25 +471,28 @@ impl ChangesView {
                     Group::Untracked => Discard::Untracked,
                     Group::Conflicts | Group::Changes => Discard::WorkingTree,
                 };
-                let buttons = [
-                    (Icon::File, ChangesAction::OpenFile(row.path.clone())),
-                    (
-                        Icon::ReverseLeft,
-                        ChangesAction::Discard {
-                            root: root.to_path_buf(),
-                            path: row.path.clone(),
-                            discard,
-                        },
-                    ),
-                    (
-                        if unstage { Icon::Minus } else { Icon::Plus },
-                        ChangesAction::Stage {
-                            root: root.to_path_buf(),
-                            path: row.path.clone(),
-                            unstage,
-                        },
-                    ),
-                ];
+                let open = (Icon::File, ChangesAction::OpenFile(row.path.clone()));
+                let discard_button = (
+                    Icon::ReverseLeft,
+                    ChangesAction::Discard {
+                        root: root.to_path_buf(),
+                        path: row.path.clone(),
+                        discard,
+                    },
+                );
+                let stage = (
+                    if unstage { Icon::Minus } else { Icon::Plus },
+                    ChangesAction::Stage {
+                        root: root.to_path_buf(),
+                        path: row.path.clone(),
+                        unstage,
+                    },
+                );
+                let buttons = if group == Group::Conflicts {
+                    vec![open, stage]
+                } else {
+                    vec![open, discard_button, stage]
+                };
                 for ((icon, action), mouse_state) in buttons.into_iter().zip(&row.button_states) {
                     line.add_child(render_row_button(
                         icon,
@@ -388,7 +557,12 @@ impl ChangesView {
         .with_defer_events_to_children()
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| {
-            ctx.dispatch_typed_action(ChangesAction::Open(click_path.clone(), kind));
+            let action = if group == Group::Conflicts {
+                ChangesAction::OpenFile(click_path.clone())
+            } else {
+                ChangesAction::Open(click_path.clone(), kind)
+            };
+            ctx.dispatch_typed_action(action);
         })
         .finish()
     }
@@ -432,22 +606,25 @@ impl View for ChangesView {
                 if rows.is_empty() {
                     continue;
                 }
-                column.add_child(Self::render_group_header(
-                    group.title(),
-                    rows.len(),
-                    appearance,
-                ));
+                column.add_child(Self::render_group_header(group, section, appearance));
                 for row in rows {
                     column.add_child(Self::render_row(row, group, &section.root, appearance));
                 }
             }
         }
 
-        if self.total_count() == 0 {
+        let Some(first) = self.sections.first() else {
             return Empty::new().finish();
-        }
+        };
 
-        Container::new(
+        let body = if self.total_count() == 0 {
+            Align::new(
+                Text::new_inline("No changes", appearance.ui_font_family(), ITEM_FONT_SIZE)
+                    .with_color(theme.disabled_ui_text_color().into())
+                    .finish(),
+            )
+            .finish()
+        } else {
             NewScrollable::vertical(
                 SingleAxisConfig::Clipped {
                     handle: self.scroll_state.clone(),
@@ -458,10 +635,126 @@ impl View for ChangesView {
                 warpui::elements::Fill::None,
             )
             .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
-            .finish(),
+            .finish()
+        };
+
+        Container::new(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(self.render_commit_box(first.branch.as_deref(), app))
+                .with_child(Expanded::new(1., body).finish())
+                .finish(),
         )
         .with_horizontal_padding(8.)
         .with_padding_bottom(12.)
+        .finish()
+    }
+}
+
+impl ChangesView {
+    fn render_commit_box(&self, branch: Option<&str>, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let dim = theme.disabled_ui_text_color();
+        let line_height = self
+            .message_editor
+            .as_ref(app)
+            .line_height(app.font_cache(), appearance);
+        let editor = Container::new(
+            ConstrainedBox::new(
+                Clipped::new(ChildView::new(&self.message_editor).finish()).finish(),
+            )
+            .with_max_height(line_height * 5.)
+            .finish(),
+        )
+        .with_uniform_padding(6.)
+        .with_background(theme.surface_2())
+        .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .finish();
+
+        let buttons = Flex::row()
+            .with_child(Expanded::new(1., ChildView::new(&self.commit_button).finish()).finish())
+            .with_child(ChildView::new(&self.push_menu_button).finish())
+            .finish();
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(editor)
+            .with_child(Container::new(buttons).with_margin_top(6.).finish());
+        if self.push_menu_open {
+            column.add_child(self.render_push_item(appearance));
+        }
+        if let Some(branch) = branch {
+            column.add_child(
+                Container::new(
+                    Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_child(
+                            Container::new(
+                                ConstrainedBox::new(
+                                    Icon::GitBranch.to_warpui_icon(dim.into()).finish(),
+                                )
+                                .with_width(12.)
+                                .with_height(12.)
+                                .finish(),
+                            )
+                            .with_margin_right(4.)
+                            .finish(),
+                        )
+                        .with_child(
+                            Text::new_inline(
+                                branch.to_string(),
+                                appearance.ui_font_family(),
+                                BADGE_FONT_SIZE,
+                            )
+                            .with_color(dim.into())
+                            .finish(),
+                        )
+                        .finish(),
+                )
+                .with_margin_top(6.)
+                .finish(),
+            );
+        }
+        if let Some(error) = &self.error {
+            let mut red: ColorU = AnsiColorIdentifier::Red
+                .to_ansi_color(&theme.terminal_colors().normal)
+                .into();
+            red.a = 190;
+            column.add_child(
+                Container::new(
+                    Text::new(error.clone(), appearance.ui_font_family(), BADGE_FONT_SIZE)
+                        .with_color(red)
+                        .finish(),
+                )
+                .with_margin_top(4.)
+                .finish(),
+            );
+        }
+        Container::new(column.finish())
+            .with_padding_top(ITEM_PADDING * 2.)
+            .with_padding_bottom(ITEM_PADDING)
+            .finish()
+    }
+
+    fn render_push_item(&self, appearance: &Appearance) -> Box<dyn Element> {
+        Hoverable::new(self.push_item_mouse_state.clone(), |state| {
+            let highlight = ItemHighlightState::new(false, state);
+            let mut item = Container::new(
+                Text::new_inline("Commit & Push", appearance.ui_font_family(), ITEM_FONT_SIZE)
+                    .with_color(highlight.text_and_icon_color(appearance))
+                    .finish(),
+            )
+            .with_uniform_padding(ITEM_PADDING)
+            .with_margin_top(2.);
+            if let Some(background) = highlight.background_color(appearance) {
+                item = item.with_background(background);
+            }
+            item.finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChangesAction::Commit { push: true }))
         .finish()
     }
 }
@@ -470,7 +763,13 @@ impl TypedActionView for ChangesView {
     type Action = ChangesAction;
 
     fn handle_action(&mut self, action: &ChangesAction, ctx: &mut ViewContext<Self>) {
+        self.error = None;
         match action {
+            ChangesAction::Commit { push } => self.commit(*push, ctx),
+            ChangesAction::TogglePushMenu => {
+                self.push_menu_open = !self.push_menu_open;
+                ctx.notify();
+            }
             ChangesAction::Open(path, kind) => {
                 ctx.emit(ChangesEvent::OpenDiff(path.clone(), *kind))
             }
@@ -490,7 +789,23 @@ impl TypedActionView for ChangesView {
                 root,
                 path,
                 discard,
-            } => self.confirm_discard(root.clone(), path.clone(), *discard, ctx),
+            } => self.confirm_discard(root.clone(), vec![path.clone()], *discard, ctx),
+            ChangesAction::StageMany {
+                root,
+                paths,
+                unstage,
+            } => {
+                let (root, paths, unstage) = (root.clone(), paths.clone(), *unstage);
+                self.run_git(
+                    async move { git_stage::stage_files(&root, &paths, unstage).await },
+                    ctx,
+                );
+            }
+            ChangesAction::DiscardMany {
+                root,
+                paths,
+                discard,
+            } => self.confirm_discard(root.clone(), paths.clone(), *discard, ctx),
         }
     }
 }
@@ -505,6 +820,7 @@ impl ChangesView {
         ctx.spawn(command, |me, result, ctx| {
             if let Err(err) = result {
                 log::warn!("Git command from the Changes list failed: {err:#}");
+                me.error = Some(format!("{err:#}"));
             }
             me.refresh(ctx);
         });
@@ -513,14 +829,17 @@ impl ChangesView {
     fn confirm_discard(
         &mut self,
         root: PathBuf,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         discard: Discard,
         ctx: &mut ViewContext<Self>,
     ) {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let name = match paths.as_slice() {
+            [path] => path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            _ => format!("{} files", paths.len()),
+        };
         let message = match discard {
             Discard::Untracked => format!("Delete {name}?"),
             Discard::WorkingTree | Discard::All => format!("Discard changes in {name}?"),
@@ -530,7 +849,12 @@ impl ChangesView {
             if let Some(view) = handle.upgrade(app) {
                 view.update(app, |view, ctx| {
                     view.run_git(
-                        async move { git_stage::discard_file(&root, &path, discard).await },
+                        async move {
+                            for path in &paths {
+                                git_stage::discard_file(&root, path, discard).await?;
+                            }
+                            Ok(())
+                        },
                         ctx,
                     )
                 });
@@ -634,7 +958,9 @@ async fn load_root(root: PathBuf) -> anyhow::Result<RootChanges> {
         &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
     )
     .await?;
-    Ok(parse_status(root, &top, &output))
+    let mut changes = parse_status(root, &top, &output);
+    changes.branch = git_stage::current_branch(&changes.root).await.ok();
+    Ok(changes)
 }
 
 fn parse_status(root: PathBuf, top: &Path, output: &str) -> RootChanges {

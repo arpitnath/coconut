@@ -102,14 +102,42 @@ pub enum DiffKind {
     WorkingTree,
     /// The committed version, with staged changes marked as staged.
     Index,
+    /// What a commit changed in the file: its parent's version against its own, read-only.
+    Commit(CommitSha),
 }
 
 impl DiffKind {
-    pub fn title_suffix(self) -> &'static str {
+    pub fn title_suffix(self) -> String {
         match self {
-            Self::WorkingTree => "Working Tree",
-            Self::Index => "Index",
+            Self::WorkingTree => "Working Tree".to_string(),
+            Self::Index => "Index".to_string(),
+            Self::Commit(sha) => sha.short(),
         }
+    }
+}
+
+/// A SHA-1 commit id, small enough that `DiffKind` stays `Copy`.
+#[derive(Debug, Hash, Eq, PartialEq, Clone, Copy, Serialize, Deserialize)]
+pub struct CommitSha([u8; 20]);
+
+impl CommitSha {
+    pub fn parse(hex: &str) -> Option<Self> {
+        if hex.len() != 40 || !hex.is_ascii() {
+            return None;
+        }
+        let mut bytes = [0u8; 20];
+        for (byte, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks(2)) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+
+    pub fn to_hex(self) -> String {
+        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    pub fn short(self) -> String {
+        self.to_hex()[..7].to_string()
     }
 }
 

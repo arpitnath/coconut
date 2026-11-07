@@ -82,9 +82,11 @@ use crate::code::lsp_workspace::{
 use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
 use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
-use crate::code::editor_management::DiffKind;
+use crate::code::editor_management::{CommitSha, DiffKind};
+use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
-use crate::code::{git_base, git_stage};
+use crate::code::{blame, blame_card, git_base, git_stage};
+use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
@@ -100,6 +102,8 @@ const DROP_SHADOW_COLOR: ColorU = ColorU {
 };
 
 const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
+/// How long the cursor rests before the inline blame comes back after typing.
+const BLAME_REST_PERIOD: Duration = Duration::from_millis(400);
 
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
@@ -273,6 +277,8 @@ pub enum LocalCodeEditorAction {
     },
     /// Shows diff tabs side by side, or inline when `false`.
     SetSideBySideDiff(bool),
+    /// Opens the blamed commit on the browser.
+    OpenBlameCommitUrl(String),
 }
 
 #[derive(Default)]
@@ -447,6 +453,8 @@ pub struct LocalCodeEditorView {
     git_gutter: bool,
     /// Set for a diff tab, which shows every change against the base this names.
     git_diff: Option<DiffKind>,
+    /// The file a commit diff tab shows, which has no buffer of its own to name it.
+    commit_diff_path: Option<PathBuf>,
     /// The diff tab's side-by-side view, while it shows one in place of inline changes.
     split_diff: Option<ViewHandle<SplitDiffView>>,
     diff_layout_mouse_states: [MouseStateHandle; 2],
@@ -459,6 +467,22 @@ pub struct LocalCodeEditorView {
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
     /// Status of the file's repository, held to refresh the base when `HEAD` moves.
     git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
+    /// Blame of the file as last saved, reloaded whenever the git base is.
+    blame: Option<blame::FileBlame>,
+    blame_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// The saved blame carried over to the buffer, and the buffer version it was carried to.
+    blame_lines: Arc<blame::LineAnnotations>,
+    blame_version: Option<BufferVersion>,
+    /// False while the user is typing, until the cursor has rested.
+    blame_resting: bool,
+    blame_rest_tx: async_channel::Sender<()>,
+    blame_text_mouse: MouseStateHandle,
+    blame_tip_mouse: MouseStateHandle,
+    /// GitHub web URL of the repo, for the commit link in the blame tip.
+    blame_remote: Option<String>,
+    /// Last scroll fraction seen while rendering; the inline blame hides until scrolling rests.
+    blame_scroll: std::cell::Cell<f32>,
+    blame_scrolling: std::cell::Cell<bool>,
 }
 
 impl LocalCodeEditorView {
@@ -487,6 +511,10 @@ impl LocalCodeEditorView {
                     me.shift_diagnostics(deltas, ctx);
                 }
                 let _ = me.lint_debounce_tx.try_send(());
+                if me.blame.is_some() {
+                    me.blame_resting &= !origin.from_user();
+                    let _ = me.blame_rest_tx.try_send(());
+                }
 
                 if origin.from_user() {
                     me.was_edited = true;
@@ -543,7 +571,7 @@ impl LocalCodeEditorView {
                 current_range,
                 unstage,
             } => me.stage_change(base_range.clone(), current_range.clone(), *unstage, ctx),
-            CodeEditorEvent::SelectionEnd => {
+            CodeEditorEvent::SelectionEnd | CodeEditorEvent::SelectionChanged => {
                 ctx.notify();
             }
             CodeEditorEvent::MouseHovered {
@@ -670,6 +698,18 @@ impl LocalCodeEditorView {
             |_, _| {},
         );
 
+        let (blame_rest_tx, blame_rest_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(BLAME_REST_PERIOD, blame_rest_rx),
+            |me, (), ctx| {
+                me.blame_resting = true;
+                me.blame_scrolling.set(false);
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+            |_, _| {},
+        );
+
         // Re-lint after a typing pause.
         let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
         ctx.spawn_stream_local(
@@ -728,6 +768,7 @@ impl LocalCodeEditorView {
             find_references_view: None,
             git_gutter: false,
             git_diff: None,
+            commit_diff_path: None,
             split_diff: None,
             diff_layout_mouse_states: Default::default(),
             git_base: None,
@@ -735,6 +776,17 @@ impl LocalCodeEditorView {
             git_location: None,
             git_base_request: None,
             git_repo_status: None,
+            blame: None,
+            blame_request: None,
+            blame_lines: Default::default(),
+            blame_version: None,
+            blame_resting: true,
+            blame_rest_tx,
+            blame_text_mouse: Default::default(),
+            blame_tip_mouse: Default::default(),
+            blame_remote: None,
+            blame_scroll: std::cell::Cell::new(0.),
+            blame_scrolling: std::cell::Cell::new(false),
         };
 
         if let Some(display_mode) = display_mode {
@@ -2610,6 +2662,9 @@ impl LocalCodeEditorView {
     /// Shows hunk marks against the file's committed version, kept current as `HEAD` moves.
     pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
         self.git_gutter = true;
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.push_blame_gutter(ctx)
+        });
         if self.file_loaded(ctx) {
             self.refresh_git_base(ctx);
         }
@@ -2633,6 +2688,40 @@ impl LocalCodeEditorView {
         }
     }
 
+    /// Shows what `sha` changed in `path`: the file as its parent had it against the file at the
+    /// commit, which can't be edited.
+    pub(crate) fn show_commit_diff(
+        &mut self,
+        path: PathBuf,
+        sha: CommitSha,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.git_diff = Some(DiffKind::Commit(sha));
+        self.commit_diff_path = Some(path.clone());
+        self.editor.update(ctx, |editor, ctx| {
+            editor.set_show_nav_bar(false);
+            editor.set_interaction_state(InteractionState::Selectable, ctx);
+            editor.set_language_with_local_path(&path, ctx);
+            editor.expand_diffs(ctx);
+        });
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.apply_diff_layout(ctx)
+        });
+        self.apply_diff_layout(ctx);
+        ctx.spawn(
+            git_base::load_commit_versions(path, sha),
+            |me, versions, ctx| {
+                let Some((before, at_commit)) = versions else {
+                    return;
+                };
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.reset(InitialBufferState::plain_text(&at_commit), ctx);
+                    editor.set_base(&before, true, ctx);
+                });
+            },
+        );
+    }
+
     /// Shows the diff side by side or inline, as the setting says.
     fn apply_diff_layout(&mut self, ctx: &mut ViewContext<Self>) {
         let side_by_side = *CodeSettings::as_ref(ctx).side_by_side_diff;
@@ -2641,7 +2730,10 @@ impl LocalCodeEditorView {
         }
         if side_by_side {
             let live = self.editor.clone();
-            let path = self.file_path().map(Path::to_path_buf);
+            let path = self
+                .file_path()
+                .or(self.commit_diff_path.as_deref())
+                .map(Path::to_path_buf);
             let anchor_id = self.overlay_anchor_id();
             self.split_diff = Some(ctx.add_typed_action_view(|ctx| {
                 SplitDiffView::new(live, path.as_deref(), anchor_id, ctx)
@@ -2678,7 +2770,8 @@ impl LocalCodeEditorView {
             if me.git_repo_status.is_none() {
                 me.watch_git_repo(base.repo_root.clone(), ctx);
             }
-            me.git_location = Some((base.repo_root, base.path));
+            me.git_location = Some((base.repo_root.clone(), base.path.clone()));
+            me.refresh_blame(base.repo_root.clone(), base.path.clone(), ctx);
             if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
                 me.editor.update(ctx, |editor, ctx| {
                     editor.set_index(base.index.as_deref(), ctx);
@@ -2689,6 +2782,136 @@ impl LocalCodeEditorView {
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    /// Blames the saved file in the background; the buffer's lines follow once it's done.
+    fn refresh_blame(&mut self, repo_root: PathBuf, path: String, ctx: &mut ViewContext<Self>) {
+        if self.git_diff.is_some() {
+            return;
+        }
+        if let Some(previous) = self.blame_request.take() {
+            previous.abort();
+        }
+        let handle = ctx.spawn(
+            async move {
+                let remote = blame::remote_url(&repo_root).await;
+                (blame::load(&repo_root, &path).await, remote)
+            },
+            |me, (loaded, remote), ctx| {
+                me.blame_request = None;
+                me.blame = loaded;
+                me.blame_remote = remote;
+                me.blame_version = None;
+                me.blame_lines = Default::default();
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+        );
+        self.blame_request = Some(handle);
+    }
+
+    /// The annotation of the cursor's line (`None` inside for an uncommitted one) and the end of
+    /// that line's text, when blame is showing.
+    fn cursor_annotation(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Option<Arc<blame::Annotation>>, pathfinder_geometry::rect::RectF)> {
+        let editor = self.editor.as_ref(app);
+        if self.blame.is_none()
+            || !self.blame_resting
+            || self.blame_version != Some(editor.buffer_version(app))
+        {
+            return None;
+        }
+        let scroll = editor.scroll_fraction(app);
+        if scroll != self.blame_scroll.get() {
+            self.blame_scroll.set(scroll);
+            self.blame_scrolling.set(true);
+            let _ = self.blame_rest_tx.try_send(());
+        }
+        if self.blame_scrolling.get() {
+            return None;
+        }
+        let (line, end) = editor.cursor_line_end(app)?;
+        Some((self.blame_lines.get(line)?.clone(), end))
+    }
+
+    /// The inline blame after the cursor line and, while it is hovered, its card.
+    fn anchored_blame(&self, app: &AppContext) -> Vec<Box<dyn Element>> {
+        const GAP: f32 = 24.;
+        const MIN_WIDTH: f32 = 80.;
+        const SCROLLBAR: f32 = 16.;
+        let Some((annotation, end)) = self.cursor_annotation(app) else {
+            return Vec::new();
+        };
+        let editor = self.editor.as_ref(app);
+        let Some(area) =
+            app.element_position_by_id_at_last_frame(editor.window_id(), &self.overlay_anchor_id())
+        else {
+            return Vec::new();
+        };
+        let max_width = area.width() - end.origin_x() - GAP - SCROLLBAR;
+        if max_width < MIN_WIDTH {
+            return Vec::new();
+        }
+        let anchor = pathfinder_geometry::rect::RectF::new(
+            end.origin() + pathfinder_geometry::vector::vec2f(GAP, 0.),
+            end.size(),
+        );
+        let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 60);
+        let mut overlays = vec![
+            Anchored::new(
+                blame_card::render_inline(text, max_width, self.blame_text_mouse.clone(), app),
+                anchor,
+                AnchoredPlacement::RightOf,
+            )
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN)
+            .finish(),
+        ];
+        let hovered = [&self.blame_text_mouse, &self.blame_tip_mouse]
+            .iter()
+            .any(|mouse| mouse.lock().ok().is_some_and(|state| state.is_hovered()));
+        if let (true, Some(annotation)) = (hovered, annotation) {
+            let url = self
+                .blame_remote
+                .as_ref()
+                .map(|remote| format!("{remote}/commit/{}", annotation.sha()));
+            let tip = blame_card::render_tooltip(
+                annotation.short_sha(),
+                url,
+                self.blame_tip_mouse.clone(),
+                app,
+            );
+            overlays.push(
+                Anchored::new(tip, anchor, AnchoredPlacement::AboveStart)
+                    .relative_to(self.overlay_anchor_id())
+                    .with_margin(OVERLAY_MARGIN)
+                    .finish(),
+            );
+        }
+        overlays
+    }
+
+    /// Carries the saved blame over to the buffer as it is now.
+    fn remap_blame(&mut self, ctx: &mut ViewContext<Self>) {
+        let version = self.editor.as_ref(ctx).buffer_version(ctx);
+        if let Some(blame) = &self.blame
+            && self.blame_version != Some(version)
+        {
+            let text = self.editor.as_ref(ctx).text(ctx);
+            self.blame_lines = Arc::new(blame::remap(&blame.lines, &blame.text, text.as_str()));
+            self.blame_version = Some(version);
+        }
+        self.push_blame_gutter(ctx);
+    }
+
+    /// Gives the editor the blame column to draw, or takes it away when the setting is off.
+    fn push_blame_gutter(&mut self, ctx: &mut ViewContext<Self>) {
+        let gutter = (*CodeSettings::as_ref(ctx).show_blame_gutter && self.blame.is_some())
+            .then(|| Arc::new(blame::BlameGutter::new(self.blame_lines.clone(), chrono::Utc::now())));
+        self.editor
+            .update(ctx, |editor, ctx| editor.set_blame_gutter(gutter, ctx));
     }
 
     /// Puts one change into the git index, or takes it back out, then reloads what's staged.
@@ -3877,6 +4100,7 @@ impl View for LocalCodeEditorView {
             .into_iter()
             .flatten(),
         );
+        stack.extend(self.anchored_blame(app));
 
         if let Some(footer) = &self.footer {
             let mut col = Flex::column();
@@ -3960,6 +4184,12 @@ impl TypedActionView for LocalCodeEditorView {
             }
             LocalCodeEditorAction::ShowCallHierarchy { incoming } => {
                 self.show_call_hierarchy(None, *incoming, ctx);
+            }
+            LocalCodeEditorAction::OpenBlameCommitUrl(url) => {
+                self.blame_text_mouse = Default::default();
+                self.blame_tip_mouse = Default::default();
+                ctx.open_url(url);
+                ctx.notify();
             }
             LocalCodeEditorAction::SetSideBySideDiff(side_by_side) => {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| {

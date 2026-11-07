@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use warp_util::git::run_git_command;
@@ -78,13 +78,53 @@ pub async fn apply_to_index(repo_root: &Path, patch: &str, reverse: bool) -> Res
 /// Stages a whole file, or takes it out of the index when `unstage`. `dir` is any directory in the
 /// repo and `file` an absolute path.
 pub async fn stage_file(dir: &Path, file: &Path, unstage: bool) -> Result<()> {
-    let file = file.to_string_lossy();
-    let args: &[&str] = if unstage {
-        &["restore", "--staged", "--", &file]
+    stage_files(dir, &[file.to_path_buf()], unstage).await
+}
+
+/// Stages or unstages several files with one git command.
+pub async fn stage_files(dir: &Path, files: &[PathBuf], unstage: bool) -> Result<()> {
+    let mut args: Vec<String> = if unstage {
+        vec!["restore".into(), "--staged".into(), "--".into()]
     } else {
-        &["add", "--", &file]
+        vec!["add".into(), "--".into()]
     };
-    run_git_command(dir, args).await?;
+    args.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_git_command(dir, &args).await?;
+    Ok(())
+}
+
+/// The checked-out branch's name, or `HEAD` when detached.
+pub async fn current_branch(dir: &Path) -> Result<String> {
+    let branch = run_git_command(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    Ok(branch.trim().to_string())
+}
+
+/// Commits the staged files. When nothing is staged, every tracked change is staged first.
+pub async fn commit(dir: &Path, message: &str) -> Result<()> {
+    let staged = run_git_command(dir, &["diff", "--cached", "--name-only"]).await?;
+    if staged.trim().is_empty() {
+        run_git_command(dir, &["add", "-u"]).await?;
+        let staged = run_git_command(dir, &["diff", "--cached", "--name-only"]).await?;
+        if staged.trim().is_empty() {
+            anyhow::bail!("Nothing to commit");
+        }
+    }
+    run_git_command(dir, &["commit", "-m", message]).await?;
+    Ok(())
+}
+
+/// Pushes the current branch, creating its upstream on `origin` when it has none.
+pub async fn push(dir: &Path) -> Result<()> {
+    let branch = current_branch(dir).await?;
+    if run_git_command(dir, &["rev-parse", "--abbrev-ref", "@{upstream}"])
+        .await
+        .is_ok()
+    {
+        run_git_command(dir, &["push"]).await?;
+    } else {
+        run_git_command(dir, &["push", "-u", "origin", &branch]).await?;
+    }
     Ok(())
 }
 

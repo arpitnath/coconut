@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use warp_util::git::run_git_command;
 
+use super::editor_management::CommitSha;
+
 #[cfg(test)]
 #[path = "git_base_tests.rs"]
 mod tests;
@@ -93,4 +95,23 @@ pub async fn load_head_base(file: PathBuf) -> Option<HeadBase> {
         text,
         index,
     })
+}
+
+/// A file's content just before a commit and at it, for showing what that commit changed. The
+/// earlier side is empty when the commit added the file.
+pub async fn load_commit_versions(file: PathBuf, sha: CommitSha) -> Option<(String, String)> {
+    let dir = file.parent()?;
+    let file_name = file.file_name()?.to_str()?;
+    let rev_parse = run_git_command(dir, &["rev-parse", "--show-toplevel", "--show-prefix"])
+        .await
+        .ok()?;
+    let (repo_root, path) = parse_repo_location(&rev_parse, file_name)?;
+    let sha = sha.to_hex();
+    let at_commit = run_git_command(&repo_root, &["show", &format!("{sha}:{path}")])
+        .await
+        .ok()?;
+    let before = run_git_command(&repo_root, &["show", &format!("{sha}^:{path}")])
+        .await
+        .unwrap_or_default();
+    Some((before, at_commit))
 }

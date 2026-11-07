@@ -18,6 +18,7 @@ pub enum CodeEditorToggle {
     TrimTrailingWhitespace,
     StickyScroll,
     SideBySideDiff,
+    BlameGutter,
 }
 
 impl CodeEditorToggle {
@@ -31,6 +32,7 @@ impl CodeEditorToggle {
             Self::TrimTrailingWhitespace => "trim trailing whitespace on save",
             Self::StickyScroll => "sticky scroll",
             Self::SideBySideDiff => "side by side diff",
+            Self::BlameGutter => "git blame gutter",
         }
     }
 
@@ -43,6 +45,7 @@ impl CodeEditorToggle {
             Self::TrimTrailingWhitespace => "Trim trailing whitespace on save",
             Self::StickyScroll => "Sticky scroll",
             Self::SideBySideDiff => "Side by side diff",
+            Self::BlameGutter => "Show git blame gutter",
         }
     }
 
@@ -69,6 +72,9 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => {
                 "Shows diff tabs with the old file on the left and the editable new file on the right, instead of inline."
             }
+            Self::BlameGutter => {
+                "Adds a column to the left of the line numbers with who last changed each line and when, fading with age."
+            }
         }
     }
 
@@ -81,6 +87,7 @@ impl CodeEditorToggle {
             Self::TrimTrailingWhitespace => "trim trailing whitespace save remove spaces editor",
             Self::StickyScroll => "sticky scroll header pinned function class scope editor",
             Self::SideBySideDiff => "side by side split inline diff changes git editor",
+            Self::BlameGutter => "git blame gutter annotate author commit age history editor",
         }
     }
 
@@ -94,6 +101,7 @@ impl CodeEditorToggle {
             Self::TrimTrailingWhitespace => flags::TRIM_TRAILING_WHITESPACE_ON_SAVE,
             Self::StickyScroll => flags::STICKY_SCROLL,
             Self::SideBySideDiff => flags::SIDE_BY_SIDE_DIFF,
+            Self::BlameGutter => flags::SHOW_BLAME_GUTTER,
         }
     }
 
@@ -106,6 +114,7 @@ impl CodeEditorToggle {
             Self::TrimTrailingWhitespace => *settings.trim_trailing_whitespace_on_save,
             Self::StickyScroll => *settings.sticky_scroll,
             Self::SideBySideDiff => *settings.side_by_side_diff,
+            Self::BlameGutter => *settings.show_blame_gutter,
         }
     }
 
@@ -137,6 +146,9 @@ impl CodeEditorToggle {
             }
             Self::SideBySideDiff => {
                 report_if_error!(settings.side_by_side_diff.toggle_and_save_value(ctx))
+            }
+            Self::BlameGutter => {
+                report_if_error!(settings.show_blame_gutter.toggle_and_save_value(ctx))
             }
         }
     }

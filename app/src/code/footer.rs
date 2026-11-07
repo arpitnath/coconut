@@ -30,7 +30,8 @@ use crate::code::lsp_workspace::PersistedWorkspaceEvent;
 use crate::code::lsp_workspace::{
     LSPEnablementResultForFile, LspRepoStatus, PersistedWorkspace,
 };
-use crate::settings::{AISettings, AppEditorSettings};
+use crate::settings::{AISettings, AppEditorSettings, CodeSettings};
+use crate::settings_view::code_editor_toggles::CodeEditorToggle;
 use warp_core::settings::ToggleableSetting as _;
 use warp_errors::report_if_error;
 use crate::ui_components::blended_colors;
@@ -156,6 +157,7 @@ pub enum CodeFooterViewAction {
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     ManageServers,
     ToggleVimKeymap,
+    ToggleBlameGutter,
 }
 
 enum LSPServerRenderStatus {
@@ -214,6 +216,7 @@ pub struct CodeFooterView {
     /// Whether to render the top border. Disabled for code review footer.
     show_border: bool,
     keymap_mouse_state: MouseStateHandle,
+    blame_mouse_state: MouseStateHandle,
 }
 
 /// Wraps the per-server-type status map and enforces a single invariant on
@@ -359,6 +362,7 @@ impl CodeFooterView {
                 is_lsp_menu_open: false,
                 show_border: true,
                 keymap_mouse_state: Default::default(),
+                blame_mouse_state: Default::default(),
             };
             footer.sync_tab_config_skill_button(ctx);
             ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, _, ctx| {
@@ -457,6 +461,7 @@ impl CodeFooterView {
             tab_config_skill_button: None,
             show_border: true,
             keymap_mouse_state: Default::default(),
+            blame_mouse_state: Default::default(),
         }
     }
 
@@ -593,6 +598,7 @@ impl CodeFooterView {
             tab_config_skill_button: None,
             show_border: false,
             keymap_mouse_state: Default::default(),
+            blame_mouse_state: Default::default(),
         };
 
         // Populate initial servers from the manager
@@ -1877,6 +1883,38 @@ impl View for CodeFooterView {
                 .with_cursor(Cursor::PointingHand)
                 .finish(),
             );
+            let blame_label = if CodeEditorToggle::BlameGutter.is_on(CodeSettings::as_ref(app)) {
+                "·  Blame: On"
+            } else {
+                "·  Blame: Off"
+            };
+            footer_content.add_child(
+                Hoverable::new(self.blame_mouse_state.clone(), move |_| {
+                    Container::new(
+                        appearance
+                            .ui_builder()
+                            .span(blame_label)
+                            .with_style(UiComponentStyles {
+                                font_family_id: Some(appearance.ui_font_family()),
+                                font_color: Some(internal_colors::text_sub(
+                                    theme,
+                                    theme.background(),
+                                )),
+                                font_size: Some(12.0),
+                                ..Default::default()
+                            })
+                            .build()
+                            .finish(),
+                    )
+                    .with_margin_left(ICON_MARGIN)
+                    .finish()
+                })
+                .on_click(|ctx, _, _| {
+                    ctx.dispatch_typed_action(CodeFooterViewAction::ToggleBlameGutter)
+                })
+                .with_cursor(Cursor::PointingHand)
+                .finish(),
+            );
         }
 
         let mut container = Container::new(
@@ -2031,6 +2069,12 @@ impl TypedActionView for CodeFooterView {
             CodeFooterViewAction::ToggleVimKeymap => {
                 AppEditorSettings::handle(ctx).update(ctx, |settings, ctx| {
                     report_if_error!(settings.vim_mode.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            CodeFooterViewAction::ToggleBlameGutter => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    CodeEditorToggle::BlameGutter.toggle(settings, ctx)
                 });
                 ctx.notify();
             }

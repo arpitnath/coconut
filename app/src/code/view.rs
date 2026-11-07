@@ -973,10 +973,25 @@ impl CodeView {
             return;
         }
 
-        let mut tab = self.build_tab_data(Some(location.clone()), false, ctx);
+        let mut tab = match kind {
+            DiffKind::Commit(_) => {
+                let mut tab = self.build_tab_data(None, false, ctx);
+                tab.location = Some(location.clone());
+                tab
+            }
+            DiffKind::WorkingTree | DiffKind::Index => {
+                self.build_tab_data(Some(location.clone()), false, ctx)
+            }
+        };
         tab.diff = Some(kind);
-        tab.editor_view
-            .update(ctx, |editor, ctx| editor.show_git_diff(kind, ctx));
+        tab.editor_view.update(ctx, |editor, ctx| match kind {
+            DiffKind::Commit(sha) => {
+                if let LocalOrRemotePath::Local(path) = &location {
+                    editor.show_commit_diff(path.clone(), sha, ctx)
+                }
+            }
+            DiffKind::WorkingTree | DiffKind::Index => editor.show_git_diff(kind, ctx),
+        });
         self.tab_group.push(tab);
         let index = self.tab_group.len() - 1;
         ctx.emit(CodeViewEvent::FileOpened {
