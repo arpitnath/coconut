@@ -44,7 +44,7 @@ fn repository_info_from_gh_output_parses_name_and_owner() {
 fn repository_info_from_gh_output_parses_host_from_url() {
     assert_eq!(
         super::repository_info_from_gh_output(
-            r#"{"name":"warp-internal","owner":{"login":"warpdotdev"},"url":"https://github.com/warpdotdev/warp-internal"}"#
+            r#"{"name":"warp-internal","owner":{"login":"warpdotdev"},"url":"https://github.com/acme/repo-a"}"#
         )
         .unwrap(),
         RepositoryInfo {
