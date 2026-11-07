@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
 use warp_editor::render::model::LineCount;
+use warpui::elements::ScrollbarWidth;
+use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
     Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
     Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement,
@@ -213,9 +215,11 @@ impl Marks {
             }
         }
         for (path, found) in &review.signals {
-            tags.entry(path.clone())
-                .or_default()
-                .extend(found.iter().filter_map(|signal| signals::glyph(&signal.kind)));
+            tags.entry(path.clone()).or_default().extend(
+                found
+                    .iter()
+                    .filter_map(|signal| signals::glyph(&signal.kind)),
+            );
         }
         let noise_left = review
             .files
@@ -1702,6 +1706,7 @@ impl CodeReviewView {
             ));
         }
         let mut column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(
                 Container::new(tabs.finish())
@@ -1744,9 +1749,22 @@ impl CodeReviewView {
                         .with_margin_bottom(4.)
                         .finish(),
                 );
-                column.add_child(files);
+                column.add_child(Expanded::new(1., files).finish());
             }
-            PrTab::Commits => column.add_child(self.render_pr_commits(pr, review, appearance)),
+            PrTab::Commits => {
+                let commits = NewScrollable::vertical(
+                    SingleAxisConfig::Clipped {
+                        handle: self.ui_state_handles.sidebar_scroll_state.clone(),
+                        child: self.render_pr_commits(pr, review, appearance),
+                    },
+                    theme.nonactive_ui_detail().into(),
+                    theme.active_ui_detail().into(),
+                    warpui::elements::Fill::None,
+                )
+                .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
+                .finish();
+                column.add_child(Expanded::new(1., commits).finish());
+            }
         }
         column.finish()
     }

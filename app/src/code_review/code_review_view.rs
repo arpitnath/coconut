@@ -39,7 +39,8 @@ use warpui::elements::{
     MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
     ParentOffsetBounds, Percentage, PositionedElementAnchor, PositionedElementOffsetBounds, Radius,
     Rect, Resizable, ResizableStateHandle, SavePosition, ScrollOffset, ScrollStateHandle,
-    ScrollbarWidth, Shrinkable, Stack, Text, resizable_state_handle,
+    Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Stack, Text, UniformList,
+    UniformListState, resizable_state_handle,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::Keystroke;
@@ -396,6 +397,8 @@ enum CodeReviewViewState {
 
 struct UiStateHandles {
     sidebar_scroll_state: ClippedScrollStateHandle,
+    sidebar_list_state: UniformListState,
+    sidebar_list_scroll: ScrollStateHandle,
     sidebar_resizable_state: ResizableStateHandle,
     retry_button_mouse_state: MouseStateHandle,
 }
@@ -404,6 +407,8 @@ impl Default for UiStateHandles {
     fn default() -> Self {
         Self {
             sidebar_scroll_state: Default::default(),
+            sidebar_list_state: Default::default(),
+            sidebar_list_scroll: Default::default(),
             sidebar_resizable_state: resizable_state_handle(DEFAULT_FILE_SIDEBAR_WIDTH),
             retry_button_mouse_state: Default::default(),
         }
@@ -659,6 +664,7 @@ pub struct CodeReviewView {
     github_repo_model: Option<ModelHandle<GitHubRepoModel>>,
     /// Set when the repository is a pull request's review checkout.
     pr: Option<Box<pr_review::PrReview>>,
+    handle: WeakViewHandle<Self>,
 }
 
 impl CodeReviewView {
@@ -1334,6 +1340,7 @@ impl CodeReviewView {
             git_repo_status: None,
             github_repo_model: None,
             pr: None,
+            handle: ctx.handle(),
         };
         view.set_active_repo_comment_model(comment_batch_model, ctx);
         view.attach_pr_review(ctx);
@@ -4370,57 +4377,72 @@ impl CodeReviewView {
         state: &LoadedState,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let mut column = Flex::column()
-            .with_main_axis_alignment(MainAxisAlignment::Start)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start);
-
-        for (file_index, file_state) in state.file_states.values().enumerate() {
-            let file_row = self.render_file_sidebar_row(file_state, appearance);
-            column.add_child(
-                Hoverable::new(file_state.sidebar_mouse_state.clone(), |mouse_state| {
-                    let mut container = Container::new(Shrinkable::new(1., file_row).finish())
-                        .with_vertical_padding(5.)
-                        .with_horizontal_padding(8.)
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-
-                    if mouse_state.is_hovered() {
-                        container = container.with_background(warp_core::ui::theme::Fill::Solid(
-                            internal_colors::neutral_3(appearance.theme()),
-                        ))
-                    }
-                    container.finish()
-                })
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeReviewAction::FileSelected(file_index));
-                })
-                .with_cursor(Cursor::PointingHand)
-                .finish(),
-            );
-        }
-
-        let content = self.render_pr_sidebar(column.finish(), appearance);
-        self.render_file_sidebar_frame(content, appearance)
-    }
-
-    fn render_file_sidebar_frame(
-        &self,
-        content: Box<dyn Element>,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let scrollable_content = NewScrollable::vertical(
-            SingleAxisConfig::Clipped {
-                handle: self.ui_state_handles.sidebar_scroll_state.clone(),
-                child: content,
-            },
+        let view = self.handle.clone();
+        let rows = move |range: Range<usize>, app: &AppContext| {
+            let rows: Vec<_> = match view.upgrade(app) {
+                Some(view) => {
+                    let me = view.as_ref(app);
+                    range
+                        .filter_map(|index| me.render_file_sidebar_item(index, app))
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            rows.into_iter()
+        };
+        let list = UniformList::new(
+            self.ui_state_handles.sidebar_list_state.clone(),
+            state.file_states.len(),
+            rows,
+        );
+        let files = Scrollable::vertical(
+            self.ui_state_handles.sidebar_list_scroll.clone(),
+            list.finish_scrollable(),
+            ScrollbarWidth::Auto,
             appearance.theme().nonactive_ui_detail().into(),
             appearance.theme().active_ui_detail().into(),
             warpui::elements::Fill::None,
         )
-        .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
         .finish();
 
-        // We need an Align to ensure the Resizable takes up the full height of the sidebar.
-        // This way, the click target for resizing doesn't shrink with a short or empty file list.
+        let content = self.render_pr_sidebar(files, appearance);
+        self.render_file_sidebar_frame(content)
+    }
+
+    fn render_file_sidebar_item(
+        &self,
+        file_index: usize,
+        app: &AppContext,
+    ) -> Option<Box<dyn Element>> {
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return None;
+        };
+        let (_, file_state) = state.file_states.get_index(file_index)?;
+        let appearance = Appearance::as_ref(app);
+        let file_row = self.render_file_sidebar_row(file_state, appearance);
+        Some(
+            Hoverable::new(file_state.sidebar_mouse_state.clone(), |mouse_state| {
+                let mut container = Container::new(Shrinkable::new(1., file_row).finish())
+                    .with_vertical_padding(5.)
+                    .with_horizontal_padding(8.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+
+                if mouse_state.is_hovered() {
+                    container = container.with_background(warp_core::ui::theme::Fill::Solid(
+                        internal_colors::neutral_3(appearance.theme()),
+                    ))
+                }
+                container.finish()
+            })
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CodeReviewAction::FileSelected(file_index));
+            })
+            .with_cursor(Cursor::PointingHand)
+            .finish(),
+        )
+    }
+
+    fn render_file_sidebar_frame(&self, scrollable_content: Box<dyn Element>) -> Box<dyn Element> {
         let sidebar_on_right = FeatureFlag::GitOperationsInCodeReview.is_enabled();
         let sidebar_content = if sidebar_on_right {
             Container::new(scrollable_content)
