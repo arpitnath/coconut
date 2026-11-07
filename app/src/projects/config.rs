@@ -78,6 +78,18 @@ pub struct ReviewSection {
     pub rules: Vec<PathBuf>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrailSection {
+    /// Whether agent turns in the project are recorded.
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
 /// A project file at `<config_dir>/<slug>.toml`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +110,8 @@ pub struct ProjectConfig {
     legacy_agents: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<TrailSection>,
     #[serde(skip)]
     canonical_roots: Vec<PathBuf>,
 }
@@ -120,7 +134,12 @@ impl ProjectConfig {
             },
             legacy_agents: None,
             review: None,
+            trail: None,
         }
+    }
+
+    pub fn trail_enabled(&self) -> bool {
+        self.trail.as_ref().is_none_or(|trail| trail.enabled)
     }
 
     /// Parses a project file. `roots` keeps the written form; comparisons use

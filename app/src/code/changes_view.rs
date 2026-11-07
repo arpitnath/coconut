@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pathfinder_color::ColorU;
 use settings::Setting as _;
@@ -30,6 +31,7 @@ use crate::code::editor_management::DiffKind;
 use crate::code::active_file::ActiveFileModel;
 use crate::code::agent_touch::{self, Touch};
 use crate::code::edit_log::{EditNotifier, LogLocation};
+use crate::code::trail::TrailStore;
 use crate::code::git_stage::{self, Discard};
 use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
@@ -431,19 +433,15 @@ impl ChangesView {
         self.generation += 1;
         let generation = self.generation;
         let location = LogLocation::current(ctx);
-        let roots: Vec<(PathBuf, Option<PathBuf>)> = self
-            .roots
-            .iter()
-            .map(|root| {
-                let log = location.as_ref().and_then(|location| location.log_path(root));
-                (root.clone(), log)
-            })
-            .collect();
+        let roots = self.roots.clone();
         ctx.spawn(
             async move {
                 let mut sections = Vec::new();
-                for (root, log) in roots {
-                    if let Ok(section) = load_root(root, log).await {
+                for root in roots {
+                    let trail = location
+                        .as_ref()
+                        .and_then(|location| TrailStore::for_repo(location, &root));
+                    if let Ok(section) = load_root(root, trail).await {
                         sections.push(section);
                     }
                 }
@@ -1313,7 +1311,7 @@ fn make_row(top: &Path, rel: &str, letter: char) -> ChangeRow {
     }
 }
 
-async fn load_root(root: PathBuf, log: Option<PathBuf>) -> anyhow::Result<RootChanges> {
+async fn load_root(root: PathBuf, trail: Option<Arc<TrailStore>>) -> anyhow::Result<RootChanges> {
     let top = warp_util::git::run_git_command(&root, &["rev-parse", "--show-toplevel"]).await?;
     let top = PathBuf::from(top.trim());
     let output = warp_util::git::run_git_command(
@@ -1323,7 +1321,7 @@ async fn load_root(root: PathBuf, log: Option<PathBuf>) -> anyhow::Result<RootCh
     .await?;
     let mut changes = parse_status(root, &top, &output);
     changes.branch = git_stage::current_branch(&changes.root).await.ok();
-    if let Some(log) = log {
+    if let Some(trail) = trail {
         let relative = |row: &ChangeRow| {
             row.path
                 .strip_prefix(&top)
@@ -1340,7 +1338,7 @@ async fn load_root(root: PathBuf, log: Option<PathBuf>) -> anyhow::Result<RootCh
         .flatten()
         .filter_map(relative)
         .collect();
-        let touched = agent_touch::touched(&top, &log, &rels).await;
+        let touched = agent_touch::touched(&top, &trail, &rels).await;
         for rows in [
             &mut changes.conflicts,
             &mut changes.staged,
