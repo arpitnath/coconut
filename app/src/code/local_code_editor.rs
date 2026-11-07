@@ -85,6 +85,7 @@ use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::{CommitSha, DiffKind};
 use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
+use crate::code::trail::TrailStore;
 use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage};
 use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
@@ -2811,12 +2812,14 @@ impl LocalCodeEditorView {
         if let Some(previous) = self.blame_request.take() {
             previous.abort();
         }
-        let edit_log = edit_log::LogLocation::current(ctx)
-            .and_then(|location| location.log_path(&repo_root));
-        if let Some(log) = edit_log.clone() {
+        let location = edit_log::LogLocation::current(ctx);
+        if let Some(location) = location.clone() {
             let (root, rel) = (repo_root.clone(), path.clone());
             ctx.spawn(
-                async move { agent_touch::touched(&root, &log, &[rel.clone()]).await.remove(&rel) },
+                async move {
+                    let trail = TrailStore::for_repo(&location, &root)?;
+                    agent_touch::touched(&root, &trail, &[rel.clone()]).await.remove(&rel)
+                },
                 |me, touch, ctx| {
                     if me.agent_touch != touch {
                         me.agent_touch = touch;
@@ -2826,11 +2829,14 @@ impl LocalCodeEditorView {
             );
         }
         if self.git_diff.is_some() {
-            let Some(log) = edit_log else {
+            let Some(location) = location else {
                 return;
             };
             self.blame_request = Some(ctx.spawn(
-                async move { blame::load_agent_lines(&repo_root, &path, &log).await },
+                async move {
+                    let trail = TrailStore::for_repo(&location, &repo_root)?;
+                    blame::load_agent_lines(&repo_root, &path, &trail)
+                },
                 |me, loaded, ctx| {
                     me.blame_request = None;
                     me.agent_blame = loaded;
@@ -2842,7 +2848,8 @@ impl LocalCodeEditorView {
         let handle = ctx.spawn(
             async move {
                 let remote = blame::remote_url(&repo_root).await;
-                (blame::load(&repo_root, &path, edit_log.as_deref()).await, remote)
+                let trail = location.and_then(|location| TrailStore::for_repo(&location, &repo_root));
+                (blame::load(&repo_root, &path, trail.as_deref()).await, remote)
             },
             |me, (loaded, remote), ctx| {
                 me.blame_request = None;

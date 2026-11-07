@@ -8,8 +8,8 @@ use chrono::{DateTime, Utc};
 use similar::{ChangeTag, TextDiff};
 use warp_util::git::run_git_command;
 
-use super::edit_log::{EditRecord, records_for};
 use super::session_names::display_name;
+use super::trail::{self, TrailStore};
 use crate::projects::format_last_opened;
 
 #[cfg(test)]
@@ -99,49 +99,44 @@ pub struct Turn {
     pub after: String,
 }
 
-/// How many of a file's newest turns are read, to bound the git calls.
+/// How many of a file's newest turns are read.
 const MAX_TURNS: usize = 20;
 
-fn turn_annotation(record: &EditRecord) -> Arc<Annotation> {
+fn turn_annotation(turn: &trail::Turn) -> Arc<Annotation> {
     Arc::new(Annotation {
-        author: record.agent.clone(),
-        time: record.ended,
-        summary: record.prompt.clone(),
+        author: turn.agent.clone(),
+        time: turn.ended,
+        summary: turn.prompt.clone(),
         source: AnnotationSource::Session {
-            session_id: record.session_id.clone(),
-            agent: record.agent.clone(),
-            prompt: record.prompt.clone(),
-            turn_id: record.turn_id.clone(),
+            session_id: turn.session_id.clone(),
+            agent: turn.agent.clone(),
+            prompt: turn.prompt.clone(),
+            turn_id: turn.turn_id.clone(),
         },
     })
 }
 
-async fn blob_text(repo_root: &Path, blob: Option<&str>) -> Option<String> {
-    match blob {
-        Some(blob) => run_git_command(repo_root, &["cat-file", "-p", blob]).await.ok(),
+fn object_text(store: &TrailStore, hash: Option<&str>) -> Option<String> {
+    match hash {
+        Some(hash) => String::from_utf8(store.object(hash)?).ok(),
         None => Some(String::new()),
     }
 }
 
-async fn load_turns(repo_root: &Path, path: &str, log: &Path) -> Vec<Turn> {
+fn load_turns(repo_root: &Path, path: &str, store: &TrailStore) -> Vec<Turn> {
     let root = dunce::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let mut records = records_for(log, &root.to_string_lossy(), path);
-    records.drain(..records.len().saturating_sub(MAX_TURNS));
-    let mut turns = Vec::new();
-    for record in &records {
-        let (Some(before), Some(after)) = (
-            blob_text(&root, record.before.as_deref()).await,
-            blob_text(&root, Some(&record.after)).await,
-        ) else {
-            continue;
-        };
-        turns.push(Turn {
-            annotation: turn_annotation(record),
-            before,
-            after,
-        });
-    }
-    turns
+    let mut history = store.turns_for_path(&root, path);
+    history.drain(..history.len().saturating_sub(MAX_TURNS));
+    history
+        .iter()
+        .filter_map(|(turn, file)| {
+            Some(Turn {
+                annotation: turn_annotation(turn),
+                before: object_text(store, file.before_hash.as_deref())?,
+                after: object_text(store, Some(&file.after_hash))?,
+            })
+        })
+        .collect()
 }
 
 /// The lines each turn added that later turns kept, as annotations over the last turn's text.
@@ -228,7 +223,7 @@ pub struct FileBlame {
 
 /// Blames `path` (repo-relative) as it is on disk. `None` for files git doesn't track and for
 /// files over [`MAX_BLAME_LINES`].
-pub async fn load(repo_root: &Path, path: &str, edit_log: Option<&Path>) -> Option<FileBlame> {
+pub async fn load(repo_root: &Path, path: &str, trail: Option<&TrailStore>) -> Option<FileBlame> {
     let text = std::fs::read_to_string(repo_root.join(path)).ok()?;
     if text.lines().count() > MAX_BLAME_LINES {
         return None;
@@ -237,8 +232,8 @@ pub async fn load(repo_root: &Path, path: &str, edit_log: Option<&Path>) -> Opti
         .await
         .ok()?;
     let mut lines = parse_porcelain(&output);
-    if let Some(log) = edit_log {
-        let turns = load_turns(repo_root, path, log).await;
+    if let Some(store) = trail {
+        let turns = load_turns(repo_root, path, store);
         if !turns.is_empty() {
             let (layer, layer_text) = agent_layer(&turns);
             lines = lay_under(lines, &remap(&layer, &layer_text, &text));
@@ -248,9 +243,9 @@ pub async fn load(repo_root: &Path, path: &str, edit_log: Option<&Path>) -> Opti
 }
 
 /// Whether an agent turn wrote each line of `path` as it is on disk.
-pub async fn load_agent_lines(repo_root: &Path, path: &str, edit_log: &Path) -> Option<FileBlame> {
+pub fn load_agent_lines(repo_root: &Path, path: &str, trail: &TrailStore) -> Option<FileBlame> {
     let text = std::fs::read_to_string(repo_root.join(path)).ok()?;
-    let turns = load_turns(repo_root, path, edit_log).await;
+    let turns = load_turns(repo_root, path, trail);
     if turns.is_empty() {
         return None;
     }
