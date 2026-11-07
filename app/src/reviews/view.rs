@@ -286,7 +286,7 @@ impl ReviewView {
         ProjectsModel::as_ref(app)
             .projects_by_last_opened()
             .into_iter()
-            .filter(|(_, config)| config.review.as_ref().is_none_or(|review| review.pr.is_none()))
+            .filter(|(_, config)| !config.is_review())
             .flat_map(|(_, config)| config.canonical_roots().to_vec())
             .find(|root| {
                 std::fs::read_to_string(root.join(".git/config")).is_ok_and(|config| {
@@ -335,6 +335,23 @@ impl ReviewView {
         } = opened;
         self.auth = auth;
         self.status = Status::Ready;
+        let (id, title) = (review.pr.project_id(), review.title.clone());
+        let saved = ProjectsModel::handle(ctx).update(ctx, |model, ctx| {
+            model.update_config(
+                &id,
+                |config| match &mut config.review {
+                    Some(section) if section.title.as_ref() != Some(&title) => {
+                        section.title = Some(title);
+                        true
+                    }
+                    Some(_) | None => false,
+                },
+                ctx,
+            )
+        });
+        if let Err(err) = saved {
+            log::warn!("Failed to save the review title: {err:#}");
+        }
         if sync && !head_changed {
             self.show_toast("head unchanged".to_string(), ctx);
             return;

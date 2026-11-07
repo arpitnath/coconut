@@ -717,6 +717,7 @@ pub(super) struct VerticalTabsPanelState {
     show_diff_stats_mouse_state: MouseStateHandle,
     show_details_on_hover_mouse_state: MouseStateHandle,
     panel_right_click_mouse_state: MouseStateHandle,
+    open_review_mouse_state: MouseStateHandle,
     pub(super) show_settings_popup: bool,
 }
 
@@ -755,6 +756,7 @@ impl Default for VerticalTabsPanelState {
             show_diff_stats_mouse_state: Default::default(),
             show_details_on_hover_mouse_state: Default::default(),
             panel_right_click_mouse_state: Default::default(),
+            open_review_mouse_state: Default::default(),
             show_settings_popup: false,
         }
     }
@@ -1885,8 +1887,12 @@ fn render_groups(
     let mut groups = Flex::column()
         .with_main_axis_size(MainAxisSize::Min)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    let mut reviews = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     if !uses_outer_group_container {
         groups = groups.with_spacing(TABS_MODE_ITEM_SPACING);
+        reviews = reviews.with_spacing(TABS_MODE_ITEM_SPACING);
     }
 
     // Consecutive tabs sharing a group_id collapse into a single group container.
@@ -1923,7 +1929,12 @@ fn render_groups(
                 // it's also the absolute last visible tab.
                 let last_member_after_index =
                     (i + run_len == total_visible).then(|| members.last().unwrap().0 + 1);
-                groups.add_child(render_grouped_tab_container(
+                let section = if is_review_group(&group, app) {
+                    &mut reviews
+                } else {
+                    &mut groups
+                };
+                section.add_child(render_grouped_tab_container(
                     state,
                     workspace,
                     &group,
@@ -1994,7 +2005,13 @@ fn render_groups(
         .borrow_mut()
         .retain(|id, _| all_pane_ids.contains(id));
 
-    let groups = groups.finish();
+    let groups = Flex::column()
+        .with_main_axis_size(MainAxisSize::Min)
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(groups.finish())
+        .with_child(render_reviews_header(state, appearance))
+        .with_child(reviews.finish())
+        .finish();
     if uses_outer_group_container {
         groups
     } else {
@@ -2002,6 +2019,57 @@ fn render_groups(
             .with_padding(Padding::uniform(8.).with_top(0.))
             .finish()
     }
+}
+
+/// A group bound to a review project; it sits under Reviews, not among the projects.
+fn is_review_group(group: &TabGroup, app: &AppContext) -> bool {
+    group
+        .project
+        .as_ref()
+        .and_then(|project| ProjectsModel::as_ref(app).get(project))
+        .is_some_and(|config| config.is_review())
+}
+
+/// The "Reviews" row, with its "+" that opens a pull request.
+fn render_reviews_header(state: &VerticalTabsPanelState, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let sub_text = theme.sub_text_color(theme.background());
+    let plus = combo_inner_button(
+        appearance,
+        UiIcon::Plus,
+        false,
+        state.open_review_mouse_state.clone(),
+    )
+    .with_style(
+        UiComponentStyles::default()
+            .set_border_radius(CornerRadius::with_all(CONTROL_BAR_BUTTON_RADIUS))
+            .set_font_color(sub_text.into()),
+    )
+    .build()
+    .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::OpenPullRequestModal))
+    .finish();
+    Container::new(
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Expanded::new(
+                    1.,
+                    Text::new_inline("Reviews", appearance.ui_font_family(), 12.)
+                        .with_color(sub_text.into())
+                        .finish(),
+                )
+                .finish(),
+            )
+            .with_child(
+                ConstrainedBox::new(plus)
+                    .with_height(SPLIT_BUTTON_HEIGHT)
+                    .finish(),
+            )
+            .finish(),
+    )
+    .with_padding(Padding::uniform(4.).with_left(8.).with_top(12.))
+    .finish()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3999,8 +4067,8 @@ fn editor_view_code_subtitle(code_pane: &CodePane, roots: &[PathBuf], app: &AppC
     }
 }
 
-/// "<repo> · <branch>" for a project group's primary root. The branch comes from a member
-/// terminal sitting in that repo.
+/// "<repo> · <branch>" for a project group's primary root, or a review's pull request title.
+/// The branch comes from a member terminal sitting in that repo.
 fn project_group_subtitle(
     workspace: &Workspace,
     group: &TabGroup,
@@ -4008,10 +4076,11 @@ fn project_group_subtitle(
     app: &AppContext,
 ) -> Option<String> {
     let project = group.project.as_ref()?;
-    let root = ProjectsModel::as_ref(app)
-        .get(project)?
-        .primary_root()?
-        .to_path_buf();
+    let config = ProjectsModel::as_ref(app).get(project)?;
+    if config.is_review() {
+        return config.review.as_ref()?.title.clone();
+    }
+    let root = config.primary_root()?.to_path_buf();
     let repo = root.file_name()?.to_string_lossy().into_owned();
     let branch = members.iter().find_map(|(tab_index, _)| {
         let view = workspace

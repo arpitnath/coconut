@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 pub mod doubts;
 pub mod git;
+pub mod open_modal;
 mod palette;
 pub mod signals;
 pub mod store;
@@ -50,6 +51,15 @@ impl PrRef {
     /// `owner-repo-number`: the checkout folder's name and the review's key in the store.
     pub fn key(&self) -> String {
         format!("{}-{}-{}", self.owner, self.repo, self.number)
+    }
+
+    /// The review project's name, as the Reviews section shows it.
+    pub fn project_name(&self) -> String {
+        format!("{}/{} #{}", self.owner, self.repo, self.number)
+    }
+
+    pub fn project_id(&self) -> crate::projects::ProjectId {
+        crate::projects::ProjectId(crate::projects::slugify(&self.project_name()))
     }
 
     pub fn url(&self) -> String {
@@ -490,7 +500,7 @@ impl ReviewSweeper {
         let dbs: Vec<PathBuf> = crate::projects::ProjectsModel::as_ref(ctx)
             .projects_by_last_opened()
             .into_iter()
-            .filter(|(_, config)| config.review.as_ref().is_some_and(|review| review.pr.is_some()))
+            .filter(|(_, config)| config.is_review())
             .map(|(id, _)| dir.join(id.as_str()).join("trail.sqlite"))
             .collect();
         ctx.spawn(

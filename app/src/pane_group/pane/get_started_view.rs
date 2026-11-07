@@ -89,6 +89,7 @@ impl GetStartedView {
         self.recent = model
             .projects_by_last_opened()
             .into_iter()
+            .filter(|(_, config)| !config.is_review())
             .take(RECENT_LIMIT)
             .map(|(id, config)| {
                 let branch = config.primary_root().and_then(current_branch);

@@ -83,6 +83,7 @@ impl ProjectsPageView {
         model
             .projects_by_last_opened()
             .into_iter()
+            .filter(|(_, config)| !config.is_review())
             .map(|(id, config)| ProjectRow {
                 id: id.clone(),
                 name: config.name.clone(),

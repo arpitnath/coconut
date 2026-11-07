@@ -169,6 +169,7 @@ use crate::pane_group::{
     PaneId, PanesLayout, ProcessPanelPane, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
+use crate::reviews::open_modal::{OpenPrModal, OpenPrModalEvent};
 use crate::projects::{
     NewProjectModal, NewProjectModalEvent, ProjectConfig, ProjectId, ProjectManagementModel,
     ProjectsModel, ProjectsModelEvent, ReviewSection, Role,
@@ -726,6 +727,7 @@ pub struct Workspace {
     pending_session_config_replacement: Option<PendingSessionConfigReplacement>,
     new_worktree_modal: ModalViewState<Modal<NewWorktreeModal>>,
     new_project_modal: ModalViewState<Modal<NewProjectModal>>,
+    open_pr_modal: ModalViewState<Modal<OpenPrModal>>,
     /// Group whose project configures the next tab's terminal, for tabs that join a group only
     /// after they are created.
     next_tab_group: Option<TabGroupId>,
@@ -1478,6 +1480,36 @@ impl Workspace {
         ModalViewState::new(modal)
     }
 
+    fn build_open_pr_modal(ctx: &mut ViewContext<Self>) -> ModalViewState<Modal<OpenPrModal>> {
+        let body = ctx.add_typed_action_view(OpenPrModal::new);
+        ctx.subscribe_to_view(&body, |me, _, event, ctx| match event {
+            OpenPrModalEvent::Close => me.close_open_pr_modal(ctx),
+            OpenPrModalEvent::Open(url) => {
+                me.close_open_pr_modal(ctx);
+                let url = url.clone();
+                me.open_review(&url, ctx);
+            }
+        });
+        let modal = ctx.add_typed_action_view(|ctx| {
+            Modal::new(Some("Open a pull request".to_string()), body, ctx).with_modal_style(
+                UiComponentStyles {
+                    width: Some(460.),
+                    ..Default::default()
+                },
+            )
+        });
+        ctx.subscribe_to_view(&modal, |me, _, event, ctx| match event {
+            ModalEvent::Close => me.close_open_pr_modal(ctx),
+        });
+        ModalViewState::new(modal)
+    }
+
+    fn close_open_pr_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        self.current_workspace_state.is_open_pr_modal_open = false;
+        self.open_pr_modal.close();
+        ctx.notify();
+    }
+
     fn close_new_project_modal(&mut self, ctx: &mut ViewContext<Self>) {
         self.current_workspace_state.is_new_project_modal_open = false;
         self.new_project_modal.close();
@@ -1967,6 +1999,7 @@ impl Workspace {
         let tab_config_params_modal = Self::build_tab_config_params_modal(ctx);
         let new_worktree_modal = Self::build_new_worktree_modal(ctx);
         let new_project_modal = Self::build_new_project_modal(ctx);
+        let open_pr_modal = Self::build_open_pr_modal(ctx);
 
         let session_config_modal = Self::build_session_config_modal(ctx);
 
@@ -2224,6 +2257,7 @@ impl Workspace {
             pending_session_config_replacement: None,
             new_worktree_modal,
             new_project_modal,
+            open_pr_modal,
             next_tab_group: None,
             next_tab_directory: None,
             command_search_view,
@@ -4561,7 +4595,11 @@ impl Workspace {
                     .into_item(),
             );
             ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.reload(ctx));
-            for (id, config) in ProjectsModel::as_ref(ctx).projects_by_last_opened() {
+            for (id, config) in ProjectsModel::as_ref(ctx)
+                .projects_by_last_opened()
+                .into_iter()
+                .filter(|(_, config)| !config.is_review())
+            {
                 menu_items.push(
                     MenuItemFields::new(format!("Open project: {}", config.name))
                         .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
@@ -4963,8 +5001,8 @@ impl Workspace {
             });
             return;
         };
-        let name = format!("{}/{}#{}", pr.owner, pr.repo, pr.number);
-        let id = ProjectId(crate::projects::slugify(&name));
+        let name = pr.project_name();
+        let id = pr.project_id();
         if ProjectsModel::as_ref(ctx).get(&id).is_none() {
             let mut config = ProjectConfig::new(name, vec![checkout], Role::Review);
             config.review = Some(ReviewSection {
@@ -15694,6 +15732,14 @@ impl TypedActionView for Workspace {
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
             OpenReview(url) => self.open_review(url, ctx),
+            OpenPullRequestModal => {
+                self.open_pr_modal.view.update(ctx, |modal, ctx| {
+                    modal.body().update(ctx, |body, ctx| body.on_open(ctx));
+                });
+                self.open_pr_modal.open();
+                self.current_workspace_state.is_open_pr_modal_open = true;
+                ctx.notify();
+            }
             OpenLspLogs { log_path } => self.open_lsp_logs(log_path, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {
@@ -17509,6 +17555,9 @@ impl View for Workspace {
 
         if self.new_project_modal.is_open() {
             stack.add_child(self.new_project_modal.render());
+        }
+        if self.open_pr_modal.is_open() {
+            stack.add_child(self.open_pr_modal.render());
         }
         if self.new_worktree_modal.is_open() {
             stack.add_child(self.new_worktree_modal.render());

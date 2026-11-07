@@ -509,6 +509,8 @@ pub enum WorkspaceAction {
     OpenProject(crate::projects::ProjectId),
     /// `workspace:open_review <url>`: open a GitHub pull request in its own review project.
     OpenReview(String),
+    /// Open the "Open a pull request" modal.
+    OpenPullRequestModal,
     /// Tail a language server's log file in a new terminal pane.
     OpenLspLogs { log_path: std::path::PathBuf },
     /// Open a new window holding a new group for the project.
@@ -717,6 +719,7 @@ impl WorkspaceAction {
             | OpenTabConfigRepoPicker { .. }
             | OpenNewWorktreeModal
             | NewProject
+            | OpenPullRequestModal
             | OpenProjectInNewWindow(_)
             | AddProjectRoot(_)
             | RemoveProjectRoot(..)
