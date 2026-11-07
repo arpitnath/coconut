@@ -315,6 +315,8 @@ pub(super) struct HoverIntel {
     pub(super) changed: Arc<HashSet<String>>,
     pub(super) seq: u64,
     pub(super) note: Option<String>,
+    pub(super) touched: Option<String>,
+    pub(super) touched_cache: std::collections::HashMap<(String, usize), String>,
 }
 
 pub(super) enum LspHoverState {
@@ -393,8 +395,9 @@ struct SentLspRequest {
 /// Pause after a crashed server is back before its unanswered request is re-issued.
 const REPLAY_DELAY: Duration = Duration::from_millis(500);
 
-pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 400.;
-pub(super) const HOVER_TOOLTIP_MAX_HEIGHT: f32 = 100.;
+pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 560.;
+pub(super) const HOVER_TOOLTIP_MAX_HEIGHT_FRACTION: f32 = 0.4;
+pub(super) const HOVER_TOOLTIP_FALLBACK_MAX_HEIGHT: f32 = 240.;
 
 pub struct LocalCodeEditorView {
     pub(super) editor: ViewHandle<CodeEditorView>,
@@ -3095,6 +3098,8 @@ impl LocalCodeEditorView {
             changed,
             seq: 0,
             note: None,
+            touched: None,
+            touched_cache: Default::default(),
         });
     }
 
