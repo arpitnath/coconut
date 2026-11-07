@@ -487,6 +487,7 @@ pub struct CodePaneTab {
     pub code_pane_id: i32,
     pub tab_index: i32,
     pub local_path: Option<Vec<u8>>,
+    pub diff_data: Option<String>,
 }
 
 #[derive(Identifiable, Queryable, Selectable)]
@@ -654,6 +655,7 @@ pub struct NewCodePaneTab {
     pub code_pane_id: i32,
     pub tab_index: i32,
     pub local_path: Option<Vec<u8>>,
+    pub diff_data: Option<String>,
 }
 
 #[derive(Insertable)]

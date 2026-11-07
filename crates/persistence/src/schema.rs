@@ -99,6 +99,7 @@ diesel::table! {
         code_pane_id -> Integer,
         tab_index -> Integer,
         local_path -> Nullable<Binary>,
+        diff_data -> Nullable<Text>,
     }
 }
 

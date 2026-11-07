@@ -921,6 +921,10 @@ fn save_pane_state(
                     code_pane_id: id,
                     tab_index: tab_idx as i32,
                     local_path: tab.path.clone().map(encode_path),
+                    diff_data: tab
+                        .diff
+                        .as_ref()
+                        .and_then(|diff| serde_json::to_string(diff).ok()),
                 };
                 diesel::insert_into(schema::code_pane_tabs::dsl::code_pane_tabs)
                     .values(tab_row)
@@ -1300,6 +1304,9 @@ fn read_node(conn: &mut SqliteConnection, node: model::PaneNode) -> Result<PaneN
                         .into_iter()
                         .map(|row| CodePaneTabSnapshot {
                             path: row.local_path.map(decode_path),
+                            diff: row
+                                .diff_data
+                                .and_then(|data| serde_json::from_str(&data).ok()),
                         })
                         .collect();
                     let active_tab_index = code_pane.active_tab_index as usize;

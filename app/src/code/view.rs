@@ -240,6 +240,10 @@ impl TabData {
         self.location.as_ref()
     }
 
+    pub fn diff(&self) -> Option<DiffKind> {
+        self.diff
+    }
+
     /// The editor showing this tab's file.
     pub fn editor_view(&self) -> &ViewHandle<LocalCodeEditorView> {
         &self.editor_view
@@ -378,6 +382,10 @@ impl CodeView {
     ) -> Self {
         let mut view = Self::new_internal(source, ctx);
         for tab_snapshot in tabs {
+            if let (Some(kind), Some(path)) = (tab_snapshot.diff, tab_snapshot.path.clone()) {
+                view.open_diff(path, kind, ctx);
+                continue;
+            }
             let location = tab_snapshot.path.clone().map(LocalOrRemotePath::Local);
             let tab_data = view.build_tab_data(location, false, ctx);
             view.tab_group.push(tab_data);
