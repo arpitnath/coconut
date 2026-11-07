@@ -16,7 +16,6 @@ mod link_detection;
 mod open_in_warp;
 mod pane_impl;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) mod plugin_instructions_block;
 pub mod rich_content;
 mod shell_terminated_banner;
 pub mod ssh_file_upload;
@@ -1271,8 +1270,6 @@ pub enum Event {
     OpenAutoReloadModal {
         purchased_credits: i32,
     },
-    #[cfg(not(target_family = "wasm"))]
-    OpenPluginInstructionsPane(CLIAgent, PluginModalKind),
     ShowToast {
         message: String,
         flavor: ToastFlavor,
@@ -6678,17 +6675,9 @@ impl TerminalView {
 
         self.update_pane_configuration(ctx);
 
-        let has_plugin_instructions_block = self.rich_content_views.iter().any(|rc| {
-            matches!(
-                rc.metadata(),
-                Some(RichContentMetadata::PluginInstructionsBlock)
-            )
-        });
-
         if TerminalSettings::as_ref(ctx).should_show_zero_state_block(ctx)
             && !self.model.lock().block_list().is_restored_session()
             && !is_subshell_or_ssh
-            && !has_plugin_instructions_block
         {
             let zero_state_block = ctx.add_typed_action_view(|ctx| {
                 TerminalViewZeroStateBlock::new(&self.model_events_handle, ctx)
@@ -7055,22 +7044,6 @@ impl TerminalView {
 
             ctx.notify();
         }
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn remove_plugin_instructions_block(
-        &mut self,
-        block_handle: ViewHandle<plugin_instructions_block::PluginInstructionsBlock>,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        let block_id = block_handle.id();
-        self.rich_content_views
-            .retain(|rich_content| rich_content.view_id() != block_id);
-        self.model
-            .lock()
-            .block_list_mut()
-            .remove_rich_content(block_id);
-        ctx.notify();
     }
 
     /// Generates command corrections, if applicable.
