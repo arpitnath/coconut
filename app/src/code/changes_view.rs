@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use pathfinder_color::ColorU;
+use settings::Setting as _;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::AnsiColorIdentifier;
@@ -30,7 +31,9 @@ use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
 use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
 use crate::view_components::action_button::{ActionButton, AdjoinedSide, PrimaryTheme};
+use crate::settings::CodeSettings;
 use crate::workspace::Workspace;
+use warp_errors::report_if_error;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -873,6 +876,24 @@ impl ChangesView {
         });
     }
 
+    fn run_discard(
+        &mut self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        discard: Discard,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.run_git(
+            async move {
+                for path in &paths {
+                    git_stage::discard_file(&root, path, discard).await?;
+                }
+                Ok(())
+            },
+            ctx,
+        );
+    }
+
     fn confirm_discard(
         &mut self,
         root: PathBuf,
@@ -880,6 +901,10 @@ impl ChangesView {
         discard: Discard,
         ctx: &mut ViewContext<Self>,
     ) {
+        if discard != Discard::Untracked && *CodeSettings::as_ref(ctx).skip_discard_confirm {
+            self.run_discard(root, paths, discard, ctx);
+            return;
+        }
         let name = match paths.as_slice() {
             [path] => path
                 .file_name()
@@ -894,17 +919,7 @@ impl ChangesView {
         let handle = ctx.handle();
         let confirm = ModalButton::for_app("Discard", move |app| {
             if let Some(view) = handle.upgrade(app) {
-                view.update(app, |view, ctx| {
-                    view.run_git(
-                        async move {
-                            for path in &paths {
-                                git_stage::discard_file(&root, path, discard).await?;
-                            }
-                            Ok(())
-                        },
-                        ctx,
-                    )
-                });
+                view.update(app, |view, ctx| view.run_discard(root, paths, discard, ctx));
             }
         });
         let cancel = ModalButton::for_app("Cancel", |_| {});
@@ -912,7 +927,13 @@ impl ChangesView {
             message,
             "This can't be undone.",
             vec![confirm, cancel],
-            |_| {},
+            move |app| {
+                if discard != Discard::Untracked {
+                    CodeSettings::handle(app).update(app, |settings, ctx| {
+                        report_if_error!(settings.skip_discard_confirm.set_value(true, ctx))
+                    });
+                }
+            },
         );
         if cfg!(target_os = "macos") {
             AppContext::show_native_platform_modal(ctx, dialog);
