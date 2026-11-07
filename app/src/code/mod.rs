@@ -30,6 +30,7 @@ pub mod editor;
 pub mod editor_management;
 pub mod blame;
 pub mod blame_card;
+pub mod agent_touch;
 pub mod edit_log;
 pub mod session_names;
 pub mod git_base;
