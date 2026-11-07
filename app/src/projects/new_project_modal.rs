@@ -354,16 +354,20 @@ impl View for NewProjectModal {
 
         let mut body = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(Self::label("Name", appearance))
-            .with_child(ChildView::new(&self.name_editor).finish())
-            .with_child(
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        // A review takes its name and checkout from the pull request.
+        let project_fields = self.role != Role::Review;
+        if project_fields {
+            body.add_child(Self::label("Name", appearance));
+            body.add_child(ChildView::new(&self.name_editor).finish());
+            body.add_child(
                 Container::new(Self::label("Roots", appearance))
                     .with_margin_top(SECTION_GAP)
                     .finish(),
-            )
-            .with_child(ChildView::new(&self.repo_picker).finish());
-        for root in &self.extra_roots {
+            );
+            body.add_child(ChildView::new(&self.repo_picker).finish());
+        }
+        for root in self.extra_roots.iter().filter(|_| project_fields) {
             body.add_child(
                 Container::new(
                     Text::new_inline(
@@ -378,19 +382,21 @@ impl View for NewProjectModal {
                 .finish(),
             );
         }
-        body.add_child(
-            Container::new(self.text_button(
-                "+ Add root",
-                self.add_root_mouse_state.clone(),
-                Some(NewProjectModalAction::AddRoot),
-                appearance,
-            ))
-            .with_margin_top(LABEL_GAP)
-            .finish(),
-        );
+        if project_fields {
+            body.add_child(
+                Container::new(self.text_button(
+                    "+ Add root",
+                    self.add_root_mouse_state.clone(),
+                    Some(NewProjectModalAction::AddRoot),
+                    appearance,
+                ))
+                .with_margin_top(LABEL_GAP)
+                .finish(),
+            );
+        }
         body.add_child(
             Container::new(Self::label("Role", appearance))
-                .with_margin_top(SECTION_GAP)
+                .with_margin_top(if project_fields { SECTION_GAP } else { 0. })
                 .finish(),
         );
         body.add_child(self.render_roles(appearance));
