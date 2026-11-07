@@ -399,6 +399,10 @@ pub async fn pr_files(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result
     Ok(parse_pr_files(&raw, &parse_numstat(&counts), &parse_numstat(&ws)))
 }
 
+pub async fn pr_diff(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result<String> {
+    git(dir, &["diff", "--no-color", "--no-ext-diff", base, head], auth).await
+}
+
 /// Every path in the tree at `rev`; trees are present even in a blob-filtered clone.
 pub async fn ls_tree(dir: &Path, rev: &str, auth: &Auth) -> Result<Vec<String>> {
     let out = git(dir, &["ls-tree", "-r", "-z", "--name-only", rev], auth).await?;

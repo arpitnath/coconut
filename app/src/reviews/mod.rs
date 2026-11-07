@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 pub mod git;
 mod palette;
+pub mod signals;
 pub mod store;
 mod tree;
 pub mod view;
@@ -374,12 +375,13 @@ pub async fn open(
     store: store::ReviewStore,
     local_clone: Option<PathBuf>,
     path_env: Option<String>,
+    sensitive: Vec<String>,
 ) -> anyhow::Result<Opened> {
     let auth = git::Auth::load(path_env).await;
     let meta = git::pr_meta(&pr, &auth).await?;
     let checkout = git::checkout(&pr, &meta, local_clone.as_deref(), &auth).await?;
     let prev = store.load(&pr);
-    let (review, head_changed) = match prev {
+    let (mut review, head_changed) = match prev {
         Some(mut prev) if prev.head_sha == meta.head_sha => {
             prev.dir = checkout.dir;
             store.save(&prev)?;
@@ -442,6 +444,15 @@ pub async fn open(
             (review, prev.is_some())
         }
     };
+    let diff = git::pr_diff(&review.dir, &review.base_sha, &review.head_sha, &auth)
+        .await
+        .unwrap_or_default();
+    review.signals = signals::compute(
+        &diff,
+        &review.chunks,
+        &signals::sensitive_terms(&sensitive),
+        &signals::read_codeowners(&review.dir),
+    );
     let tree = git::ls_tree(&review.dir, &review.head_sha, &auth).await?;
     Ok(Opened {
         review,

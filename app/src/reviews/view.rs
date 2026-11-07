@@ -25,6 +25,7 @@ use warpui::{
     ViewHandle,
 };
 
+use super::signals;
 use super::git::{self, Auth};
 use super::palette::{Palette, PaletteRow, kbd};
 use super::store::ReviewStore;
@@ -245,6 +246,16 @@ impl ReviewView {
         self.pane_configuration.clone()
     }
 
+    fn sensitive_terms(&self, app: &AppContext) -> Vec<String> {
+        ProjectsModel::as_ref(app)
+            .projects_by_last_opened()
+            .into_iter()
+            .filter_map(|(_, config)| config.review.as_ref())
+            .filter(|review| review.pr.as_deref().and_then(PrRef::parse).as_ref() == Some(&self.pr))
+            .flat_map(|review| review.sensitive.clone())
+            .collect()
+    }
+
     /// The user's own clone of the repo, from the projects they have.
     fn local_clone(&self, app: &AppContext) -> Option<PathBuf> {
         let needles = [
@@ -274,13 +285,14 @@ impl ReviewView {
         self.syncing = true;
         let pr = self.pr.clone();
         let local_clone = self.local_clone(ctx);
+        let sensitive = self.sensitive_terms(ctx);
         #[cfg(feature = "local_tty")]
         let path_env = LocalShellState::handle(ctx)
             .update(ctx, |shell, ctx| shell.get_interactive_path_env_var(ctx));
         #[cfg(not(feature = "local_tty"))]
         let path_env = futures::future::ready(None);
         ctx.spawn(
-            async move { super::open(pr, store, local_clone, path_env.await).await },
+            async move { super::open(pr, store, local_clone, path_env.await, sensitive).await },
             move |me, result, ctx| {
                 me.syncing = false;
                 match result {
@@ -1423,7 +1435,8 @@ impl ReviewView {
                                 .get(path)
                                 .into_iter()
                                 .flatten()
-                                .map(|signal| signal.kind.clone()),
+                                .filter_map(|signal| signals::glyph(&signal.kind))
+                                .map(str::to_string),
                         );
                         if file.ws_only {
                             badges.push("ws".to_string());
@@ -1773,7 +1786,7 @@ impl ReviewView {
         {
             let line = signals
                 .iter()
-                .map(|signal| format!("{} {}", signal.kind, signal.note))
+                .map(|signal| format!("{} {}", signal.kind, signals::line_note(signal)))
                 .collect::<Vec<_>>()
                 .join("   ");
             column.add_child(
