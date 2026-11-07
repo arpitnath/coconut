@@ -16544,6 +16544,13 @@ impl TypedActionView for Workspace {
                     self.toggle_left_panel_view(&LeftPanelAction::ProjectExplorer, is_showing, ctx);
                 }
             }
+            ToggleChanges => {
+                if *CodeSettings::as_ref(ctx).show_project_explorer {
+                    let is_showing =
+                        self.left_panel_view.as_ref(ctx).active_view() == ToolPanelView::Changes;
+                    self.toggle_left_panel_view(&LeftPanelAction::Changes, is_showing, ctx);
+                }
+            }
             OpenProjectExplorer => {
                 if *CodeSettings::as_ref(ctx).show_project_explorer {
                     self.open_left_panel_view(&LeftPanelAction::ProjectExplorer, ctx);

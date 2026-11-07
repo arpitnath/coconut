@@ -473,6 +473,7 @@ pub enum WorkspaceAction {
     NavigatePrevPaneOrPanel,
     NavigateNextPaneOrPanel,
     ToggleProjectExplorer,
+    ToggleChanges,
     OpenProjectExplorer,
     ToggleGlobalSearch,
     ToggleHiddenFiles,
@@ -761,6 +762,7 @@ impl WorkspaceAction {
             | NavigatePrevPaneOrPanel
             | NavigateNextPaneOrPanel
             | ToggleProjectExplorer
+            | ToggleChanges
             | OpenProjectExplorer
             | ToggleGlobalSearch
             | ToggleHiddenFiles

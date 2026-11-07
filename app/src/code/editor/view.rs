@@ -1946,6 +1946,15 @@ impl CodeEditorView {
         }
     }
 
+    fn hunk_range_at_cursor(&self, ctx: &ViewContext<Self>) -> Option<Range<LineCount>> {
+        let cursor = self.active_cursor_line_for_line_numbers(ctx)?.as_usize();
+        let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+        (0..diff.diff_hunk_count())
+            .filter_map(|index| diff.line_range_by_diff_hunk_index(index))
+            .find(|range| range.start <= cursor && cursor < range.end.max(range.start + 1))
+            .map(|range| LineCount::from(range.start)..LineCount::from(range.end))
+    }
+
     pub fn navigate_next_diff_hunk(&self, ctx: &mut ViewContext<Self>) {
         self.nav_bar.update(ctx, |nav_bar, ctx| {
             nav_bar.navigate_down(ctx);

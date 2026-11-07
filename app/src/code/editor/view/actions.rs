@@ -720,6 +720,20 @@ pub fn init(app: &mut AppContext) {
         )
         .with_key_binding("shift-alt-f5")
         .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:stage_hunk_at_cursor",
+            "Stage or unstage the change at the cursor",
+            CodeEditorViewAction::StageHunkAtCursor,
+        )
+        .with_key_binding("ctrl-alt-s")
+        .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:revert_hunk_at_cursor",
+            "Revert the change at the cursor",
+            CodeEditorViewAction::RevertHunkAtCursor,
+        )
+        .with_key_binding("ctrl-alt-z")
+        .with_context_predicate(text_entry.clone()),
     ]);
 }
 
@@ -834,6 +848,8 @@ pub enum CodeEditorViewAction {
     GoToMatchingBracket,
     NextChange,
     PreviousChange,
+    StageHunkAtCursor,
+    RevertHunkAtCursor,
     /// Moves the cursor to a 0-based line, such as a sticky scroll header.
     RevealLine(usize),
     Escape,
@@ -931,6 +947,8 @@ impl CodeEditorViewAction {
             | Self::GoToMatchingBracket
             | Self::NextChange
             | Self::PreviousChange
+            | Self::StageHunkAtCursor
+            | Self::RevertHunkAtCursor
             | Self::RevealLine(_)
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
@@ -1208,6 +1226,16 @@ impl TypedActionView for CodeEditorView {
                 .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
             NextChange => self.jump_to_change(true, ctx),
             PreviousChange => self.jump_to_change(false, ctx),
+            StageHunkAtCursor => {
+                if let Some(line_range) = self.hunk_range_at_cursor(ctx) {
+                    self.handle_action(&ToggleStagedDiffHunk { line_range }, ctx);
+                }
+            }
+            RevertHunkAtCursor => {
+                if let Some(line_range) = self.hunk_range_at_cursor(ctx) {
+                    self.handle_action(&RevertDiffHunk { line_range }, ctx);
+                }
+            }
             RevealLine(line) => self.model.update(ctx, |model, ctx| {
                 model.jump_to_line_column(line + 1, None, ctx)
             }),
