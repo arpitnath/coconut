@@ -276,6 +276,11 @@ impl SplitDiffView {
                 me.refresh(ctx);
             }
         });
+        ctx.subscribe_to_view(&base, |me, _, event, ctx| {
+            if let CodeEditorEvent::Focused = event {
+                me.live.update(ctx, |_, ctx| ctx.emit(CodeEditorEvent::Focused));
+            }
+        });
         let live_render = render_state(&live, ctx);
         let base_render = render_state(&base, ctx);
         ctx.observe(&live_render, |me, _, ctx| {
