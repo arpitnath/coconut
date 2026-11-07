@@ -427,7 +427,6 @@ pub enum Event {
     // Tell the workspace to open the workflow for edit.
     // Tell the workspace to open the workflow modal with an unsaved workflow.
     OpenPromptEditor,
-    OpenCLIAgentToolbarEditor,
     /// tell the workspace to open a file within Warp.
     OpenFileInWarp {
         /// The file path to open.
