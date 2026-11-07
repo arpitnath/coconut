@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::future::Future;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,12 +9,12 @@ use settings::Setting as _;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::AnsiColorIdentifier;
-use warpui::elements::new_scrollable::{NewScrollable, ScrollableAppearance, SingleAxisConfig};
 use warpui::elements::{
-    Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox,
-    Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Radius, Rect, ScrollbarWidth, Stack, Text,
+    Align, Border, ChildAnchor, ChildView, Clipped, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    Rect, ScrollStateHandle, Scrollable, ScrollableElement, ScrollbarWidth, Stack, Text,
+    UniformList, UniformListState,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::{self, FixedBinding};
@@ -55,7 +57,7 @@ const BUTTON_ICON_SIZE: f32 = 14.;
 const BADGE_FONT_SIZE: f32 = 11.;
 const AGENT_DOT_SIZE: f32 = 6.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
     Conflicts,
     Staged,
@@ -116,17 +118,57 @@ pub fn init(app: &mut AppContext) {
     ]);
 }
 
+const ROW_HEIGHT: f32 = 26.;
+
+#[derive(Default, Clone)]
+struct RowHandles {
+    mouse_state: MouseStateHandle,
+    /// Open file, discard, and stage or unstage.
+    button_states: [MouseStateHandle; 3],
+    dot_mouse: MouseStateHandle,
+}
+
 struct ChangeRow {
     letter: char,
     path: PathBuf,
     name: String,
     parent: String,
-    mouse_state: MouseStateHandle,
-    /// Open file, discard, and stage or unstage.
-    button_states: [MouseStateHandle; 3],
+    handles: RowHandles,
     /// Set when an agent session changed the file since its last commit.
     agent: Option<Touch>,
-    dot_mouse: MouseStateHandle,
+}
+
+impl ChangeRow {
+    fn same(&self, other: &Self) -> bool {
+        self.letter == other.letter && self.path == other.path && self.agent == other.agent
+    }
+}
+
+struct GroupRow {
+    root: PathBuf,
+    group: Group,
+    count: usize,
+    by_agents: usize,
+    paths: Vec<PathBuf>,
+    mouse_state: MouseStateHandle,
+    button_states: [MouseStateHandle; 2],
+}
+
+struct FileRow {
+    selection: Selection,
+    letter: char,
+    name: String,
+    parent: String,
+    tooltip: String,
+    agent: Option<Touch>,
+    handles: RowHandles,
+}
+
+#[derive(Clone)]
+enum Row {
+    Root(Arc<str>),
+    Group(Arc<GroupRow>),
+    File(Arc<FileRow>),
 }
 
 #[derive(Default)]
@@ -153,6 +195,15 @@ impl RootChanges {
 
     fn count(&self) -> usize {
         Group::ALL.iter().map(|g| self.rows(*g).len()).sum()
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.branch == other.branch
+            && Group::ALL.iter().all(|group| {
+                let (a, b) = (self.rows(*group), other.rows(*group));
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b))
+            })
     }
 }
 
@@ -207,7 +258,11 @@ pub struct ChangesView {
     selected_index: usize,
     list_focused: bool,
     generation: u64,
-    scroll_state: ClippedScrollStateHandle,
+    scroll_state: ScrollStateHandle,
+    list_state: UniformListState,
+    rows: Arc<Vec<Row>>,
+    row_handles: HashMap<(Group, PathBuf), RowHandles>,
+    header_handles: HashMap<(PathBuf, Group), (MouseStateHandle, [MouseStateHandle; 2])>,
     message_editor: ViewHandle<EditorView>,
     commit_button: ViewHandle<ActionButton>,
     push_menu_button: ViewHandle<ActionButton>,
@@ -270,6 +325,10 @@ impl ChangesView {
             list_focused: false,
             generation: 0,
             scroll_state: Default::default(),
+            list_state: Default::default(),
+            rows: Default::default(),
+            row_handles: HashMap::new(),
+            header_handles: HashMap::new(),
             message_editor,
             commit_button,
             push_menu_button,
@@ -447,16 +506,108 @@ impl ChangesView {
                 }
                 sections
             },
-            move |me, sections, ctx| {
+            move |me, mut sections, ctx| {
                 if me.generation != generation {
                     return;
                 }
+                let unchanged = me.sections.len() == sections.len()
+                    && me.sections.iter().zip(&sections).all(|(a, b)| a.same(b));
+                if unchanged {
+                    return;
+                }
+                me.adopt_handles(&mut sections);
                 me.sections = sections;
+                me.rebuild_rows();
                 me.revalidate_selection();
                 ctx.emit(ChangesEvent::CountChanged);
                 ctx.notify();
             },
         );
+    }
+
+    /// Carries hover state over to rows and headers that were already on screen.
+    fn adopt_handles(&mut self, sections: &mut [RootChanges]) {
+        let mut row_handles = HashMap::new();
+        let mut header_handles = HashMap::new();
+        for section in sections {
+            let lists = [
+                &mut section.conflicts,
+                &mut section.staged,
+                &mut section.changes,
+                &mut section.untracked,
+            ];
+            for ((group, list), header) in Group::ALL
+                .into_iter()
+                .zip(lists)
+                .zip(&mut section.header_states)
+            {
+                let key = (section.root.clone(), group);
+                if let Some(previous) = self.header_handles.remove(&key) {
+                    *header = previous;
+                }
+                header_handles.insert(key, header.clone());
+                for row in list {
+                    let key = (group, row.path.clone());
+                    if let Some(previous) = self.row_handles.remove(&key) {
+                        row.handles = previous;
+                    }
+                    row_handles.insert(key, row.handles.clone());
+                }
+            }
+        }
+        self.row_handles = row_handles;
+        self.header_handles = header_handles;
+    }
+
+    fn rebuild_rows(&mut self) {
+        let multi_root = self.sections.len() > 1;
+        let mut rows = Vec::new();
+        for section in &self.sections {
+            if section.count() == 0 {
+                continue;
+            }
+            if multi_root {
+                rows.push(Row::Root(root_name(&section.root).into()));
+            }
+            for (group, (mouse_state, button_states)) in
+                Group::ALL.into_iter().zip(&section.header_states)
+            {
+                let list = section.rows(group);
+                if list.is_empty() {
+                    continue;
+                }
+                rows.push(Row::Group(Arc::new(GroupRow {
+                    root: section.root.clone(),
+                    group,
+                    count: list.len(),
+                    by_agents: list.iter().filter(|row| row.agent.is_some()).count(),
+                    paths: list.iter().map(|row| row.path.clone()).collect(),
+                    mouse_state: mouse_state.clone(),
+                    button_states: button_states.clone(),
+                })));
+                for row in list {
+                    rows.push(Row::File(Arc::new(FileRow {
+                        selection: Selection {
+                            root: section.root.clone(),
+                            group,
+                            path: row.path.clone(),
+                        },
+                        letter: row.letter,
+                        name: row.name.clone(),
+                        parent: row.parent.clone(),
+                        tooltip: row
+                            .path
+                            .strip_prefix(&section.root)
+                            .unwrap_or(&row.path)
+                            .display()
+                            .to_string(),
+                        agent: row.agent.clone(),
+                        handles: row.handles.clone(),
+                    })));
+                }
+            }
+        }
+        self.rows = Arc::new(rows);
     }
 
     fn flat_rows(&self) -> Vec<Selection> {
@@ -495,6 +646,11 @@ impl ChangesView {
             .iter()
             .position(|row| *row == selection)
             .unwrap_or_default();
+        if let Some(index) = self.rows.iter().position(
+            |row| matches!(row, Row::File(file) if file.selection == selection),
+        ) {
+            self.list_state.scroll_to(index);
+        }
         self.selected = Some(selection);
         ctx.notify();
     }
@@ -522,19 +678,34 @@ impl ChangesView {
         }
     }
 
-    fn render_group_header(
-        group: Group,
-        section: &RootChanges,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let rows = section.rows(group);
-        let count = rows.len();
-        let by_agents = rows.iter().filter(|row| row.agent.is_some()).count();
+    fn render_root_header(name: &str, appearance: &Appearance) -> Box<dyn Element> {
+        ConstrainedBox::new(
+            Container::new(
+                Text::new_inline(name.to_string(), appearance.ui_font_family(), ITEM_FONT_SIZE)
+                    .with_color(appearance.theme().foreground().into())
+                    .with_style(Properties::default().weight(Weight::Bold))
+                    .finish(),
+            )
+            .with_padding_top(ITEM_PADDING)
+            .with_padding_left(8.)
+            .finish(),
+        )
+        .with_height(ROW_HEIGHT)
+        .finish()
+    }
+
+    fn render_group_header(row: &GroupRow, appearance: &Appearance) -> Box<dyn Element> {
+        let GroupRow {
+            root,
+            group,
+            count,
+            by_agents,
+            paths,
+            mouse_state,
+            button_states,
+        } = row;
+        let (count, by_agents) = (*count, *by_agents);
         let title = group.title();
-        let index = Group::ALL.iter().position(|g| *g == group).unwrap_or_default();
-        let (mouse_state, button_states) = &section.header_states[index];
-        let paths: Vec<PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
-        let root = section.root.clone();
         let stage = |unstage| ChangesAction::StageMany {
             root: root.clone(),
             paths: paths.clone(),
@@ -545,27 +716,27 @@ impl ChangesView {
             paths: paths.clone(),
             discard,
         };
-        let buttons = match group {
-            Group::Conflicts => vec![(Icon::Plus, stage(false))],
-            Group::Staged => vec![(Icon::Minus, stage(true))],
-            Group::Changes => vec![
-                (Icon::ReverseLeft, discard(Discard::WorkingTree)),
-                (Icon::Plus, stage(false)),
-            ],
-            Group::Untracked => vec![
-                (Icon::ReverseLeft, discard(Discard::Untracked)),
-                (Icon::Plus, stage(false)),
-            ],
-        };
         let theme = appearance.theme();
         let color = ItemHighlightState::None.text_and_icon_color(appearance);
-        Hoverable::new(mouse_state.clone(), move |state| {
+        let header = Hoverable::new(mouse_state.clone(), move |state| {
             let mut right = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
             if state.is_hovered() {
-                for ((icon, action), mouse_state) in buttons.iter().zip(button_states) {
+                let buttons = match group {
+                    Group::Conflicts => vec![(Icon::Plus, stage(false))],
+                    Group::Staged => vec![(Icon::Minus, stage(true))],
+                    Group::Changes => vec![
+                        (Icon::ReverseLeft, discard(Discard::WorkingTree)),
+                        (Icon::Plus, stage(false)),
+                    ],
+                    Group::Untracked => vec![
+                        (Icon::ReverseLeft, discard(Discard::Untracked)),
+                        (Icon::Plus, stage(false)),
+                    ],
+                };
+                for ((icon, action), mouse_state) in buttons.into_iter().zip(button_states) {
                     right.add_child(render_row_button(
-                        *icon,
-                        action.clone(),
+                        icon,
+                        action,
                         mouse_state.clone(),
                         appearance,
                     ));
@@ -615,40 +786,30 @@ impl ChangesView {
                     .with_child(right.finish())
                     .finish(),
             )
-            .with_padding_top(ITEM_PADDING * 2.)
-            .with_padding_bottom(ITEM_PADDING)
+            .with_padding_top(ITEM_PADDING)
             .with_padding_left(8.)
             .with_padding_right(8.)
             .finish()
         })
         .with_defer_events_to_children()
-        .finish()
+        .finish();
+        ConstrainedBox::new(header).with_height(ROW_HEIGHT).finish()
     }
 
-    fn render_row(
-        row: &ChangeRow,
-        group: Group,
-        root: &Path,
-        selected: bool,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let clicked = Selection {
-            root: root.to_path_buf(),
-            group,
-            path: row.path.clone(),
-        };
-        let letter = row.letter;
-        let agent = row.agent.clone();
-        let dot_mouse = row.dot_mouse.clone();
-        let name = row.name.clone();
-        let parent = row.parent.clone();
-        let tooltip_text = row
-            .path
-            .strip_prefix(root)
-            .unwrap_or(&row.path)
-            .display()
-            .to_string();
-        Hoverable::new(row.mouse_state.clone(), move |mouse_state| {
+    fn render_row(row: &FileRow, selected: bool, appearance: &Appearance) -> Box<dyn Element> {
+        let FileRow {
+            selection,
+            letter,
+            name,
+            parent,
+            tooltip,
+            agent,
+            handles,
+        } = row;
+        let (root, group, path) = (&selection.root, selection.group, &selection.path);
+        let letter = *letter;
+        let dot_mouse = handles.dot_mouse.clone();
+        let row_element = Hoverable::new(handles.mouse_state.clone(), move |mouse_state| {
             let highlight = ItemHighlightState::new(selected, mouse_state);
             let color = highlight.text_and_icon_color(appearance);
             let dim = appearance.theme().disabled_ui_text_color();
@@ -695,20 +856,20 @@ impl ChangesView {
             if mouse_state.is_hovered() {
                 let unstage = group == Group::Staged;
                 let discard = group.discard();
-                let open = (Icon::File, ChangesAction::OpenFile(row.path.clone()));
+                let open = (Icon::File, ChangesAction::OpenFile(path.clone()));
                 let discard_button = (
                     Icon::ReverseLeft,
                     ChangesAction::Discard {
-                        root: root.to_path_buf(),
-                        path: row.path.clone(),
+                        root: root.clone(),
+                        path: path.clone(),
                         discard,
                     },
                 );
                 let stage = (
                     if unstage { Icon::Minus } else { Icon::Plus },
                     ChangesAction::Stage {
-                        root: root.to_path_buf(),
-                        path: row.path.clone(),
+                        root: root.clone(),
+                        path: path.clone(),
                         unstage,
                     },
                 );
@@ -717,7 +878,7 @@ impl ChangesView {
                 } else {
                     vec![open, discard_button, stage]
                 };
-                for ((icon, action), mouse_state) in buttons.into_iter().zip(&row.button_states) {
+                for ((icon, action), mouse_state) in buttons.into_iter().zip(&handles.button_states) {
                     line.add_child(render_row_button(
                         icon,
                         action,
@@ -763,7 +924,7 @@ impl ChangesView {
             if mouse_state.is_hovered() {
                 let tooltip = appearance
                     .ui_builder()
-                    .tool_tip(tooltip_text.clone())
+                    .tool_tip(tooltip.clone())
                     .build()
                     .finish();
                 let mut stack = Stack::new().with_child(base);
@@ -783,10 +944,12 @@ impl ChangesView {
         })
         .with_defer_events_to_children()
         .with_cursor(Cursor::PointingHand)
-        .on_click(move |ctx, _, _| {
-            ctx.dispatch_typed_action(ChangesAction::RowClicked(clicked.clone()))
+        .on_click({
+            let clicked = selection.clone();
+            move |ctx, _, _| ctx.dispatch_typed_action(ChangesAction::RowClicked(clicked.clone()))
         })
-        .finish()
+        .finish();
+        ConstrainedBox::new(row_element).with_height(ROW_HEIGHT).finish()
     }
 }
 
@@ -822,44 +985,25 @@ impl View for ChangesView {
         let theme = appearance.theme();
         let multi_root = self.sections.len() > 1;
 
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        for section in &self.sections {
-            if section.count() == 0 {
-                continue;
-            }
-            if multi_root {
-                column.add_child(
-                    Container::new(
-                        Text::new_inline(root_name(&section.root),appearance.ui_font_family(), ITEM_FONT_SIZE)
-                            .with_color(theme.foreground().into())
-                            .with_style(Properties::default().weight(Weight::Bold))
-                            .finish(),
-                    )
-                    .with_padding_top(ITEM_PADDING * 2.)
-                    .with_padding_left(8.)
-                    .finish(),
-                );
-            }
-            for group in Group::ALL {
-                let rows = section.rows(group);
-                if rows.is_empty() {
-                    continue;
-                }
-                column.add_child(Self::render_group_header(group, section, appearance));
-                for row in rows {
-                    let selected = self.selected.as_ref().is_some_and(|s| {
-                        s.group == group && s.root == section.root && s.path == row.path
-                    });
-                    column.add_child(Self::render_row(
-                        row,
-                        group,
-                        &section.root,
-                        selected,
+        let rows = self.rows.clone();
+        let selected = self.selected.clone();
+        let build_items = move |range: Range<usize>, app: &AppContext| {
+            let appearance = Appearance::as_ref(app);
+            let len = rows.len();
+            rows[range.start.min(len)..range.end.min(len)]
+                .iter()
+                .map(|row| match row {
+                    Row::Root(name) => Self::render_root_header(name, appearance),
+                    Row::Group(group) => Self::render_group_header(group, appearance),
+                    Row::File(file) => Self::render_row(
+                        file,
+                        selected.as_ref() == Some(&file.selection),
                         appearance,
-                    ));
-                }
-            }
-        }
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
 
         let Some(target) = self.commit_section(app) else {
             return Empty::new().finish();
@@ -875,16 +1019,15 @@ impl View for ChangesView {
             )
             .finish()
         } else {
-            NewScrollable::vertical(
-                SingleAxisConfig::Clipped {
-                    handle: self.scroll_state.clone(),
-                    child: column.finish(),
-                },
+            Scrollable::vertical(
+                self.scroll_state.clone(),
+                UniformList::new(self.list_state.clone(), self.rows.len(), build_items)
+                    .finish_scrollable(),
+                ScrollbarWidth::Auto,
                 theme.nonactive_ui_detail().into(),
                 theme.active_ui_detail().into(),
                 warpui::elements::Fill::None,
             )
-            .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
             .finish()
         };
 
@@ -1112,6 +1255,7 @@ impl ChangesView {
             if let Err(err) = result {
                 log::warn!("Git command from the Changes list failed: {err:#}");
                 me.error = Some(format!("{err:#}"));
+                ctx.notify();
             }
             me.refresh(ctx);
         });
@@ -1304,10 +1448,8 @@ fn make_row(top: &Path, rel: &str, letter: char) -> ChangeRow {
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
         path,
-        mouse_state: Default::default(),
-        button_states: Default::default(),
+        handles: RowHandles::default(),
         agent: None,
-        dot_mouse: Default::default(),
     }
 }
 
