@@ -33,6 +33,8 @@ pub mod blame_card;
 pub mod agent_touch;
 pub mod edit_log;
 pub mod session_names;
+#[cfg(not(target_family = "wasm"))]
+pub mod trail;
 pub mod git_base;
 pub mod git_stage;
 pub mod global_buffer_model;

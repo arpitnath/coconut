@@ -88,17 +88,26 @@ impl LogLocation {
     }
 
     pub fn log_path(&self, repo_root: &Path) -> Option<PathBuf> {
-        let project = self
-            .projects
-            .iter()
-            .find(|(_, roots)| root_for_path(roots, repo_root).is_some());
-        if let Some((slug, _)) = project {
+        if let Some(slug) = self.project_for(repo_root) {
             return Some(self.config_dir.join(slug).join("edits.jsonl"));
         }
-        let digest = Sha256::digest(repo_root.to_string_lossy().as_bytes());
-        let hash: String = format!("{digest:x}").chars().take(16).collect();
+        let hash = root_hash(repo_root);
         Some(dirs::home_dir()?.join(".coconut/edits").join(format!("{hash}.jsonl")))
     }
+
+    /// The agent trail database for the repo's project, else one for the repo alone.
+    pub fn store_path(&self, repo_root: &Path) -> Option<PathBuf> {
+        if let Some(slug) = self.project_for(repo_root) {
+            return Some(self.config_dir.join(slug).join("trail.sqlite"));
+        }
+        let hash = root_hash(repo_root);
+        Some(dirs::home_dir()?.join(".coconut/trail").join(format!("{hash}.sqlite")))
+    }
+}
+
+fn root_hash(repo_root: &Path) -> String {
+    let digest = Sha256::digest(repo_root.to_string_lossy().as_bytes());
+    format!("{digest:x}").chars().take(16).collect()
 }
 
 /// The records for `path` in the log, oldest first.
