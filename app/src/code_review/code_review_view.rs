@@ -3260,9 +3260,9 @@ impl CodeReviewView {
             return None;
         };
 
-        loaded_state.file_states.values().position(|file_state| {
-            file_location == &repo_path.join(&file_state.file_diff.file_path)
-        })
+        loaded_state
+            .file_states
+            .get_index_of(&repo_path.strip_repo_prefix(file_location)?)
     }
 
     /// Marks the editor for the given file location as loaded.

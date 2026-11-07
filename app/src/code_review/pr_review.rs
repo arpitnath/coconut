@@ -915,23 +915,23 @@ impl CodeReviewView {
                 }
             }
         }
-        if matches!(
-            action,
-            PrAction::ToggleDoubt(_) | PrAction::Resolve(_) | PrAction::Jump(_)
-        ) {
-            self.pr_relayout();
+        if let PrAction::ToggleDoubt(id) | PrAction::Resolve(id) | PrAction::Jump(id) = action
+            && let Some(doubt) = self
+                .pr
+                .as_ref()
+                .and_then(|pr| pr.doubts.iter().find(|d| &d.id == id))
+        {
+            self.pr_relayout(&doubt.path);
         }
         self.pr_thread_changed(ctx);
         ctx.notify();
     }
 
     /// Doubt cards live inside the diff list, whose rows cache their heights.
-    fn pr_relayout(&self) {
-        if let CodeReviewViewState::Loaded(state) = self.state() {
-            for index in 0..state.file_states.len() {
-                self.viewported_list_state
-                    .invalidate_height_for_index(index);
-            }
+    fn pr_relayout(&self, path: &str) {
+        if let Some(index) = self.pr_index_of(path) {
+            self.viewported_list_state
+                .invalidate_height_for_index(index);
         }
     }
 
@@ -1223,12 +1223,12 @@ impl CodeReviewView {
             terminal,
             text: format!("{PASTE_START}{}{PASTE_END}", doubt.message(&pr.pr)),
         });
-        let id = doubt.id.clone();
+        let (id, path) = (doubt.id.clone(), doubt.path.clone());
         pr.open_doubts.insert(id.clone());
         pr.doubts.push(doubt);
         self.update_editor_comment_markers(ctx);
         self.pr_drain(ctx);
-        self.pr_relayout();
+        self.pr_relayout(&path);
         let queued = self.pr.as_ref().is_some_and(|pr| pr.queued(&id));
         let toast = if queued {
             "waiting on you: the question goes in once the session is at its prompt"
@@ -1338,6 +1338,7 @@ impl CodeReviewView {
                 let Some(pr) = me.pr.as_mut() else {
                     return;
                 };
+                let mut answered = Vec::new();
                 for (id, marker) in pending {
                     let Some((answer, _)) = doubts::answer_to(&transcript, &marker) else {
                         continue;
@@ -1362,9 +1363,12 @@ impl CodeReviewView {
                     );
                     pr.save_doubt(&doubt);
                     pr.put_entry(Entry::answer(&doubt));
+                    answered.push(doubt.path);
                 }
                 me.pr_answer_editors(ctx);
-                me.pr_relayout();
+                for path in &answered {
+                    me.pr_relayout(path);
+                }
                 me.pr_thread_changed(ctx);
                 ctx.notify();
             },
