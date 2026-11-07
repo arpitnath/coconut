@@ -1296,14 +1296,13 @@ impl CodeReviewView {
 
     /// Hands each waiting doubt to its session once that session is at its prompt.
     fn pr_drain(&mut self, ctx: &mut ViewContext<Self>) {
-        let window = ctx.window_id();
         let Some(pr) = self.pr.as_mut() else {
             return;
         };
         if pr.outbox.is_empty() {
             return;
         }
-        let live = live_sessions(window, ctx);
+        let live = live_sessions(ctx);
         let mut index = 0;
         while index < pr.outbox.len() {
             let id = pr.outbox[index].terminal;
@@ -1311,8 +1310,8 @@ impl CodeReviewView {
                 .iter()
                 .find(|l| l.terminal == id && l.idle)
                 .filter(|_| !pr.pasted.contains(&id))
-                .map(|session| (id, session.session_id.clone()));
-            let Some((id, session_id)) = ready else {
+                .map(|session| (session.window, session.session_id.clone()));
+            let Some((window, session_id)) = ready else {
                 index += 1;
                 continue;
             };

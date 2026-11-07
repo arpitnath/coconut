@@ -2,7 +2,7 @@
 //! or every session (the Instruct batch).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use chrono::Utc;
@@ -15,7 +15,7 @@ use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 use warpui::{
     AppContext, Element, Entity, EntityId, SingletonEntity, TypedActionView, View, ViewContext,
-    ViewHandle, WindowId,
+    ViewHandle,
 };
 
 use crate::appearance::Appearance;
@@ -57,13 +57,17 @@ impl Pick {
     }
 }
 
-/// Claude Code sessions in this window's terminals.
-pub(crate) fn live_sessions(window: WindowId, app: &AppContext) -> Vec<Live> {
+/// Claude Code sessions in the terminals of every window.
+pub(crate) fn live_sessions(app: &AppContext) -> Vec<Live> {
     let model = CLIAgentSessionsModel::as_ref(app);
-    app.views_of_type::<TerminalView>(window)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|view| {
+    app.window_ids()
+        .flat_map(|window| {
+            app.views_of_type::<TerminalView>(window)
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |view| (window, view))
+        })
+        .filter_map(|(window, view)| {
             let session = model.session(view.id())?;
             if session.agent != CLIAgent::Claude {
                 return None;
@@ -82,6 +86,7 @@ pub(crate) fn live_sessions(window: WindowId, app: &AppContext) -> Vec<Live> {
             };
             Some(Live {
                 terminal: view.id(),
+                window,
                 session_id: context.session_id.clone(),
                 cwd: context
                     .cwd
@@ -214,12 +219,18 @@ impl EntryTarget {
 
     pub fn open(&mut self, ctx: &mut ViewContext<Self>) {
         let checkout = self.pr.checkout_dir().unwrap_or_default();
-        let mut sessions = doubts::sessions(
-            live_sessions(ctx.window_id(), ctx),
-            Vec::new(),
-            &checkout,
-            &self.pr,
-        );
+        let live = live_sessions(ctx);
+        let elsewhere: HashSet<EntityId> = live
+            .iter()
+            .filter(|live| live.window != ctx.window_id())
+            .map(|live| live.terminal)
+            .collect();
+        let mut sessions = doubts::sessions(live, Vec::new(), &checkout, &self.pr);
+        for session in &mut sessions {
+            if session.terminal.is_some_and(|id| elsewhere.contains(&id)) {
+                session.title.push_str(" · other window");
+            }
+        }
         sessions.sort_by_key(|session| session.relation != Relation::ThisPr);
         self.sessions = sessions;
         self.open = true;
@@ -324,7 +335,7 @@ impl EntryTarget {
         let options = self.options(app);
         if options.is_empty() {
             column.add_child(label(
-                "no Claude session is running here".to_string(),
+                "no Claude session is running".to_string(),
                 muted,
             ));
         }
