@@ -39,6 +39,28 @@ impl FileTreeEntry {
         self.state_map.contains(path)
     }
 
+    /// Visits every non-ignored file depth-first until `visit` returns `false`.
+    pub fn walk_files(&self, visit: &mut impl FnMut(&FileTreeFileMetadata) -> bool) {
+        self.walk_files_from(self.root_directory(), visit);
+    }
+
+    fn walk_files_from(
+        &self,
+        path: &StandardizedPath,
+        visit: &mut impl FnMut(&FileTreeFileMetadata) -> bool,
+    ) -> bool {
+        if self.ignored(path) {
+            return true;
+        }
+        match self.get(path) {
+            Some(FileTreeEntryState::File(file)) => visit(file),
+            Some(FileTreeEntryState::Directory(_)) => self
+                .child_paths(path)
+                .all(|child| self.walk_files_from(child, visit)),
+            None => true,
+        }
+    }
+
     pub fn root_directory(&self) -> &Arc<StandardizedPath> {
         &self.root_path
     }
