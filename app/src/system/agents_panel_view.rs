@@ -10,7 +10,8 @@ use warp_core::ui::theme::color::internal_colors;
 use warp_core::ui::theme::{Fill as ThemeFill, WarpTheme};
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::elements::{
-    Border, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container, CornerRadius,
+    Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
+    CornerRadius,
     CrossAxisAlignment, Dismiss, DispatchEventResult, Element, Empty, EventHandler, Expanded, Fill,
     Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth,
     Shrinkable, Text,
@@ -20,9 +21,16 @@ use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::id;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
-use warpui::{AppContext, Entity, EntityId, SingletonEntity, TypedActionView, View, ViewContext};
+use warpui::{
+    AppContext, Entity, EntityId, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
+};
 
 use crate::appearance::Appearance;
+use crate::code::session_names::{self, SessionNames, SessionNamesChanged};
+use crate::editor::{
+    EditorView, Event as EditorEvent, InteractionState, PropagateAndNoOpNavigationKeys,
+    SingleLineEditorOptions, TextOptions,
+};
 use crate::terminal::cli_agent_sessions::registry::{
     AgentSessionEntry, agent_sessions, format_time_in_state,
 };
@@ -51,6 +59,7 @@ pub fn init(app: &mut AppContext) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentsPanelViewAction {
     Jump(EntityId),
+    Rename(String),
     Close,
 }
 
@@ -74,6 +83,10 @@ pub struct AgentsPanelView {
     is_open: bool,
     tick: Option<SpawnedFutureHandle>,
     scroll_state: ClippedScrollStateHandle,
+    name_mouse_states: Vec<MouseStateHandle>,
+    name_editor: ViewHandle<EditorView>,
+    /// The session whose name is being edited.
+    renaming: Option<String>,
 }
 
 impl AgentsPanelView {
@@ -83,8 +96,33 @@ impl AgentsPanelView {
                 me.refresh(ctx);
             }
         });
+        ctx.subscribe_to_model(&SessionNames::handle(ctx), |_, _, _: &SessionNamesChanged, ctx| {
+            ctx.notify();
+        });
+        let name_editor = ctx.add_typed_action_view(|ctx| {
+            let appearance = Appearance::as_ref(ctx);
+            EditorView::single_line(
+                SingleLineEditorOptions {
+                    text: TextOptions::ui_text(None, appearance),
+                    select_all_on_focus: true,
+                    clear_selections_on_blur: false,
+                    propagate_and_no_op_vertical_navigation_keys:
+                        PropagateAndNoOpNavigationKeys::Always,
+                    ..Default::default()
+                },
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&name_editor, |me, _, event, ctx| match event {
+            EditorEvent::Enter => me.finish_rename(true, ctx),
+            EditorEvent::Escape => me.finish_rename(false, ctx),
+            _ => {}
+        });
         Self {
             popover,
+            name_mouse_states: Vec::new(),
+            name_editor,
+            renaming: None,
             entries: Vec::new(),
             row_mouse_states: Vec::new(),
             is_open: false,
@@ -118,7 +156,96 @@ impl AgentsPanelView {
         self.entries = agent_sessions(ctx);
         self.row_mouse_states
             .resize_with(self.entries.len(), MouseStateHandle::default);
+        self.name_mouse_states
+            .resize_with(self.entries.len(), MouseStateHandle::default);
         ctx.notify();
+    }
+
+    fn start_rename(&mut self, session_id: &str, ctx: &mut ViewContext<Self>) {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.session_id.as_deref() == Some(session_id))
+        else {
+            return;
+        };
+        let current = session_names::display_name(session_id, entry.agent.command_prefix());
+        self.renaming = Some(session_id.to_string());
+        self.name_editor.update(ctx, |editor, ctx| {
+            editor.set_interaction_state(InteractionState::Editable, ctx);
+            editor.set_buffer_text(&current, ctx);
+        });
+        ctx.focus(&self.name_editor);
+        ctx.notify();
+    }
+
+    fn finish_rename(&mut self, save: bool, ctx: &mut ViewContext<Self>) {
+        let Some(session_id) = self.renaming.take() else {
+            return;
+        };
+        if save {
+            let name = self.name_editor.as_ref(ctx).buffer_text(ctx);
+            SessionNames::handle(ctx).update(ctx, |names, ctx| names.rename(&session_id, &name, ctx));
+        }
+        ctx.notify();
+    }
+
+    fn render_name(
+        &self,
+        entry: &AgentSessionEntry,
+        mouse_state: MouseStateHandle,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let background = self.background(theme);
+        let main = theme.main_text_color(background);
+        let sub = theme.sub_text_color(background);
+        let Some(session_id) = entry.session_id.clone() else {
+            return Text::new_inline(
+                entry.agent.display_name(),
+                appearance.ui_font_family(),
+                appearance.ui_font_size(),
+            )
+            .with_style(Properties::default().weight(Weight::Semibold))
+            .with_color(main.into())
+            .finish();
+        };
+        if self.renaming.as_deref() == Some(session_id.as_str()) {
+            return ConstrainedBox::new(ChildView::new(&self.name_editor).finish())
+                .with_width(160.)
+                .finish();
+        }
+        let name = session_names::display_name(&session_id, entry.agent.command_prefix());
+        let font = appearance.ui_font_family();
+        let size = appearance.ui_font_size();
+        Hoverable::new(mouse_state, move |state| {
+            let mut row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(name.clone(), font, size)
+                        .with_style(Properties::default().weight(Weight::Semibold))
+                        .with_color(main.into())
+                        .finish(),
+                );
+            if state.is_hovered() {
+                row.add_child(
+                    Container::new(
+                        ConstrainedBox::new(Icon::Pencil.to_warpui_icon(sub).finish())
+                            .with_width(ICON_SIZE - 3.)
+                            .with_height(ICON_SIZE - 3.)
+                            .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                );
+            }
+            row.finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(AgentsPanelViewAction::Rename(session_id.clone()));
+        })
+        .finish()
     }
 
     fn render_title(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -168,6 +295,7 @@ impl AgentsPanelView {
         &self,
         entry: &AgentSessionEntry,
         mouse_state: MouseStateHandle,
+        name_mouse: MouseStateHandle,
         now: Instant,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
@@ -216,14 +344,9 @@ impl AgentsPanelView {
                     .finish(),
             )
             .with_child(
-                Container::new(
-                    Text::new_inline(entry.agent.display_name(), font, size)
-                        .with_style(Properties::default().weight(Weight::Semibold))
-                        .with_color(main.into())
-                        .finish(),
-                )
-                .with_margin_left(8.)
-                .finish(),
+                Container::new(self.render_name(entry, name_mouse, appearance))
+                    .with_margin_left(8.)
+                    .finish(),
             )
             .with_child(Container::new(dot).with_margin_left(10.).finish())
             .with_child(
@@ -331,8 +454,19 @@ impl AgentsPanelView {
         }
         let now = Instant::now();
         let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        for (entry, mouse_state) in self.entries.iter().zip(&self.row_mouse_states) {
-            rows.add_child(self.render_row(entry, mouse_state.clone(), now, appearance));
+        for ((entry, mouse_state), name_mouse) in self
+            .entries
+            .iter()
+            .zip(&self.row_mouse_states)
+            .zip(&self.name_mouse_states)
+        {
+            rows.add_child(self.render_row(
+                entry,
+                mouse_state.clone(),
+                name_mouse.clone(),
+                now,
+                appearance,
+            ));
         }
         ClippedScrollable::vertical(
             self.scroll_state.clone(),
@@ -455,6 +589,7 @@ impl TypedActionView for AgentsPanelView {
                     terminal_view_id: *terminal_view_id,
                 });
             }
+            AgentsPanelViewAction::Rename(session_id) => self.start_rename(session_id, ctx),
             AgentsPanelViewAction::Close => ctx.emit(AgentsPanelViewEvent::Close),
         }
     }
