@@ -209,3 +209,138 @@ impl ReviewStore {
         Ok(())
     }
 }
+
+/// Where a session runs, against the PR under review: what it will see when it reads files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    ThisPr,
+    OtherPr,
+    Clone,
+    Other,
+}
+
+pub fn relation(cwd: &Path, checkout: &Path, pr: &PrRef) -> Relation {
+    if cwd == checkout {
+        return Relation::ThisPr;
+    }
+    if let Some(rest) = super::reviews_root().and_then(|root| cwd.strip_prefix(root).ok()) {
+        let prefix = format!("{}-{}-", pr.owner, pr.repo).to_lowercase();
+        let other_pr = rest
+            .to_string_lossy()
+            .to_lowercase()
+            .strip_prefix(&prefix)
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        return if other_pr { Relation::OtherPr } else { Relation::Other };
+    }
+    let Ok(config) = std::fs::read_to_string(cwd.join(".git/config")) else {
+        return Relation::Other;
+    };
+    let config = config.to_lowercase();
+    let clone = ["github.com/", "github.com:"].iter().any(|host| {
+        let needle = format!("{host}{}/{}", pr.owner, pr.repo).to_lowercase();
+        config.contains(&format!("{needle}.git")) || config.contains(&format!("{needle}\n"))
+    });
+    if clone { Relation::Clone } else { Relation::Other }
+}
+
+/// A Claude Code session running in a terminal of this window.
+pub struct Live {
+    pub terminal: warpui::EntityId,
+    pub session_id: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// At its prompt, ready to be handed text.
+    pub idle: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub branch: Option<String>,
+    pub modified: Option<DateTime<Utc>>,
+    /// Bytes of transcript.
+    pub size: u64,
+    pub relation: Relation,
+    /// Its folder is gone.
+    pub missing: bool,
+    pub terminal: Option<warpui::EntityId>,
+}
+
+/// Live sessions first, then every Claude Code session the trail stores know of, latest first.
+/// `trails` pairs each project's trail database with the roots it records.
+pub fn sessions(
+    live: Vec<Live>,
+    trails: Vec<(PathBuf, Vec<PathBuf>)>,
+    checkout: &Path,
+    pr: &PrRef,
+) -> Vec<Session> {
+    let agent = crate::terminal::CLIAgent::Claude.command_prefix();
+    let session = |id: String, cwd: PathBuf, terminal, ended: Option<DateTime<Utc>>| {
+        let file = project_dir(&cwd).map(|dir| dir.join(format!("{id}.jsonl")));
+        let meta = file.as_ref().and_then(|file| std::fs::metadata(file).ok());
+        Session {
+            title: if id.is_empty() {
+                agent.to_string()
+            } else {
+                crate::code::session_names::display_name(&id, agent)
+            },
+            branch: file.as_deref().and_then(git_branch),
+            modified: meta
+                .as_ref()
+                .and_then(|meta| meta.modified().ok())
+                .map(DateTime::<Utc>::from)
+                .or(ended),
+            size: meta.map_or(0, |meta| meta.len()),
+            relation: relation(&cwd, checkout, pr),
+            missing: !cwd.exists(),
+            id,
+            cwd,
+            terminal,
+        }
+    };
+    let mut open: Vec<Session> = live
+        .into_iter()
+        .filter_map(|live| {
+            let cwd = live.cwd?;
+            Some(session(live.session_id.unwrap_or_default(), cwd, Some(live.terminal), None))
+        })
+        .collect();
+    let mut known: Vec<Session> = Vec::new();
+    for (db, roots) in trails.into_iter().filter(|(db, _)| db.exists()) {
+        let Some(store) = crate::code::trail::TrailStore::at(&db) else {
+            continue;
+        };
+        for root in roots {
+            for summary in store.sessions_summary(&root) {
+                let seen = open.iter().chain(&known).any(|s| s.id == summary.session_id);
+                if summary.agent == agent && !seen {
+                    known.push(session(
+                        summary.session_id,
+                        root.clone(),
+                        None,
+                        Some(summary.last_ended),
+                    ));
+                }
+            }
+        }
+    }
+    known.sort_by(|a, b| b.modified.cmp(&a.modified));
+    open.extend(known);
+    open
+}
+
+/// The branch the session's transcript recorded first.
+fn git_branch(transcript: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(transcript)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .ok()?;
+    let head = String::from_utf8_lossy(&head);
+    let (_, rest) = head.split_once("\"gitBranch\":\"")?;
+    let branch = rest.split('"').next()?;
+    (!branch.is_empty()).then(|| branch.to_string())
+}

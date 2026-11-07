@@ -243,7 +243,6 @@ impl TrailStore {
     }
 
     /// One line per session that changed files in the repo, latest first.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn sessions_summary(&self, repo_root: &Path) -> Vec<SessionSummary> {
         let loaded: Vec<(Turn, String)> = turns::table
             .inner_join(turn_files::table)

@@ -92,3 +92,26 @@ fn reads_the_answer_to_the_marked_turn() {
     assert_eq!(answer_to(&next, "[doubt k1]").map(|(_, done)| done), Some(true));
     assert_eq!(answer_to(&transcript, "[doubt nope]"), None);
 }
+
+#[test]
+fn places_sessions_against_the_pr() {
+    let checkout = crate::reviews::reviews_root().unwrap().join("o-r-7");
+    assert_eq!(relation(&checkout, &checkout, &pr()), Relation::ThisPr);
+    let other = crate::reviews::reviews_root().unwrap().join("o-r-12");
+    assert_eq!(relation(&other, &checkout, &pr()), Relation::OtherPr);
+    let docs = crate::reviews::reviews_root().unwrap().join("o-r-docs-3");
+    assert_eq!(relation(&docs, &checkout, &pr()), Relation::Other);
+
+    let clone = tempfile::tempdir().unwrap();
+    std::fs::create_dir(clone.path().join(".git")).unwrap();
+    std::fs::write(
+        clone.path().join(".git/config"),
+        "[remote \"origin\"]\n\turl = git@github.com:O/R.git\n",
+    )
+    .unwrap();
+    assert_eq!(relation(clone.path(), &checkout, &pr()), Relation::Clone);
+    assert_eq!(
+        project_dir(Path::new("/a/b.c")).unwrap().file_name().unwrap(),
+        "-a-b-c"
+    );
+}
