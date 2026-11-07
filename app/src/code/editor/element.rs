@@ -450,6 +450,8 @@ pub struct EditorWrapper<V: EditorView> {
     blame_rows: Vec<BlameRow>,
     // Todo: kc combine all comment related fields into a struct.
     comment_box: Option<CommentBox>,
+    /// The "+" stays on other lines while a box is open; shift-click stretches the box over them.
+    extend_comment_ranges: bool,
     /// Lines with saved comments attached. These lines always have an
     /// indicator in the gutter element.
     saved_comments: Vec<SavedComment>,
@@ -640,6 +642,7 @@ impl<V: EditorView> EditorWrapper<V> {
             expand_diff_indicator_width_on_hover,
             gutter_element_hover_target,
             comment_box: None,
+            extend_comment_ranges: false,
             saved_comments,
             comment_save_position_id,
             find_references_save_position_id,
@@ -654,6 +657,10 @@ impl<V: EditorView> EditorWrapper<V> {
             line_highlight_element: highlight_element(appearance),
             line,
         });
+    }
+
+    pub fn extend_comment_ranges(&mut self) {
+        self.extend_comment_ranges = true;
     }
 
     /// Set the find references anchor line for position caching
@@ -879,8 +886,9 @@ impl<V: EditorView> EditorWrapper<V> {
                         .comment_box
                         .as_ref()
                         .is_some_and(|comment_box| comment_box.line.is_same_line(&line));
-                    let is_comment_box_open_on_different_line =
-                        is_comment_box_open && !is_comment_box_open_on_current_line;
+                    let is_comment_box_open_on_different_line = is_comment_box_open
+                        && !is_comment_box_open_on_current_line
+                        && !self.extend_comment_ranges;
 
                     // Compute comment visibility independently of diff-hunk buttons
                     let should_show_comment_button = (is_this_line_hovered
@@ -1036,8 +1044,9 @@ impl<V: EditorView> EditorWrapper<V> {
                 .comment_box
                 .as_ref()
                 .is_some_and(|comment_box| comment_box.line.is_same_line(&line));
-            let is_comment_box_open_on_different_line =
-                is_comment_box_open && !is_comment_box_open_on_current_line;
+            let is_comment_box_open_on_different_line = is_comment_box_open
+                && !is_comment_box_open_on_current_line
+                && !self.extend_comment_ranges;
 
             let is_comment_on_current_line = attached_comment.is_some();
 
@@ -1150,6 +1159,7 @@ impl<V: EditorView> EditorWrapper<V> {
         mouse_state: MouseStateHandle,
         gutter_element_height: f32,
         on_click_action: Option<CodeEditorViewAction>,
+        shift_action: Option<CodeEditorViewAction>,
         appearance: &Appearance,
         gutter_button: &dyn GutterButton,
     ) -> Box<dyn Element> {
@@ -1206,7 +1216,18 @@ impl<V: EditorView> EditorWrapper<V> {
         if enabled {
             button = button.with_cursor(warpui::platform::Cursor::PointingHand);
 
-            if let Some(on_click_action) = on_click_action {
+            if let Some(shift_action) = shift_action {
+                button = button.on_click_with_modifiers(
+                    move |event, _app, _position, modifiers| match (
+                        modifiers.shift,
+                        &on_click_action,
+                    ) {
+                        (true, _) => event.dispatch_typed_action(shift_action.clone()),
+                        (false, Some(action)) => event.dispatch_typed_action(action.clone()),
+                        (false, None) => {}
+                    },
+                );
+            } else if let Some(on_click_action) = on_click_action {
                 let action = on_click_action.clone();
                 button = button.on_click(move |event, _app, _position| {
                     event.dispatch_typed_action(action.clone());
@@ -1385,11 +1406,14 @@ impl<V: EditorView> EditorWrapper<V> {
                 ),
             }
         };
+        let shift_action = (self.extend_comment_ranges && self.comment_box.is_some())
+            .then(|| CodeEditorViewAction::ExtendCommentRange { line: line.clone() });
 
         self.render_gutter_button(
             mouse_state,
             gutter_element_height,
             on_click_action,
+            shift_action,
             appearance,
             &comment_button,
         )

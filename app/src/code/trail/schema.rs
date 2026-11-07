@@ -116,6 +116,25 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    review_entries (pr, entry_id) {
+        pr -> Text,
+        entry_id -> Text,
+        author_kind -> Text,
+        author_name -> Text,
+        session_id -> Nullable<Text>,
+        created -> TimestamptzSqlite,
+        path -> Text,
+        line_start -> Integer,
+        line_end -> Integer,
+        head_sha -> Text,
+        body -> Text,
+        target -> Text,
+        reply_to -> Nullable<Text>,
+        resolved -> Bool,
+    }
+}
+
 diesel::joinable!(turn_files -> turns (turn_id));
 
 diesel::allow_tables_to_appear_in_same_query!(turns, turn_files, objects);
