@@ -22,7 +22,7 @@ fn parses_commits_and_uncommitted_lines() {
     let first = lines[0].as_ref().unwrap();
     assert_eq!(first.author, "Arpit");
     assert_eq!(first.summary, "fix url parsing");
-    assert_eq!(first.short_sha(), "aaaaaaa");
+    assert_eq!(first.short_sha(), Some("aaaaaaa"));
     assert!(std::sync::Arc::ptr_eq(first, lines[1].as_ref().unwrap()));
     assert!(lines[2].is_none());
 }
