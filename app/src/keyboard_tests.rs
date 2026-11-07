@@ -2,7 +2,10 @@ use anyhow::{Ok, Result};
 use vec1::vec1;
 use warpui::keymap::Keystroke;
 
-use crate::keyboard::{PersistedTrigger, REMOVED_KEYBINDING_SERIALIZATION, UserDefinedKeybinding};
+use crate::keyboard::{
+    PersistedEntry, PersistedTrigger, REMOVED_KEYBINDING_SERIALIZATION, UserDefinedKeybinding,
+    unescape_bytes,
+};
 
 #[test]
 fn test_short_user_defined_keybinding_to_persisted_trigger() {
@@ -76,4 +79,40 @@ fn test_unparsable_persisted_trigger() {
     let keybinding = UserDefinedKeybinding::try_from(persisted_trigger);
 
     assert!(keybinding.is_err());
+}
+
+#[test]
+fn unescapes_send_bytes() {
+    assert_eq!(unescape_bytes(r"\e[13;2u"), b"\x1b[13;2u");
+    assert_eq!(unescape_bytes(r"\x1b[A\r\n\t\\"), b"\x1b[A\r\n\t\\");
+    assert_eq!(unescape_bytes("\x1b[Z"), b"\x1b[Z");
+    assert_eq!(unescape_bytes(r"\xZ \q é"), "\\xZ \\q é".as_bytes());
+}
+
+#[test]
+fn reads_triggers_and_send_bindings_from_one_file() {
+    let source = r#"
+"editor:delete_all_left": cmd-shift-A
+"agent:shift_enter":
+  keys: shift-enter
+  send_bytes: \e[13;2u
+"agent:hello":
+  keys: ctrl-alt-h
+  send_text: "hi\n"
+"#;
+    let map: std::collections::HashMap<String, PersistedEntry> =
+        serde_yaml::from_str(source).unwrap();
+    assert_eq!(
+        map["editor:delete_all_left"],
+        PersistedEntry::Trigger(PersistedTrigger("cmd-shift-A".to_string()))
+    );
+    let PersistedEntry::Send(send) = &map["agent:shift_enter"] else {
+        panic!("expected a send binding");
+    };
+    assert_eq!(send.keys, "shift-enter");
+    assert_eq!(send.bytes().unwrap(), b"\x1b[13;2u");
+    let PersistedEntry::Send(hello) = &map["agent:hello"] else {
+        panic!("expected a send binding");
+    };
+    assert_eq!(hello.bytes().unwrap(), b"hi\n");
 }

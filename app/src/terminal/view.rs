@@ -13344,7 +13344,8 @@ impl TypedActionView for TerminalView {
             | AddProjectAtCurrentDirectory
             | DismissCodeToolbeltTooltip
             | ToggleSessionRecording
-            | Osc52AllowBlockedClipboardOperation => Empty,
+            | Osc52AllowBlockedClipboardOperation
+            | SendBytes(_) => Empty,
         }
     }
 
@@ -13404,6 +13405,7 @@ impl TypedActionView for TerminalView {
             BlockListContextMenu(menu_state) => self.block_list_context_menu(menu_state, ctx),
             CloseContextMenu => self.close_context_menu(ctx, true),
             Paste => self.paste(false, ctx),
+            SendBytes(bytes) => self.control_sequence_on_terminal(bytes, ctx),
             Copy => self.copy(ctx),
             CopyOutputs => self.copy_outputs(ctx),
             CopyCommands => self.copy_commands(ctx),
