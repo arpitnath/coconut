@@ -526,7 +526,6 @@ pub async fn sweep(stores: Vec<store::ReviewStore>) {
 }
 
 /// Selected lines in the review's centre view.
-#[expect(dead_code, reason = "read by line bar providers")]
 pub struct LineSelection {
     pub path: String,
     pub rev: String,

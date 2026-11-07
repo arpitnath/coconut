@@ -3200,7 +3200,7 @@ impl LocalCodeEditorView {
     /// and the user has not disabled it for that project. Servers that are not installed, or whose
     /// installation check is still running, are left to the footer; the check's completion retries.
     #[cfg(feature = "local_fs")]
-    fn start_lsp_for_path(path: PathBuf, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn start_lsp_for_path<V: warpui::View>(path: PathBuf, ctx: &mut ViewContext<V>) {
         use crate::code::lsp_workspace::{EnablementState, LspRepoStatus, LspTask};
 
         let Some(language_id) = LanguageId::from_path(&path) else {

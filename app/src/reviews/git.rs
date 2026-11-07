@@ -408,6 +408,12 @@ pub async fn rev_or(dir: &Path, rev: &str, fallback: &str, auth: &Auth) -> Strin
     }
 }
 
+pub async fn pr_for_commit(pr: &PrRef, sha: &str, auth: &Auth) -> Result<Option<u64>> {
+    let api = format!("repos/{}/{}/commits/{sha}/pulls", pr.owner, pr.repo);
+    let out = gh(&["api", &api, "--jq", ".[0].number // empty"], auth.path_env.as_deref()).await?;
+    Ok(out.trim().parse().ok())
+}
+
 pub async fn pr_diff(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result<String> {
     git(dir, &["diff", "--no-color", "--no-ext-diff", base, head], auth).await
 }

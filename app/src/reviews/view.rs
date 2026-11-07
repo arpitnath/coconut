@@ -58,6 +58,9 @@ const CONTEXT_LINES: usize = 3;
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const LINE_BAR_ITEMS: usize = 8;
 
+#[path = "lookup.rs"]
+mod lookup;
+
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
@@ -130,6 +133,7 @@ pub enum ReviewAction {
     Agent,
     OpenPalette,
     LineBar { provider: usize, item: usize },
+    CardRow(usize),
     Escape,
 }
 
@@ -192,6 +196,8 @@ pub struct ReviewView {
     toast_timer: Option<SpawnedFutureHandle>,
     /// Actions on selected lines, added by other features.
     line_bar: Vec<Box<dyn LineBarProvider>>,
+    card: Option<lookup::Card>,
+    pending_line: Option<usize>,
     mice: Mice,
     sidebar_scroll: ClippedScrollStateHandle,
     description_scroll: ClippedScrollStateHandle,
@@ -228,7 +234,9 @@ impl ReviewView {
             palette: None,
             toast: None,
             toast_timer: None,
-            line_bar: Vec::new(),
+            line_bar: vec![Box::new(lookup::Intel)],
+            card: None,
+            pending_line: None,
             mice: Mice {
                 line_bar: (0..LINE_BAR_ITEMS).map(|_| Default::default()).collect(),
                 ..Default::default()
@@ -403,6 +411,7 @@ impl ReviewView {
             split.update(ctx, |split, ctx| split.detach(ctx));
         }
         self.hunk = None;
+        self.card = None;
         self.focus = Some(focus.clone());
         let fallback = review.base_sha.clone();
         let (before, after) = match &focus {
@@ -476,13 +485,12 @@ impl ReviewView {
                     editor.expand_diffs(ctx);
                 }
             });
-            ctx.subscribe_to_view(&editor, |_, _, event, ctx| {
-                if matches!(
-                    event,
-                    CodeEditorEvent::DiffUpdated | CodeEditorEvent::SelectionChanged
-                ) {
-                    ctx.notify();
-                }
+            if let Some(line) = me.pending_line.take() {
+                editor.update(ctx, |editor, ctx| editor.go_to_line(line, ctx));
+            }
+            ctx.subscribe_to_view(&editor, |_, _, event, ctx| match event {
+                CodeEditorEvent::DiffUpdated | CodeEditorEvent::SelectionChanged => ctx.notify(),
+                _ => {}
             });
             let split = (before.is_some() && me.split && !me.whole_file).then(|| {
                 let live = editor.clone();
@@ -751,7 +759,7 @@ impl ReviewView {
             editor.set_placeholder_text("file name or action…", ctx);
             editor
         });
-        ctx.subscribe_to_view(&input, |me, _, event, ctx| match event {
+        ctx.subscribe_to_view(&input, |_, _, event, ctx| match event {
             EditorEvent::Edited(_) => {
                 if let Some(palette) = &mut me.palette {
                     palette.index = 0;
@@ -1027,7 +1035,9 @@ impl TypedActionView for ReviewView {
                 };
                 provider.run(*item, &selection, ctx);
             }
+            ReviewAction::CardRow(index) => self.pick_card_row(*index, ctx),
             ReviewAction::Escape => {
+                self.card = None;
                 if let Some(shown) = &self.shown {
                     shown.editor.update(ctx, |editor, ctx| editor.clear_selection(ctx));
                 }
@@ -1803,6 +1813,9 @@ impl ReviewView {
         }
         if let Some(line_bar) = self.render_line_bar(app) {
             column.add_child(line_bar);
+        }
+        if let Some(card) = self.render_card(app) {
+            column.add_child(card);
         }
         if self.show_description {
             let body = if review.body.trim().is_empty() {

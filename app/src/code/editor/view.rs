@@ -2283,6 +2283,22 @@ impl CodeEditorView {
         Some((start_line, end_line))
     }
 
+    /// The single selection's offsets, start before end.
+    pub fn selected_range(&self, app: &AppContext) -> Option<std::ops::Range<CharOffset>> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        if !selection_model.is_single_selection() {
+            return None;
+        }
+        let offsets = selection_model.selection_offsets();
+        let offsets = offsets.first();
+        (offsets.head != offsets.tail)
+            .then(|| offsets.head.min(offsets.tail)..offsets.head.max(offsets.tail))
+    }
+
+    pub fn go_to_line(&self, line: usize, ctx: &mut ViewContext<Self>) {
+        self.jump_to_line_column(line, None, ctx);
+    }
+
     /// If vim keybindings are enabled, return the [`VimMode`]. Otherwise, return None.
     pub fn vim_mode(&self, ctx: &AppContext) -> Option<VimMode> {
         self.vim_state(ctx).map(|state| state.mode)
