@@ -4862,7 +4862,7 @@ impl CodeReviewView {
             );
         }
 
-        if let Some(label) = self.render_pr_change_label(&file.file_diff.file_path, appearance, app) {
+        if let Some(label) = self.render_pr_change_label(&file.file_diff.file_path, appearance) {
             right_row.add_child(Container::new(label).with_margin_left(8.).finish());
         }
         if let Some(mark) = self.render_pr_mark_button(&file.file_diff.file_path, appearance) {
