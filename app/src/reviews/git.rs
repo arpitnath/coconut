@@ -399,6 +399,15 @@ pub async fn pr_files(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result
     Ok(parse_pr_files(&raw, &parse_numstat(&counts), &parse_numstat(&ws)))
 }
 
+/// `rev` when the object is there, else `fallback`: the previous head can be collected.
+pub async fn rev_or(dir: &Path, rev: &str, fallback: &str, auth: &Auth) -> String {
+    let spec = format!("{rev}^{{commit}}");
+    match git(dir, &["rev-parse", "--verify", "--quiet", &spec], auth).await {
+        Ok(out) if !out.trim().is_empty() => rev.to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
 pub async fn pr_diff(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result<String> {
     git(dir, &["diff", "--no-color", "--no-ext-diff", base, head], auth).await
 }

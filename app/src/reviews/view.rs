@@ -404,6 +404,7 @@ impl ReviewView {
         }
         self.hunk = None;
         self.focus = Some(focus.clone());
+        let fallback = review.base_sha.clone();
         let (before, after) = match &focus {
             Focus::File(path) => {
                 let file = review.file(path);
@@ -436,7 +437,10 @@ impl ReviewView {
         let auth = self.auth.clone();
         let load = async move {
             let before = match before {
-                Some((rev, path)) => Some(git::file_at(&dir, &rev, &path, &auth).await),
+                Some((rev, path)) => {
+                    let rev = git::rev_or(&dir, &rev, &fallback, &auth).await;
+                    Some(git::file_at(&dir, &rev, &path, &auth).await)
+                }
                 None => None,
             };
             let after = git::file_at(&dir, &after.0, &after.1, &auth).await;
