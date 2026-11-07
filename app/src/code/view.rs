@@ -34,7 +34,7 @@ use warpui::{
 use super::buffer_location::LocalOrRemotePath;
 use super::diff_viewer::DiffViewer;
 use super::editor::view::{CodeEditorEvent, CodeEditorView};
-use super::editor_management::{CodeManager, CodeSource, CommitSha, DiffKind};
+use super::editor_management::{CodeManager, CodeSource, DiffKind};
 use super::local_code_editor::{LocalCodeEditorEvent, LocalCodeEditorView};
 #[cfg(not(target_family = "wasm"))]
 use super::multi_buffer::{MultiBufferEvent, MultiBufferView};
@@ -550,15 +550,7 @@ impl CodeView {
             });
         }
 
-        ctx.subscribe_to_view(&code_editor, |me, emitter, event, ctx| match event {
-            LocalCodeEditorEvent::OpenCommitDiff { sha } => {
-                if let (Some(path), Some(sha)) = (
-                    emitter.as_ref(ctx).file_path().map(Path::to_path_buf),
-                    CommitSha::parse(sha),
-                ) {
-                    me.open_diff(path, DiffKind::Commit(sha), ctx);
-                }
-            }
+        ctx.subscribe_to_view(&code_editor, |me, _, event, ctx| match event {
             LocalCodeEditorEvent::FileLoaded => {
                 me.pane_configuration.update(ctx, |pane_config, ctx| {
                     pane_config.refresh_pane_header_overflow_menu_items(ctx);

@@ -186,10 +186,6 @@ pub enum LocalCodeEditorEvent {
     },
     DiffAccepted,
     DiffRejected,
-    /// The user asked for a commit's changes to this file.
-    OpenCommitDiff {
-        sha: String,
-    },
     /// Emitted when a user presses Escape in Vim Normal mode inside the embedded editor.
     VimMinimizeRequested,
     /// Excerpts to show in the editor's results tab, such as a symbol's callers.
@@ -281,9 +277,6 @@ pub enum LocalCodeEditorAction {
     },
     /// Shows diff tabs side by side, or inline when `false`.
     SetSideBySideDiff(bool),
-    BlameHoverChanged,
-    /// Opens this commit's changes to the file in a diff tab.
-    OpenCommitDiff(String),
 }
 
 #[derive(Default)]
@@ -482,10 +475,6 @@ pub struct LocalCodeEditorView {
     blame_resting: bool,
     blame_rest_tx: async_channel::Sender<()>,
     blame_text_mouse: MouseStateHandle,
-    blame_card_mouse: MouseStateHandle,
-    blame_open_mouse: MouseStateHandle,
-    /// Full commit messages fetched for the hover card, by sha.
-    blame_messages: HashMap<String, String>,
 }
 
 impl LocalCodeEditorView {
@@ -785,9 +774,6 @@ impl LocalCodeEditorView {
             blame_resting: true,
             blame_rest_tx,
             blame_text_mouse: Default::default(),
-            blame_card_mouse: Default::default(),
-            blame_open_mouse: Default::default(),
-            blame_messages: HashMap::new(),
         };
 
         if let Some(display_mode) = display_mode {
@@ -2847,7 +2833,7 @@ impl LocalCodeEditorView {
             end.size(),
         );
         let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 200);
-        let mut overlays = vec![
+        vec![
             Anchored::new(
                 blame_card::render_inline(text, max_width, self.blame_text_mouse.clone(), app),
                 anchor,
@@ -2856,56 +2842,7 @@ impl LocalCodeEditorView {
             .relative_to(self.overlay_anchor_id())
             .with_margin(OVERLAY_MARGIN)
             .finish(),
-        ];
-        let hovered = [&self.blame_text_mouse, &self.blame_card_mouse]
-            .iter()
-            .any(|mouse| mouse.lock().ok().is_some_and(|state| state.is_hovered()));
-        if let (true, Some(annotation)) = (hovered, annotation) {
-            let message = self
-                .blame_messages
-                .get(annotation.sha())
-                .unwrap_or(&annotation.summary);
-            let card = blame_card::render_card(
-                &annotation,
-                message,
-                self.blame_card_mouse.clone(),
-                self.blame_open_mouse.clone(),
-                app,
-            );
-            overlays.push(
-                Anchored::new(card, anchor, AnchoredPlacement::AboveStart)
-                    .relative_to(self.overlay_anchor_id())
-                    .with_margin(OVERLAY_MARGIN)
-                    .finish(),
-            );
-        }
-        overlays
-    }
-
-    /// Fetches the full message of the commit the cursor line's blame names, for the hover card.
-    fn fetch_blame_message(&mut self, ctx: &mut ViewContext<Self>) {
-        let Some((Some(annotation), _)) = self.cursor_annotation(ctx) else {
-            return;
-        };
-        let sha = annotation.sha().to_string();
-        let Some((repo_root, _)) = self.git_location.clone() else {
-            return;
-        };
-        if self.blame_messages.contains_key(&sha) {
-            return;
-        }
-        ctx.spawn(
-            async move {
-                let message = blame::commit_message(&repo_root, &sha).await;
-                (sha, message)
-            },
-            |me, (sha, message), ctx| {
-                if let Some(message) = message {
-                    me.blame_messages.insert(sha, message);
-                    ctx.notify();
-                }
-            },
-        );
+        ]
     }
 
     /// Carries the saved blame over to the buffer as it is now.
@@ -4226,16 +4163,6 @@ impl TypedActionView for LocalCodeEditorView {
                 // Lazily fetch find-references as fallback when at the definition.
                 // This is triggered on cmd-click when go-to-definition has no different location.
                 self.fetch_find_references_and_show(lsp_position.clone(), *anchor_offset, ctx);
-            }
-            LocalCodeEditorAction::BlameHoverChanged => {
-                self.fetch_blame_message(ctx);
-                ctx.notify();
-            }
-            LocalCodeEditorAction::OpenCommitDiff(sha) => {
-                self.blame_text_mouse = Default::default();
-                self.blame_card_mouse = Default::default();
-                ctx.emit(LocalCodeEditorEvent::OpenCommitDiff { sha: sha.clone() });
-                ctx.notify();
             }
         }
     }

@@ -112,13 +112,6 @@ pub async fn load(repo_root: &Path, path: &str) -> Option<FileBlame> {
 }
 
 /// The full message of a commit.
-pub async fn commit_message(repo_root: &Path, sha: &str) -> Option<String> {
-    let message = run_git_command(repo_root, &["show", "-s", "--format=%B", sha])
-        .await
-        .ok()?;
-    Some(message.trim().to_string())
-}
-
 pub fn parse_porcelain(output: &str) -> LineAnnotations {
     struct Pending {
         author: String,
