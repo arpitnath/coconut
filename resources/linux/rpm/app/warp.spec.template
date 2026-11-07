@@ -2,14 +2,13 @@
 # Package Spec
 ###############################################################################
 
-Summary:     Warp, the Rust-based terminal for developers and teams
+Summary:     Coconut, a Rust-based terminal and code editor
 Name:        warp-terminal@@CHANNEL_SUFFIX@@
 Version:     @@VERSION@@
 Release:     @@RELEASE@@
-Vendor:      Denver Technologies, Inc.
-Url:         https://warp.dev
-Packager:    Warp Linux Maintainers <linux-maintainers@warp.dev>
-License:     https://warp.dev/terms-of-service
+Url:         https://github.com/arpitnath/coconut
+Packager:    Coconut Maintainers <arpit@usebruno.com>
+License:     AGPL-3.0-only
 
 Requires: 	 xdg-utils, (libvulkan.so.1()(64bit) or libEGL.so.1()(64bit)), (libwayland-egl.so.1()(64bit) if (libwayland-client.so.0()(64bit) and libEGL.so.1()(64bit))), libxcb.so.1()(64bit), libxkbcommon-x11.so.0()(64bit), libX11.so.6()(64bit), libX11-xcb.so.1()(64bit), libXcursor.so.1()(64bit), libXi.so.6()(64bit)
 Recommends:  libgallium_dri.so()(64bit), adwaita-icon-theme
@@ -28,10 +27,7 @@ prefix:      /opt
 ###############################################################################
 
 %description
-Warp is a modern, Rust-based terminal with AI built in so teams can
-build great software, faster. Bringing collaboration to the command line,
-Warp lets teams save and share commands for streamlined onboarding and
-incident response.
+Coconut is a hard fork of the Warp terminal, written in Rust.
 
 ###############################################################################
 # Build rule - how does the package get built?
