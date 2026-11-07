@@ -54,7 +54,6 @@ use crate::workspace::WorkspaceAction;
 
 mod ai_shared;
 mod appearance_page;
-mod cli_agents_page;
 mod code_editor_review_page;
 pub(crate) mod code_editor_toggles;
 mod directory_color_add_picker;
@@ -247,10 +246,6 @@ pub fn settings_widget_deeplink_target(slug: &str) -> Option<(SettingsSection, &
         "global_hotkey" => Some((
             SettingsSection::Terminal,
             features_page::global_hotkey_widget_id(),
-        )),
-        "cli_agents" => Some((
-            SettingsSection::Terminal,
-            features_page::cli_agents_widget_id(),
         )),
         _ => None,
     }
@@ -460,7 +455,6 @@ pub fn init_actions_from_parent_view<T: Action + Clone>(
 ) {
     appearance_page::init_actions_from_parent_view(app, context, builder);
     features_page::init_actions_from_parent_view(app, context, builder);
-    cli_agents_page::init_actions_from_parent_view(app, context, builder);
     code_editor_review_page::init_actions_from_parent_view(app, context, builder);
     review_page::init_actions_from_parent_view(app, context, builder);
 
@@ -761,7 +755,6 @@ pub enum SettingsAction {
     SelectAndRefresh(SettingsSection),
     AppearancePageToggle(AppearancePageAction),
     FeaturesPageToggle(FeaturesPageAction),
-    CLIAgents(cli_agents_page::CLIAgentsPageAction),
     EditorAndCodeReview(EditorAndCodeReviewPageAction),
     Review(ReviewPageAction),
     Tab,
@@ -1668,16 +1661,6 @@ impl TypedActionView for SettingsView {
                 {
                     view.update(ctx, |view, ctx| {
                         view.handle_action(feature_action, ctx);
-                    })
-                }
-            }
-            SettingsAction::CLIAgents(action) => {
-                if let Some(page) = self.settings_page(SettingsSection::Terminal)
-                    && let SettingsPageViewHandle::Features(view) = &page.view_handle
-                {
-                    view.update(ctx, |view, ctx| {
-                        view.cli_agents
-                            .update(ctx, |agents, ctx| agents.handle_action(action, ctx));
                     })
                 }
             }
