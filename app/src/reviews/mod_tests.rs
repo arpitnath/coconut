@@ -126,6 +126,32 @@ fn reads_files_when_every_chunk_is_read_and_carries_marks_over() {
 }
 
 #[test]
+fn store_round_trips_and_keeps_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store::ReviewStore::at(&dir.path().join("trail.sqlite")).unwrap();
+    let mut r = review(
+        vec![file("a.rs", false), file("b.rs", false)],
+        vec![chunk("1", "a.rs"), chunk("1", "b.rs")],
+    );
+    r.commits = vec![Commit {
+        sha: "1".to_string(),
+        subject: "s".to_string(),
+        author: "a".to_string(),
+        parents: vec!["0".to_string()],
+    }];
+    r.changed_since.insert("b.rs".to_string());
+    store.save(&r).unwrap();
+    assert_eq!(store.load(&r.pr).unwrap(), r);
+
+    r.set_verdict(|c| c.path == "a.rs", Verdict::Understood);
+    store.save_verdicts(&r, |c| c.path == "a.rs").unwrap();
+    let loaded = store.load(&r.pr).unwrap();
+    assert!(loaded.is_read("a.rs") && !loaded.is_read("b.rs"));
+    assert_eq!(loaded.chunks[0].verdict, Verdict::Understood);
+    assert_eq!(store.checkouts().len(), 1);
+}
+
+#[test]
 fn parses_git_output() {
     let commits = parse_commits("aaa\x1ffix it\x1fJo\x1fp1\x1e\nbbb\x1fmerge\x1fJo\x1fp1 p2\x1e\n");
     assert_eq!(commits.len(), 2);
