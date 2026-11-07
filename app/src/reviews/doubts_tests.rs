@@ -86,10 +86,22 @@ fn reads_the_answer_to_the_marked_turn() {
         answer_to(&transcript, "[doubt k1]"),
         Some(("Because \n\nit is.".to_string(), false))
     );
-    let ended = format!("{transcript}\n{}", r#"{"type":"system","subtype":"turn_duration"}"#);
-    assert_eq!(answer_to(&ended, "[doubt k1]").map(|(_, done)| done), Some(true));
-    let next = format!("{transcript}\n{}", r#"{"type":"user","message":{"content":"thanks"}}"#);
-    assert_eq!(answer_to(&next, "[doubt k1]").map(|(_, done)| done), Some(true));
+    let ended = format!(
+        "{transcript}\n{}",
+        r#"{"type":"system","subtype":"turn_duration"}"#
+    );
+    assert_eq!(
+        answer_to(&ended, "[doubt k1]").map(|(_, done)| done),
+        Some(true)
+    );
+    let next = format!(
+        "{transcript}\n{}",
+        r#"{"type":"user","message":{"content":"thanks"}}"#
+    );
+    assert_eq!(
+        answer_to(&next, "[doubt k1]").map(|(_, done)| done),
+        Some(true)
+    );
     assert_eq!(answer_to(&transcript, "[doubt nope]"), None);
 }
 
@@ -111,7 +123,10 @@ fn places_sessions_against_the_pr() {
     .unwrap();
     assert_eq!(relation(clone.path(), &checkout, &pr()), Relation::Clone);
     assert_eq!(
-        project_dir(Path::new("/a/b.c")).unwrap().file_name().unwrap(),
+        project_dir(Path::new("/a/b.c"))
+            .unwrap()
+            .file_name()
+            .unwrap(),
         "-a-b-c"
     );
 }

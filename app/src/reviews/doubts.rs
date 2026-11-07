@@ -144,7 +144,9 @@ fn turns(transcript: &str) -> Vec<Turn> {
             if kind == "system" && record.get("subtype")?.as_str()? == "turn_duration" {
                 return Some(Turn::End);
             }
-            let content = record.get("message").and_then(|message| message.get("content"));
+            let content = record
+                .get("message")
+                .and_then(|message| message.get("content"));
             let text = match content {
                 Some(serde_json::Value::String(text)) => text.clone(),
                 Some(serde_json::Value::Array(blocks)) => blocks
@@ -230,7 +232,11 @@ pub fn relation(cwd: &Path, checkout: &Path, pr: &PrRef) -> Relation {
             .to_lowercase()
             .strip_prefix(&prefix)
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        return if other_pr { Relation::OtherPr } else { Relation::Other };
+        return if other_pr {
+            Relation::OtherPr
+        } else {
+            Relation::Other
+        };
     }
     let Ok(config) = std::fs::read_to_string(cwd.join(".git/config")) else {
         return Relation::Other;
@@ -240,7 +246,11 @@ pub fn relation(cwd: &Path, checkout: &Path, pr: &PrRef) -> Relation {
         let needle = format!("{host}{}/{}", pr.owner, pr.repo).to_lowercase();
         config.contains(&format!("{needle}.git")) || config.contains(&format!("{needle}\n"))
     });
-    if clone { Relation::Clone } else { Relation::Other }
+    if clone {
+        Relation::Clone
+    } else {
+        Relation::Other
+    }
 }
 
 /// A Claude Code session running in a terminal of this window.
@@ -303,7 +313,12 @@ pub fn sessions(
         .into_iter()
         .filter_map(|live| {
             let cwd = live.cwd?;
-            Some(session(live.session_id.unwrap_or_default(), cwd, Some(live.terminal), None))
+            Some(session(
+                live.session_id.unwrap_or_default(),
+                cwd,
+                Some(live.terminal),
+                None,
+            ))
         })
         .collect();
     let mut known: Vec<Session> = Vec::new();
@@ -313,7 +328,10 @@ pub fn sessions(
         };
         for root in roots {
             for summary in store.sessions_summary(&root) {
-                let seen = open.iter().chain(&known).any(|s| s.id == summary.session_id);
+                let seen = open
+                    .iter()
+                    .chain(&known)
+                    .any(|s| s.id == summary.session_id);
                 if summary.agent == agent && !seen {
                     known.push(session(
                         summary.session_id,
