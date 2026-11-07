@@ -838,7 +838,7 @@ fn save_pane_state(
         LeafContents::Settings(_) => SETTINGS_PANE_KIND,
         LeafContents::CodeReview(_) => CODE_REVIEW_PANE_KIND,
         LeafContents::GetStarted => GET_STARTED_PANE_KIND,
-        LeafContents::Processes | LeafContents::Review => {
+        LeafContents::Processes => {
             // This pane type is filtered out before this function is
             // called; see `LeafContents::is_persisted` and the skip in
             // `save_app_state`. Reaching this arm would mean a `pane_nodes`
@@ -959,7 +959,7 @@ fn save_pane_state(
         LeafContents::GetStarted => {
             // Stateless
         }
-        LeafContents::Processes | LeafContents::Review => {
+        LeafContents::Processes => {
             // Unreachable: filtered by `is_persisted` in `save_app_state`.
         }
     }

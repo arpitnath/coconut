@@ -105,6 +105,7 @@ pub fn init(app: &mut AppContext) {
     diff_menu::init(app);
     diff_selector::init(app);
     git_dialog::init(app);
+    code_review_view::init_pr_review(app);
 }
 
 /// Uses heuristics to determine if a file is auto-generated.

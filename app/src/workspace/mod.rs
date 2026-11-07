@@ -84,7 +84,6 @@ pub fn init(app: &mut AppContext) {
     global_actions::init_global_actions(app);
     notebooks::init(app);
     code::init(app);
-    crate::reviews::init(app);
     sync_inputs::init(app);
     lsp::init(app);
 

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use warpui::platform::FilePickerConfiguration;
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
@@ -9,8 +9,10 @@ use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
-use crate::pane_group::{CodePane, PaneGroup, ReviewPane};
+use crate::pane_group::{CodePane, PaneGroup};
 use crate::reviews::PrRef;
+use crate::view_components::DismissibleToast;
+use crate::workspace::toast_stack::ToastStack;
 use crate::projects::{
     ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
 };
@@ -44,62 +46,70 @@ impl Workspace {
             ViewKind::Review if self.add_pr_review_view(group_id, ctx) => {}
             ViewKind::Review => {
                 let root = self.project_root_for_group(group_id, ctx);
-                self.next_tab_directory = root.clone();
-                self.new_tab_in_group(group_id, ctx);
-                self.next_tab_directory = None;
-                self.close_left_panel_of_active_tab(ctx);
-                let index = self.active_tab_index;
-                self.tabs[index].kind = ViewKind::Review;
-                let pane_group = self.tabs[index].pane_group.clone();
-                if !pane_group.as_ref(ctx).right_panel_open {
-                    match root {
-                        Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
-                        None => self.toggle_right_panel(&pane_group, ctx),
-                    }
-                }
+                self.add_review_tab(group_id, root, false, ctx);
             }
         }
     }
 
-    /// Shows `path` in the active Review view when it lies in that review's checkout.
-    pub(super) fn open_in_active_review(&self, path: &Path, ctx: &mut ViewContext<Self>) -> bool {
-        let Some(tab) = self
-            .tabs
-            .get(self.active_tab_index)
-            .filter(|tab| tab.kind == ViewKind::Review)
-        else {
-            return false;
-        };
-        let pane_group = tab.pane_group.as_ref(ctx);
-        let review = pane_group.tab_strip_pane_ids().into_iter().find_map(|id| {
-            pane_group
-                .downcast_pane_by_id::<ReviewPane>(id)
-                .map(|pane| pane.review_view(ctx))
-        });
-        review.is_some_and(|review| review.update(ctx, |view, ctx| view.open_absolute(path, ctx)))
+    /// A terminal tab in `root` with the review panel open on it; `maximized` makes the panel
+    /// the whole view.
+    fn add_review_tab(
+        &mut self,
+        group_id: TabGroupId,
+        root: Option<PathBuf>,
+        maximized: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.next_tab_directory = root.clone();
+        self.new_tab_in_group(group_id, ctx);
+        self.next_tab_directory = None;
+        self.close_left_panel_of_active_tab(ctx);
+        let index = self.active_tab_index;
+        self.tabs[index].kind = ViewKind::Review;
+        let pane_group = self.tabs[index].pane_group.clone();
+        if maximized {
+            pane_group.update(ctx, |pane_group, _| pane_group.is_right_panel_maximized = true);
+        }
+        if !pane_group.as_ref(ctx).right_panel_open {
+            match root {
+                Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
+                None => self.toggle_right_panel(&pane_group, ctx),
+            }
+        }
     }
 
-    /// Adds the review of the pull request the group's project reads; false when it reads none.
+    /// Opens the review of the pull request the group's project reads, checking it out first when
+    /// its checkout is gone; false when the project reads none.
     fn add_pr_review_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) -> bool {
-        let Some((id, config)) = self.group_project(group_id, ctx) else {
+        let Some((_, config)) = self.group_project(group_id, ctx) else {
             return false;
         };
-        let Some(pr) = config
+        let Some((pr, dir)) = config
             .review
             .as_ref()
             .and_then(|review| review.pr.as_deref())
             .and_then(PrRef::parse)
+            .and_then(|pr| Some((pr.clone(), pr.checkout_dir()?)))
         else {
             return false;
         };
-        let db = ProjectsModel::config_dir(ctx)
-            .join(id.as_str())
-            .join("trail.sqlite");
-        let pane = ReviewPane::new(pr, db, ctx);
-        let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
-        self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
-        self.apply_view_kind(self.active_tab_index, ViewKind::Review, Vec::new(), ctx);
-        self.close_left_panel_of_active_tab(ctx);
+        if dir.join(".git").exists() {
+            self.add_review_tab(group_id, Some(dir), true, ctx);
+            return true;
+        }
+        let window_id = ctx.window_id();
+        ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+            let toast = DismissibleToast::default(format!("Checking out #{}…", pr.number));
+            stack.add_ephemeral_toast(toast, window_id, ctx);
+        });
+        let open = crate::reviews::open_for(pr, ctx);
+        ctx.spawn(open, move |me, result, ctx| match result {
+            Ok(_) => me.add_review_tab(group_id, Some(dir), true, ctx),
+            Err(err) => ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                let toast = DismissibleToast::error(format!("{err:#}"));
+                stack.add_ephemeral_toast(toast, window_id, ctx);
+            }),
+        });
         true
     }
 

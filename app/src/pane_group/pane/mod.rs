@@ -13,7 +13,6 @@ pub(super) mod file_pane;
 pub(super) mod get_started_pane;
 pub(super) mod get_started_view;
 pub(super) mod process_panel_pane;
-pub(super) mod review_pane;
 pub(super) mod settings_pane;
 pub(super) mod terminal_pane;
 pub mod view;
@@ -41,7 +40,6 @@ use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::get_started_view::GetStartedView;
 use crate::settings::PaneSettings;
 use crate::settings_view::SettingsView;
-use crate::reviews::view::ReviewView;
 use crate::system::process_panel_view::ProcessPanelView;
 use crate::terminal::TerminalView;
 use crate::terminal::available_shells::AvailableShell;
@@ -115,7 +113,6 @@ pub(crate) enum IPaneType {
     Settings,
     GetStarted,
     Processes,
-    Review,
     DeferredPlaceholder,
     /// A pane type only for tests.
     #[cfg(test)]
@@ -131,7 +128,6 @@ impl Display for IPaneType {
             IPaneType::Settings => write!(f, "Settings"),
             IPaneType::GetStarted => write!(f, "GetStarted"),
             IPaneType::Processes => write!(f, "Processes"),
-            IPaneType::Review => write!(f, "Review"),
             IPaneType::DeferredPlaceholder => write!(f, "Placeholder"),
             #[cfg(test)]
             IPaneType::Dummy => write!(f, "Dummy"),
@@ -181,14 +177,6 @@ impl PaneId {
     /// Creates a [`PaneId`] from a [`ViewContext<PaneView<ProcessPanelView>>`].
     pub fn from_process_panel_pane_ctx(ctx: &ViewContext<PaneView<ProcessPanelView>>) -> Self {
         Self::new_from_ctx(IPaneType::Processes, ctx)
-    }
-
-    pub fn from_review_pane_ctx(ctx: &ViewContext<PaneView<ReviewView>>) -> Self {
-        Self::new_from_ctx(IPaneType::Review, ctx)
-    }
-
-    pub fn from_review_pane_view(review_pane_view: &ViewHandle<PaneView<ReviewView>>) -> Self {
-        Self::new(IPaneType::Review, review_pane_view)
     }
 
     /// Creates a [`PaneId`] from a [`PaneView<TerminalView>`] entity ID.
@@ -294,9 +282,6 @@ impl PaneId {
             }
             IPaneType::Processes => {
                 ChildView::<PaneView<ProcessPanelView>>::with_id(self.0.pane_view_id).finish()
-            }
-            IPaneType::Review => {
-                ChildView::<PaneView<ReviewView>>::with_id(self.0.pane_view_id).finish()
             }
             IPaneType::DeferredPlaceholder => warpui::elements::Empty::new().finish(),
             #[cfg(test)]

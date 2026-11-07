@@ -4431,7 +4431,6 @@ impl PaneGroup {
             IPaneType::Settings => TypedPane::Settings,
             IPaneType::GetStarted
             | IPaneType::Processes
-            | IPaneType::Review
             | IPaneType::DeferredPlaceholder => TypedPane::Other,
             #[cfg(test)]
             IPaneType::Dummy => TypedPane::Other,

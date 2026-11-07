@@ -9,10 +9,6 @@ pub mod git;
 pub mod open_modal;
 pub mod signals;
 pub mod store;
-mod tree;
-pub mod view;
-
-pub use view::init;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]
@@ -369,10 +365,9 @@ impl Review {
     }
 }
 
-/// A review ready to read, with its checkout's tree and how to reach GitHub for blobs.
+/// A review ready to read, with how to reach GitHub for blobs.
 pub struct Opened {
     pub review: Review,
-    pub tree: Vec<String>,
     pub auth: git::Auth,
     /// The head moved since the stored review.
     pub head_changed: bool,
@@ -463,10 +458,8 @@ pub async fn open(
         &signals::sensitive_terms(&sensitive),
         &signals::read_codeowners(&review.dir),
     );
-    let tree = git::ls_tree(&review.dir, &review.head_sha, &auth).await?;
     Ok(Opened {
         review,
-        tree,
         auth,
         head_changed,
     })
@@ -535,23 +528,65 @@ pub async fn sweep(stores: Vec<store::ReviewStore>) {
     }
 }
 
-/// Selected lines in the review's centre view.
-pub struct LineSelection {
-    pub path: String,
-    pub rev: String,
-    pub start: u32,
-    pub end: u32,
+/// The pull request whose review checkout is `dir`, from the review projects.
+pub fn pr_for_checkout(dir: &std::path::Path, app: &warpui::AppContext) -> Option<PrRef> {
+    use warpui::SingletonEntity as _;
+    crate::projects::ProjectsModel::as_ref(app)
+        .projects_by_last_opened()
+        .into_iter()
+        .filter_map(|(_, config)| config.review.as_ref()?.pr.as_deref().and_then(PrRef::parse))
+        .find(|pr| pr.checkout_dir().as_deref() == Some(dir))
 }
 
-/// Adds actions to the bar shown under selected lines.
-pub trait LineBarProvider {
-    fn labels(&self, selection: &LineSelection, app: &warpui::AppContext) -> Vec<String>;
-    fn run(
-        &self,
-        item: usize,
-        selection: &LineSelection,
-        ctx: &mut warpui::ViewContext<view::ReviewView>,
-    );
+/// The review project's trail database, where its reviews and doubts live.
+pub fn store_for(pr: &PrRef, app: &warpui::AppContext) -> Option<store::ReviewStore> {
+    let db = crate::projects::ProjectsModel::config_dir(app)
+        .join(pr.project_id().as_str())
+        .join("trail.sqlite");
+    store::ReviewStore::at(&db)
+}
+
+/// [`open`] with what it needs from the app: the review store, the user's own clone of the repo,
+/// the project's sensitive terms and the login shell's PATH.
+pub fn open_for<V: warpui::View>(
+    pr: PrRef,
+    ctx: &mut warpui::ViewContext<V>,
+) -> impl std::future::Future<Output = anyhow::Result<Opened>> + Send + 'static {
+    use warpui::SingletonEntity as _;
+    let store = store_for(&pr, ctx);
+    let projects = crate::projects::ProjectsModel::as_ref(ctx).projects_by_last_opened();
+    let sensitive: Vec<String> = projects
+        .iter()
+        .filter_map(|(_, config)| config.review.as_ref())
+        .filter(|review| review.pr.as_deref().and_then(PrRef::parse).as_ref() == Some(&pr))
+        .flat_map(|review| review.sensitive.clone())
+        .collect();
+    let needles = [
+        format!("github.com/{}/{}", pr.owner, pr.repo).to_lowercase(),
+        format!("github.com:{}/{}", pr.owner, pr.repo).to_lowercase(),
+    ];
+    let local_clone = projects
+        .iter()
+        .filter(|(_, config)| !config.is_review())
+        .flat_map(|(_, config)| config.canonical_roots().to_vec())
+        .find(|root| {
+            std::fs::read_to_string(root.join(".git/config")).is_ok_and(|config| {
+                let config = config.to_lowercase();
+                needles.iter().any(|needle| {
+                    config.contains(&format!("{needle}.git"))
+                        || config.contains(&format!("{needle}\n"))
+                })
+            })
+        });
+    #[cfg(feature = "local_tty")]
+    let path_env = crate::terminal::local_shell::LocalShellState::handle(ctx)
+        .update(ctx, |shell, ctx| shell.get_interactive_path_env_var(ctx));
+    #[cfg(not(feature = "local_tty"))]
+    let path_env = futures::future::ready(None);
+    async move {
+        let store = store.ok_or_else(|| anyhow::anyhow!("could not open the review's trail database"))?;
+        open(pr, store, local_clone, path_env.await, sensitive).await
+    }
 }
 
 /// Appends one line to `~/.coconut/events.jsonl`, so reading can be measured later. Never read

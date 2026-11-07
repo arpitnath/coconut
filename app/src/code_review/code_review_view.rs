@@ -227,6 +227,10 @@ pub(crate) enum PrimaryGitActionMode {
     Publish,
 }
 
+#[path = "pr_review.rs"]
+mod pr_review;
+pub use pr_review::init as init_pr_review;
+
 const DEFAULT_FILE_SIDEBAR_WIDTH: f32 = 250.;
 const FILE_SIDEBAR_MIN_WIDTH: f32 = 150.;
 const FILE_SIDEBAR_MAX_WIDTH: f32 = 800.;
@@ -331,6 +335,7 @@ pub enum CodeReviewAction {
     ViewPr(String),
     PublishBranch,
     SubmitReviewComments,
+    Pr(pr_review::PrAction),
 }
 
 pub struct FileState {
@@ -652,6 +657,8 @@ pub struct CodeReviewView {
     git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
     /// Per-repo GitHub-info model for the current repository, if any.
     github_repo_model: Option<ModelHandle<GitHubRepoModel>>,
+    /// Set when the repository is a pull request's review checkout.
+    pr: Option<Box<pr_review::PrReview>>,
 }
 
 impl CodeReviewView {
@@ -1326,8 +1333,10 @@ impl CodeReviewView {
             git_dialog: None,
             git_repo_status: None,
             github_repo_model: None,
+            pr: None,
         };
         view.set_active_repo_comment_model(comment_batch_model, ctx);
+        view.attach_pr_review(ctx);
         if has_repo {
             view.fetch_branches_and_setup_dropdown(ctx);
         }
@@ -2476,7 +2485,8 @@ impl CodeReviewView {
         // Create a new list state for this update
         self.viewported_list_state = Self::create_list_state(ctx);
 
-        let file_states_vec = self.build_view_state_for_file_diffs(&diff_data.files, ctx);
+        let mut file_states_vec = self.build_view_state_for_file_diffs(&diff_data.files, ctx);
+        self.pr_sort(&mut file_states_vec);
 
         if let Some(repo) = self.active_repo.as_mut() {
             repo.state = CodeReviewViewState::Loaded(LoadedState {
@@ -2500,6 +2510,7 @@ impl CodeReviewView {
         if let Some(comment_id) = self.pending_jump_to_comment.take() {
             self.handle_jump_to_comment_location(&comment_id, ctx);
         }
+        self.pr_after_load(ctx);
 
         ctx.notify();
     }
@@ -2969,6 +2980,7 @@ impl CodeReviewView {
                 &self.comment_line_numbers_for_file(&full_file_location, ctx),
                 ctx,
             );
+            self.pr_prepare_editor(&local_code_view, ctx);
 
             ctx.subscribe_to_view(&local_code_view, {
                 let file_location = full_file_location.clone();
@@ -3058,6 +3070,7 @@ impl CodeReviewView {
                 &comment_line_numbers,
                 ctx,
             );
+            self.pr_prepare_editor(&local_code_view, ctx);
 
             ctx.subscribe_to_view(&local_code_view, {
                 let file_location = full_file_location.clone();
@@ -3093,6 +3106,21 @@ impl CodeReviewView {
                 // This is only relevant for global buffer mode.
                 self.mark_editor_loaded_for_file(file_location, ctx);
                 ctx.notify();
+            }
+            LocalCodeEditorEvent::AskDoubt {
+                start,
+                end,
+                selected_text,
+            } => {
+                let relative = self
+                    .repo_path()
+                    .and_then(|repo| repo.to_local_path())
+                    .zip(file_location.to_local_path())
+                    .and_then(|(repo, file)| file.strip_prefix(repo).ok())
+                    .map(|path| path.to_string_lossy().into_owned());
+                if let Some(path) = relative {
+                    self.pr_start_doubt(path, (*start, *end), selected_text.clone(), ctx);
+                }
             }
             LocalCodeEditorEvent::SelectionAddedAsContext {
                 relative_file_path,
@@ -3863,10 +3891,14 @@ impl CodeReviewView {
         is_in_split_pane: bool,
         app: &warpui::AppContext,
     ) -> Box<dyn Element> {
+        let header = match self.render_pr_header(app) {
+            Some(header) => SavePosition::new(header, &self.header_position_id).finish(),
+            None => self.render_header(state, appearance, is_in_split_pane, app),
+        };
         let top_section = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_main_axis_alignment(MainAxisAlignment::Start)
-            .with_child(self.render_header(state, appearance, is_in_split_pane, app))
+            .with_child(header)
             .with_child(self.render_content(state, appearance));
 
         let top_section_with_margin = ConstrainedBox::new(
@@ -4374,10 +4406,19 @@ impl CodeReviewView {
             );
         }
 
+        let content = self.render_pr_sidebar(column.finish(), appearance);
+        self.render_file_sidebar_frame(content, appearance)
+    }
+
+    fn render_file_sidebar_frame(
+        &self,
+        content: Box<dyn Element>,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
         let scrollable_content = NewScrollable::vertical(
             SingleAxisConfig::Clipped {
                 handle: self.ui_state_handles.sidebar_scroll_state.clone(),
-                child: column.finish(),
+                child: content,
             },
             appearance.theme().nonactive_ui_detail().into(),
             appearance.theme().active_ui_detail().into(),
@@ -4443,6 +4484,16 @@ impl CodeReviewView {
 
         const SMALLER_TEXT_RATIO: f32 = 0.9;
 
+        let (read, tags) = self
+            .pr_file_marks(&file_state.file_diff.file_path)
+            .unwrap_or_default();
+        let theme = appearance.theme();
+        let name_color = if read {
+            theme.sub_text_color(theme.surface_2())
+        } else {
+            theme.main_text_color(theme.surface_2())
+        };
+
         // File name (prominent)
         file_and_directory.add_child(
             Container::new(
@@ -4452,12 +4503,7 @@ impl CodeReviewView {
                         appearance.ui_font_family(),
                         appearance.ui_font_size(),
                     )
-                    .with_color(
-                        appearance
-                            .theme()
-                            .main_text_color(appearance.theme().surface_2())
-                            .into(),
-                    )
+                    .with_color(name_color.into())
                     .soft_wrap(false)
                     .finish(),
                 )
@@ -4467,6 +4513,25 @@ impl CodeReviewView {
             .with_margin_right(4.)
             .finish(),
         );
+        for tag in tags {
+            file_and_directory.add_child(
+                Container::new(
+                    Text::new(
+                        tag,
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size() * SMALLER_TEXT_RATIO,
+                    )
+                    .with_color(theme.sub_text_color(theme.surface_2()).into())
+                    .soft_wrap(false)
+                    .finish(),
+                )
+                .with_horizontal_padding(4.)
+                .with_margin_right(4.)
+                .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
+                .finish(),
+            );
+        }
 
         // Directory path (muted and smaller)
         if !dir_path.is_empty() {
@@ -4603,6 +4668,9 @@ impl CodeReviewView {
             };
 
         let mut content = Flex::column().with_child(file_header);
+        if let Some(signals) = self.render_pr_signals(&file.file_diff.file_path, appearance) {
+            content.add_child(signals);
+        }
 
         let mut stack = Stack::new().with_constrain_absolute_children();
         // Only show file content if expanded.
@@ -4645,6 +4713,9 @@ impl CodeReviewView {
                 );
             }
             content.add_child(stack.finish());
+            if let Some(doubts) = self.render_pr_doubts(&file.file_diff.file_path, app) {
+                content.add_child(doubts);
+            }
         }
 
         Container::new(Shrinkable::new(1., content.finish()).finish())
@@ -4799,7 +4870,16 @@ impl CodeReviewView {
             );
         }
 
-        if FeatureFlag::DiscardPerFileAndAllChanges.is_enabled() {
+        if let Some(mark) = self.render_pr_mark_button(&file.file_diff.file_path, appearance) {
+            right_row.add_child(
+                EventHandler::new(Container::new(mark).with_margin_left(4.).finish())
+                    .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
+                    .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
+                    .finish(),
+            );
+        }
+
+        if FeatureFlag::DiscardPerFileAndAllChanges.is_enabled() && !self.is_pr_review() {
             right_row.add_child(
                 EventHandler::new(
                     Container::new(ChildView::new(&file.discard_button).finish())
@@ -6404,7 +6484,11 @@ impl View for CodeReviewView {
             .map(|h| h.split_pane_state(ctx).is_in_split_pane())
             .unwrap_or(false);
 
+        let pr_placeholder = self.render_pr_placeholder(appearance);
         let main_content = match self.state() {
+            _ if pr_placeholder.is_some() => {
+                pr_placeholder.unwrap_or_else(|| Empty::new().finish())
+            }
             CodeReviewViewState::None => CodeReviewView::render_loading_state(appearance),
             CodeReviewViewState::Loaded(loaded_state) => {
                 // For global buffer mode, show loading state until all editors have loaded
@@ -6448,6 +6532,19 @@ impl View for CodeReviewView {
                 OffsetPositioning::offset_from_save_position_element(
                     self.header_position_id.as_str(),
                     vec2f(0., -40.),
+                    PositionedElementOffsetBounds::ParentByPosition,
+                    PositionedElementAnchor::BottomRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+        }
+
+        if let Some(composer) = self.render_pr_composer(ctx) {
+            stack.add_positioned_child(
+                Container::new(composer).with_margin_right(32.).finish(),
+                OffsetPositioning::offset_from_save_position_element(
+                    self.header_position_id.as_str(),
+                    vec2f(0., 8.),
                     PositionedElementOffsetBounds::ParentByPosition,
                     PositionedElementAnchor::BottomRight,
                     ChildAnchor::TopRight,
@@ -6517,6 +6614,11 @@ impl View for CodeReviewView {
         if !editor_focused {
             context.set.insert("CodeReviewView_NotEditing");
         }
+        let typing = ctx
+            .focused_view_id(self.window_id)
+            .and_then(|view_id| ctx.view_name(self.window_id, view_id))
+            .is_some_and(|name| matches!(name, "EditorView" | "RichTextEditorView"));
+        self.pr_keymap_context(&mut context, typing);
 
         context
     }
@@ -6879,6 +6981,7 @@ impl TypedActionView for CodeReviewView {
                 });
                 ctx.notify();
             }
+            CodeReviewAction::Pr(action) => self.handle_pr_action(action, ctx),
             CodeReviewAction::SubmitReviewComments => {
                 if self.comment_list_view.as_ref(ctx).can_send() {
                     self.handle_submit_review_with_comments(ctx);

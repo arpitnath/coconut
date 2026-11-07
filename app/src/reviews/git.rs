@@ -399,38 +399,6 @@ pub async fn pr_files(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result
     Ok(parse_pr_files(&raw, &parse_numstat(&counts), &parse_numstat(&ws)))
 }
 
-/// `rev` when the object is there, else `fallback`: the previous head can be collected.
-pub async fn rev_or(dir: &Path, rev: &str, fallback: &str, auth: &Auth) -> String {
-    let spec = format!("{rev}^{{commit}}");
-    match git(dir, &["rev-parse", "--verify", "--quiet", &spec], auth).await {
-        Ok(out) if !out.trim().is_empty() => rev.to_string(),
-        _ => fallback.to_string(),
-    }
-}
-
-pub async fn pr_for_commit(pr: &PrRef, sha: &str, auth: &Auth) -> Result<Option<u64>> {
-    let api = format!("repos/{}/{}/commits/{sha}/pulls", pr.owner, pr.repo);
-    let out = gh(&["api", &api, "--jq", ".[0].number // empty"], auth.path_env.as_deref()).await?;
-    Ok(out.trim().parse().ok())
-}
-
 pub async fn pr_diff(dir: &Path, base: &str, head: &str, auth: &Auth) -> Result<String> {
     git(dir, &["diff", "--no-color", "--no-ext-diff", base, head], auth).await
-}
-
-/// Every path in the tree at `rev`; trees are present even in a blob-filtered clone.
-pub async fn ls_tree(dir: &Path, rev: &str, auth: &Auth) -> Result<Vec<String>> {
-    let out = git(dir, &["ls-tree", "-r", "-z", "--name-only", rev], auth).await?;
-    Ok(out
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_string)
-        .collect())
-}
-
-/// The file at `rev`, or empty when it is absent on that side. Fetches the blob when the clone is
-/// blob-filtered, which needs the token.
-pub async fn file_at(dir: &Path, rev: &str, path: &str, auth: &Auth) -> String {
-    let spec = format!("{rev}:{path}");
-    git(dir, &["show", &spec], auth).await.unwrap_or_default()
 }
