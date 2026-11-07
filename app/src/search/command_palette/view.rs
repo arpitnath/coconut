@@ -1,19 +1,18 @@
 use std::collections::HashSet;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use itertools::Itertools;
 use lazy_static::lazy_static;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{
-    Align, Border, ChildView, Clipped, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
-    Container, CornerRadius, Dismiss, DispatchEventResult, Empty, EventHandler, Fill, Flex,
-    ParentElement, Radius, SavePosition, Shrinkable,
+    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, Dismiss,
+    DispatchEventResult, Empty, EventHandler, Fill, Flex, ParentElement, Radius, SavePosition,
+    ScrollStateHandle, Scrollable, ScrollableElement, Shrinkable, UniformList, UniformListState,
 };
 use warpui::event::KeyState;
 use warpui::keymap::BindingId;
 use warpui::platform::keyboard::KeyCode;
-use warpui::units::{IntoPixels, Pixels};
 use warpui::{
     AppContext, Element, Entity, EntityId, FocusContext, ModelHandle, SingletonEntity,
     TypedActionView, ViewContext, ViewHandle, WindowId,
@@ -53,20 +52,16 @@ lazy_static! {
     );
 }
 
-/// Position ID for the command palette list.
-const PALETTE_LIST_SAVE_POSITION_ID: &str = "command_palette:list";
-
-/// Max number of results to be returned by the search mixer. We set this to an arbitrarily
-/// large size to minimize performances issues caused by rendering the elements of the palette
-/// using a [`ClippedScrollable`].
-// TODO(alokedesai): Remove once we add a properly viewported element.
+/// Max number of results to be returned by the search mixer.
 const MAX_SEARCH_RESULTS: usize = 250;
 
 /// Number of recently selected items to show in the zero state.
 const NUM_RECENT_ITEMS_IN_ZERO_STATE: usize = 3;
 
+#[derive(Default)]
 struct ViewState {
-    clipped_scroll_state: ClippedScrollStateHandle,
+    scroll_state: ScrollStateHandle,
+    list_state: UniformListState,
 }
 
 #[derive(Debug)]
@@ -282,9 +277,7 @@ impl View {
             navigation_mode,
             search_bar,
             search_bar_state,
-            state: ViewState {
-                clipped_scroll_state: Default::default(),
-            },
+            state: ViewState::default(),
             binding_source,
             session_source,
             data_source_store,
@@ -522,40 +515,11 @@ impl View {
 
     /// Scrolls the query result at `index` into view.
     fn scroll_selected_index_into_view(&self, index: usize, ctx: &mut ViewContext<Self>) {
-        let list_bounds = ctx.element_position_by_id(PALETTE_LIST_SAVE_POSITION_ID);
-        let item_bounds =
-            ctx.element_position_by_id(Self::query_result_save_position_id(index).as_str());
-
-        let Some((viewport_bounds, position_size)) = list_bounds.zip(item_bounds) else {
-            return;
-        };
-
-        // If the selected index is contained within the viewport, there is no need to change the
-        // scroll position.
-        if viewport_bounds.contains_rect(position_size) {
-            return;
-        }
-
-        let scroll_delta = if position_size.max_y() > viewport_bounds.max_y() {
-            // The item is below the viewport. Update the scroll position by the number of pixels
-            // the bottom of the item is below the viewport.
-            position_size.max_y() - viewport_bounds.max_y()
-        } else {
-            // The item is above the viewport. Update the scroll position by the number of pixels
-            // the top of the item is above the viewport.
-            position_size.min_y() - viewport_bounds.min_y()
-        };
-
-        let scroll_top = self.state.clipped_scroll_state.scroll_start();
-        self.state
-            .clipped_scroll_state
-            .scroll_to(scroll_top + scroll_delta.into_pixels());
-
+        self.state.list_state.scroll_to(index);
         ctx.notify();
     }
 
     fn close(&mut self, ctx: &mut ViewContext<Self>, accepted_action_type: Option<&'static str>) {
-        self.state.clipped_scroll_state = Default::default();
         self.reset(ctx);
 
         // Some of the actions that are dispatched before closing can close the Window (e.g. "Close
@@ -569,7 +533,7 @@ impl View {
     }
 
     pub fn reset(&mut self, ctx: &mut ViewContext<Self>) {
-        self.state.clipped_scroll_state.scroll_to(Pixels::zero());
+        self.state = ViewState::default();
         self.search_bar.update(ctx, |search_bar, ctx| {
             search_bar.reset(
                 None, /* initial_query */
@@ -627,30 +591,40 @@ impl View {
             }
             Some(renderers) => {
                 let selected_index = self.search_bar_state.as_ref(app).selected_index();
-                let list = Flex::column()
-                    .with_children(renderers.iter().enumerate().map(|(index, renderer)| {
-                        SavePosition::new(
-                            renderer.render(index, Some(index) == selected_index, app),
-                            renderer.position_id.as_str(),
-                        )
-                        .finish()
-                    }))
-                    .finish();
+                let item_count = renderers.len();
+                let search_bar_state = self.search_bar_state.clone();
+                let build_items = move |range: Range<usize>, app: &AppContext| {
+                    let Some(renderers) = search_bar_state.as_ref(app).query_result_renderers()
+                    else {
+                        return Vec::new().into_iter();
+                    };
+                    let len = renderers.len();
+                    renderers[range.start.min(len)..range.end.min(len)]
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, renderer)| {
+                            let index = range.start + offset;
+                            SavePosition::new(
+                                renderer.render(index, Some(index) == selected_index, app),
+                                renderer.position_id.as_str(),
+                            )
+                            .finish()
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                };
 
-                SavePosition::new(
-                    ClippedScrollable::vertical(
-                        self.state.clipped_scroll_state.clone(),
-                        list,
-                        styles::SCROLLBAR_WIDTH,
-                        theme.nonactive_ui_detail().into(),
-                        theme.active_ui_detail().into(),
-                        // Leave the scrollbar gutter background transparent.
-                        Fill::None,
-                    )
-                    .with_overlayed_scrollbar()
-                    .finish(),
-                    PALETTE_LIST_SAVE_POSITION_ID,
+                Scrollable::vertical(
+                    self.state.scroll_state.clone(),
+                    UniformList::new(self.state.list_state.clone(), item_count, build_items)
+                        .finish_scrollable(),
+                    styles::SCROLLBAR_WIDTH,
+                    theme.nonactive_ui_detail().into(),
+                    theme.active_ui_detail().into(),
+                    // Leave the scrollbar gutter background transparent.
+                    Fill::None,
                 )
+                .with_overlayed_scrollbar()
                 .finish()
             }
         }
