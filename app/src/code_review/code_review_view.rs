@@ -2720,7 +2720,7 @@ impl CodeReviewView {
                 batch.delete_comment(id, ctx);
             });
         }
-        self.pr_forget_entry(id);
+        self.pr_forget_entry(id, ctx);
     }
 
     pub fn editor_lens_for_location(

@@ -109,7 +109,7 @@ pub fn init(app: &mut AppContext) {
         (
             "review:doubts",
             "Review: Go to Doubts",
-            PrAction::Tab(PrTab::Doubts),
+            PrAction::Thread(true),
         ),
     ];
     app.register_editable_bindings(commands.map(|(name, description, action)| {
@@ -122,7 +122,6 @@ pub fn init(app: &mut AppContext) {
 pub enum PrTab {
     Files,
     Commits,
-    Doubts,
 }
 
 /// What the panel diffs: the PR against its merge-base, the head against the head read last, or
@@ -156,6 +155,11 @@ pub enum PrAction {
         path: String,
         line: u32,
     },
+    /// Opens the conversation, asks only when true.
+    Thread(bool),
+    ThreadAsks,
+    ThreadCommit(Option<String>),
+    PickThreadCommit,
     Escape,
 }
 
@@ -164,6 +168,19 @@ struct Outgoing {
     doubt: String,
     terminal: EntityId,
     text: String,
+}
+
+/// What the conversation list shows.
+#[derive(Default)]
+struct ThreadFilter {
+    asks: bool,
+    commit: Option<String>,
+    picking_commit: bool,
+}
+
+enum ThreadItem<'a> {
+    Ask(&'a Doubt),
+    Note(&'a Entry),
 }
 
 pub(super) struct PrReview {
@@ -184,9 +201,12 @@ pub(super) struct PrReview {
     pending: Option<(String, Option<u32>)>,
     doubts: Vec<Doubt>,
     entries: Vec<Entry>,
+    /// Answers as Markdown, once for the cards in the diff and once for the conversation.
     answers: HashMap<String, ViewHandle<RichTextEditorView>>,
+    thread_answers: HashMap<String, ViewHandle<RichTextEditorView>>,
     open_doubts: HashSet<String>,
     entry: ViewHandle<EntryTarget>,
+    thread: ThreadFilter,
     outbox: Vec<Outgoing>,
     /// Terminals handed a doubt that the user has not submitted yet.
     pasted: HashSet<EntityId>,
@@ -260,6 +280,38 @@ impl PrReview {
         {
             log::warn!("Failed to save entry {}: {err:#}", entry.entry_id);
         }
+    }
+
+    /// The conversation, oldest first, through the filter.
+    fn thread_items(&self) -> Vec<ThreadItem<'_>> {
+        let in_commit: Option<HashSet<&str>> = self.thread.commit.as_ref().map(|sha| {
+            self.review
+                .iter()
+                .flat_map(|review| &review.chunks)
+                .filter(|chunk| &chunk.sha == sha)
+                .map(|chunk| chunk.path.as_str())
+                .collect()
+        });
+        let shown = |path: &str| in_commit.as_ref().is_none_or(|paths| paths.contains(path));
+        let doubt = |id: &str| self.doubts.iter().find(|d| d.id == id);
+        let mut items: Vec<(DateTime<Utc>, ThreadItem<'_>)> = self
+            .doubts
+            .iter()
+            .filter(|d| shown(&d.path))
+            .map(|d| (d.at, ThreadItem::Ask(d)))
+            .collect();
+        if !self.thread.asks {
+            items.extend(
+                self.entries
+                    .iter()
+                    .filter(|e| shown(&e.path))
+                    .filter(|e| doubt(&e.entry_id).is_none())
+                    .filter(|e| e.reply_to.as_deref().and_then(doubt).is_none())
+                    .map(|e| (e.created, ThreadItem::Note(e))),
+            );
+        }
+        items.sort_by_key(|(at, _)| *at);
+        items.into_iter().map(|(_, item)| item).collect()
     }
 
     /// Whether `path` reads as done in what the panel shows.
@@ -436,8 +488,10 @@ impl CodeReviewView {
             doubts,
             entries,
             answers: HashMap::new(),
+            thread_answers: HashMap::new(),
             open_doubts: HashSet::new(),
             entry,
+            thread: ThreadFilter::default(),
             outbox: Vec::new(),
             pasted: HashSet::new(),
             mice: Default::default(),
@@ -792,6 +846,41 @@ impl CodeReviewView {
             }
             PrAction::Jump(id) => self.pr_jump_to_doubt(id, ctx),
             PrAction::JumpTo { path, line } => self.pr_jump(path.clone(), *line, ctx),
+            PrAction::Thread(asks) => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.asks = *asks;
+                    let seen: Vec<Doubt> = pr
+                        .doubts
+                        .iter_mut()
+                        .filter(|d| !d.answer.is_empty() && !d.seen)
+                        .map(|d| {
+                            d.seen = true;
+                            d.clone()
+                        })
+                        .collect();
+                    for doubt in &seen {
+                        pr.save_doubt(doubt);
+                    }
+                }
+                self.comment_list_view
+                    .update(ctx, |list, ctx| list.expand(ctx));
+            }
+            PrAction::ThreadAsks => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.asks = !pr.thread.asks;
+                }
+            }
+            PrAction::ThreadCommit(sha) => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.commit = sha.clone();
+                    pr.thread.picking_commit = false;
+                }
+            }
+            PrAction::PickThreadCommit => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.picking_commit = !pr.thread.picking_commit;
+                }
+            }
             PrAction::Escape => {
                 if let CodeReviewViewState::Loaded(state) = self.state() {
                     for file in state.file_states.values() {
@@ -812,6 +901,7 @@ impl CodeReviewView {
         ) {
             self.pr_relayout();
         }
+        self.pr_thread_changed(ctx);
         ctx.notify();
     }
 
@@ -1049,6 +1139,7 @@ impl CodeReviewView {
                 }
             }
         }
+        self.pr_thread_changed(ctx);
     }
 
     /// The revision the panel shows: the head, or the commit opened on its own.
@@ -1063,7 +1154,7 @@ impl CodeReviewView {
         }
     }
 
-    pub(super) fn pr_forget_entry(&mut self, id: CommentId) {
+    pub(super) fn pr_forget_entry(&mut self, id: CommentId, ctx: &mut ViewContext<Self>) {
         let Some(pr) = self.pr.as_mut() else {
             return;
         };
@@ -1074,6 +1165,12 @@ impl CodeReviewView {
         {
             log::warn!("Failed to delete entry {id}: {err:#}");
         }
+        self.pr_thread_changed(ctx);
+    }
+
+    /// The conversation list renders from this view's state.
+    fn pr_thread_changed(&self, ctx: &mut ViewContext<Self>) {
+        self.comment_list_view.update(ctx, |_, ctx| ctx.notify());
     }
 
     /// Records an ask and hands it to its session as soon as the session is at its prompt.
@@ -1161,6 +1258,7 @@ impl CodeReviewView {
                 pr.put_entry(Entry::ask(&doubt));
             }
         }
+        self.pr_thread_changed(ctx);
         ctx.notify();
     }
 
@@ -1235,6 +1333,7 @@ impl CodeReviewView {
                     doubt.session_id = session_id.clone().or(doubt.session_id.take());
                     let doubt = doubt.clone();
                     pr.answers.remove(&doubt.id);
+                    pr.thread_answers.remove(&doubt.id);
                     log_event(
                         "answer",
                         &pr.pr,
@@ -1245,6 +1344,7 @@ impl CodeReviewView {
                 }
                 me.pr_answer_editors(ctx);
                 me.pr_relayout();
+                me.pr_thread_changed(ctx);
                 ctx.notify();
             },
         );
@@ -1262,9 +1362,11 @@ impl CodeReviewView {
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect();
         for (id, answer) in missing {
-            let editor = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
+            let inline = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
+            let thread = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
             if let Some(pr) = self.pr.as_mut() {
-                pr.answers.insert(id, editor);
+                pr.answers.insert(id.clone(), inline);
+                pr.thread_answers.insert(id, thread);
             }
         }
     }
@@ -1420,7 +1522,7 @@ impl CodeReviewView {
         right.add_child(pr.pill(
             "agent",
             text(agent, size, fg, appearance),
-            PrAction::Tab(PrTab::Doubts),
+            PrAction::Thread(true),
             appearance,
         ));
         right.add_child(
@@ -1552,16 +1654,24 @@ impl CodeReviewView {
         let size = appearance.ui_font_size();
         let open = pr.doubts.iter().filter(|d| !d.resolved).count();
         let mut tabs = Flex::row().with_spacing(4.);
-        for (tab, label) in [
-            (PrTab::Files, format!("Files {}", review.files.len())),
-            (PrTab::Commits, format!("Commits {}", review.commits.len())),
-            (PrTab::Doubts, format!("Doubts {open}")),
+        for (tab, label, action) in [
+            (
+                Some(PrTab::Files),
+                format!("Files {}", review.files.len()),
+                PrAction::Tab(PrTab::Files),
+            ),
+            (
+                Some(PrTab::Commits),
+                format!("Commits {}", review.commits.len()),
+                PrAction::Tab(PrTab::Commits),
+            ),
+            (None, format!("Doubts {open}"), PrAction::Thread(true)),
         ] {
-            let color = if tab == pr.tab { fg } else { muted };
+            let color = if tab == Some(pr.tab) { fg } else { muted };
             tabs.add_child(pr.row(
                 &format!("tab:{label}"),
                 text(label, size, color, appearance),
-                PrAction::Tab(tab),
+                action,
                 appearance,
             ));
         }
@@ -1611,7 +1721,6 @@ impl CodeReviewView {
                 column.add_child(files);
             }
             PrTab::Commits => column.add_child(self.render_pr_commits(pr, review, appearance)),
-            PrTab::Doubts => column.add_child(self.render_pr_doubt_list(pr, appearance)),
         }
         column.finish()
     }
@@ -1741,83 +1850,6 @@ impl CodeReviewView {
                 .with_margin_top(4.)
                 .finish(),
             );
-        }
-        column.finish()
-    }
-
-    fn render_pr_doubt_list(&self, pr: &PrReview, appearance: &Appearance) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
-        let muted = theme.nonactive_ui_text_color().into_solid();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        if pr.doubts.is_empty() {
-            column.add_child(
-                Container::new(text(
-                    "Press + in the gutter and type @ to ask a session.",
-                    size,
-                    muted,
-                    appearance,
-                ))
-                .with_horizontal_padding(8.)
-                .finish(),
-            );
-        }
-        for doubt in pr.doubts.iter().rev() {
-            let fresh = !doubt.answer.is_empty() && !doubt.seen;
-            let state = if fresh { "new answer" } else { pr.state(doubt) };
-            let body = Flex::column()
-                .with_child(text(
-                    doubt
-                        .question
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_string(),
-                    size,
-                    if doubt.resolved { muted } else { fg },
-                    appearance,
-                ))
-                .with_child(text(
-                    format!("{} · {state}", doubt.place()),
-                    SMALL + 1.,
-                    if fresh {
-                        theme.ui_warning_color()
-                    } else {
-                        muted
-                    },
-                    appearance,
-                ))
-                .finish();
-            let check = pr.pill(
-                &format!("resolve:{}", doubt.id),
-                text(
-                    if doubt.resolved { "✓" } else { " " },
-                    SMALL + 1.,
-                    fg,
-                    appearance,
-                ),
-                PrAction::Resolve(doubt.id.clone()),
-                appearance,
-            );
-            let row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Container::new(check).with_margin_right(8.).finish())
-                .with_child(
-                    Expanded::new(
-                        1.,
-                        pr.row(
-                            &format!("doubt:{}", doubt.id),
-                            body,
-                            PrAction::Jump(doubt.id.clone()),
-                            appearance,
-                        ),
-                    )
-                    .finish(),
-                )
-                .finish();
-            column.add_child(Container::new(row).with_horizontal_padding(8.).finish());
         }
         column.finish()
     }
@@ -2016,5 +2048,134 @@ impl CodeReviewView {
         ))
         .with_margin_bottom(4.)
         .finish()
+    }
+
+    fn render_pr_note(&self, pr: &PrReview, entry: &Entry, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let fg = appearance.theme().active_ui_text_color().into_solid();
+        let to = match entry.target.as_str() {
+            "" => String::new(),
+            ALL => " → all sessions (Instruct)".to_string(),
+            name => format!(" → {name}"),
+        };
+        let title = format!("{}{to} · {}", entry.author_name, when(entry.created));
+        let body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(self.render_pr_place(
+                pr,
+                &format!("note-place:{}", entry.entry_id),
+                &entry.path,
+                entry.line_start,
+                entry.line_end,
+                appearance,
+            ))
+            .with_child(
+                Text::new(
+                    entry.body.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size(),
+                )
+                .with_color(fg)
+                .finish(),
+            )
+            .finish();
+        render_note_card(&title, None, None, Some(body), app)
+    }
+
+    /// The conversation's filter row and its cards, for the comment list in a PR review.
+    pub(crate) fn render_pr_thread(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, Box<dyn Element>)> {
+        let pr = self.pr.as_ref()?;
+        let review = pr.review.as_ref()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let fg = theme.active_ui_text_color().into_solid();
+        let muted = theme.nonactive_ui_text_color().into_solid();
+        let size = appearance.ui_font_size();
+        let items = pr.thread_items();
+        let filter =
+            |on: bool, label: String| text(label, size, if on { fg } else { muted }, appearance);
+        let commit = pr
+            .thread
+            .commit
+            .as_ref()
+            .map_or("Commit ▾".to_string(), |sha| {
+                let subject = review
+                    .commits
+                    .iter()
+                    .find(|commit| &commit.sha == sha)
+                    .map_or("", |commit| commit.subject.as_str());
+                format!("{} {subject} ▾", short(sha))
+            });
+        let header = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.)
+            .with_child(text(
+                format!("Conversation {}", items.len()),
+                size,
+                fg,
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-pr",
+                filter(pr.thread.commit.is_none(), "Whole PR".to_string()),
+                PrAction::ThreadCommit(None),
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-commit",
+                filter(pr.thread.commit.is_some(), commit),
+                PrAction::PickThreadCommit,
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-asks",
+                filter(pr.thread.asks, "Asks".to_string()),
+                PrAction::ThreadAsks,
+                appearance,
+            ))
+            .finish();
+        let mut body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(8.);
+        if pr.thread.picking_commit {
+            for commit in &review.commits {
+                body.add_child(pr.row(
+                    &format!("thread-commit:{}", commit.sha),
+                    text(
+                        format!("{} {}", short(&commit.sha), commit.subject),
+                        size,
+                        fg,
+                        appearance,
+                    ),
+                    PrAction::ThreadCommit(Some(commit.sha.clone())),
+                    appearance,
+                ));
+            }
+        }
+        if items.is_empty() {
+            body.add_child(text(
+                "Press + in the gutter to comment; type @ to ask a session.",
+                size,
+                muted,
+                appearance,
+            ));
+        }
+        for item in items {
+            body.add_child(match item {
+                ThreadItem::Ask(doubt) => self.render_pr_ask(
+                    pr,
+                    doubt,
+                    Some(pr.thread_answers.get(&doubt.id)),
+                    "thread",
+                    PrAction::Jump(doubt.id.clone()),
+                    app,
+                ),
+                ThreadItem::Note(entry) => self.render_pr_note(pr, entry, app),
+            });
+        }
+        Some((header, body.finish()))
     }
 }
