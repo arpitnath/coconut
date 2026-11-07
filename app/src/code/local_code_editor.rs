@@ -56,7 +56,7 @@ use warpui::elements::{
 };
 use warpui::keymap::macros::*;
 use warpui::keymap::{EditableBinding, FixedBinding};
-use warpui::platform::SaveFilePickerConfiguration;
+use warpui::platform::{Cursor, SaveFilePickerConfiguration};
 use warpui::text::point::Point;
 use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
@@ -202,6 +202,12 @@ pub enum LocalCodeEditorEvent {
         /// Literal text content of the selection.
         selected_text: String,
     },
+    /// Ask a doubt about the selected lines, `[start, end]` 1-indexed.
+    AskDoubt {
+        start: u32,
+        end: u32,
+        selected_text: String,
+    },
     DiscardUnsavedChanges {
         path: PathBuf,
     },
@@ -258,6 +264,7 @@ struct SelectionAsContextTooltip {
 #[derive(Debug, Clone)]
 pub enum LocalCodeEditorAction {
     InsertSelectedTextToInput,
+    AskDoubt,
     SaveFile,
     DiscardUnsavedChanges,
     NavigateToTarget(FileLocation),
@@ -389,6 +396,7 @@ pub struct LocalCodeEditorView {
     is_new_file: bool,
     diff_type: Option<DiffType>,
     selection_as_context_tooltip: Option<SelectionAsContextTooltip>,
+    ask_doubt: Option<MouseStateHandle>,
     /// A marker for when the backing file has first been loaded. This is used to prevent applying
     /// a diff before it can be properly calculated.
     file_loaded: Condition,
@@ -749,6 +757,7 @@ impl LocalCodeEditorView {
             enable_diff_nav_by_default,
             file_loaded: Condition::new(),
             selection_as_context_tooltip: None,
+            ask_doubt: None,
             was_edited: false,
             base_content_version: None,
             has_remote_conflict: false,
@@ -3064,6 +3073,57 @@ impl LocalCodeEditorView {
         self
     }
 
+    /// Shows "Ask a doubt" over a selection.
+    pub(crate) fn enable_ask_doubt(&mut self) {
+        self.ask_doubt = Some(Default::default());
+    }
+
+    fn render_ask_doubt(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let mouse = self.ask_doubt.clone()?;
+        self.editor.as_ref(app).selected_lines(app)?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let label = Text::new_inline("Ask a doubt", appearance.ui_font_family(), appearance.ui_font_size())
+            .with_color(theme.active_ui_text_color().into())
+            .finish();
+        Some(
+            Hoverable::new(mouse, |state| {
+                let background = if state.is_hovered() {
+                    theme.surface_2()
+                } else {
+                    theme.surface_1()
+                };
+                Container::new(label)
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(8.)
+                    .with_background(background)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .with_border(Border::all(1.5).with_border_fill(theme.surface_2()))
+                    .with_drop_shadow(DropShadow::new_with_standard_offset_and_spread(
+                        DROP_SHADOW_COLOR,
+                    ))
+                    .finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(LocalCodeEditorAction::AskDoubt))
+            .finish(),
+        )
+    }
+
+    fn ask_doubt(&mut self, ctx: &mut ViewContext<Self>) {
+        let selection = self.editor.read(ctx, |editor, ctx| {
+            let (start, end) = editor.selected_lines(ctx)?;
+            Some((start, end, editor.selected_text(ctx).unwrap_or_default()))
+        });
+        if let Some((start, end, selected_text)) = selection {
+            ctx.emit(LocalCodeEditorEvent::AskDoubt {
+                start: start as u32,
+                end: end as u32,
+                selected_text,
+            });
+        }
+    }
+
     /// Sets the find references card provider on the underlying editor.
     pub(crate) fn with_find_references_provider(
         self,
@@ -4116,6 +4176,7 @@ impl View for LocalCodeEditorView {
             .with_child(base_with_handler);
 
         let editor = self.editor().as_ref(app);
+        let mut tooltips = Vec::new();
         if self.selection_as_context_tooltip.is_some() {
             // When a single terminal exists in the window and the user has made a selection (but isn't currently selecting),
             // we render a tooltip that allows them to add the selected text to the terminal context.
@@ -4124,11 +4185,15 @@ impl View for LocalCodeEditorView {
                 && FeatureFlag::SelectionAsContext.is_enabled()
                 && !editor.is_selecting()
             {
-                let tooltip = self.render_selection_tooltip(app);
-                if let Some(tooltip) = tooltip {
-                    stack.add_positioned_child(tooltip, editor.selection_position_anchor(app))
-                }
+                tooltips.extend(self.render_selection_tooltip(app));
             }
+        }
+        if !editor.is_selecting() {
+            tooltips.extend(self.render_ask_doubt(app));
+        }
+        if !tooltips.is_empty() {
+            let row = Flex::row().with_spacing(6.).with_children(tooltips).finish();
+            stack.add_positioned_child(row, editor.selection_position_anchor(app));
         }
 
         // Render context menu if open
@@ -4215,6 +4280,7 @@ impl TypedActionView for LocalCodeEditorView {
             LocalCodeEditorAction::InsertSelectedTextToInput => {
                 self.insert_selected_text_to_input(ctx);
             }
+            LocalCodeEditorAction::AskDoubt => self.ask_doubt(ctx),
             LocalCodeEditorAction::SaveFile => {
                 if let Err(ImmediateSaveError::FailedToSave(err)) = self.save_local(ctx) {
                     report_error!(&err);
