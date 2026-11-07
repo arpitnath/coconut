@@ -1019,6 +1019,11 @@ impl LeftPanelView {
                 view.set_is_active(is_visible, ctx);
             });
         }
+
+        let changes_visible = active_pane_group.as_ref(ctx).left_panel_open
+            && self.active_view.get() == ToolPanelView::Changes;
+        self.changes_view
+            .update(ctx, |view, ctx| view.set_is_active(changes_visible, ctx));
     }
 }
 

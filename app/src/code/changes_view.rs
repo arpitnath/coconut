@@ -15,6 +15,7 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
 use warpui::platform::Cursor;
+use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
     AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
@@ -23,7 +24,9 @@ use warpui::{
 
 use crate::appearance::Appearance;
 use crate::code::editor_management::DiffKind;
+use crate::code::edit_log::EditNotifier;
 use crate::code::git_stage::{self, Discard};
+use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
 use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
 use crate::view_components::action_button::{ActionButton, AdjoinedSide, PrimaryTheme};
@@ -32,6 +35,7 @@ use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 const ITEM_FONT_SIZE: f32 = 14.;
 const ITEM_PADDING: f32 = 4.;
 const LETTER_COLUMN_WIDTH: f32 = 16.;
@@ -152,6 +156,8 @@ pub struct ChangesView {
     /// Whether the running commit also pushes.
     running: Option<bool>,
     error: Option<String>,
+    active: bool,
+    poll: Option<SpawnedFutureHandle>,
 }
 
 impl Entity for ChangesView {
@@ -202,9 +208,50 @@ impl ChangesView {
             push_item_mouse_state: Default::default(),
             running: None,
             error: None,
+            active: false,
+            poll: None,
         };
         view.update_buttons(ctx);
+        if ctx.has_singleton_model::<EditNotifier>() {
+            ctx.subscribe_to_model(&EditNotifier::handle(ctx), |me, _, event, ctx| {
+                let inside = event
+                    .paths
+                    .iter()
+                    .any(|path| root_for_path(&me.roots, path).is_some());
+                if inside {
+                    me.refresh(ctx);
+                }
+            });
+        }
         view
+    }
+
+    /// While active the list reloads on a timer, because the status model's updates don't always
+    /// arrive.
+    pub fn set_is_active(&mut self, active: bool, ctx: &mut ViewContext<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if let Some(poll) = self.poll.take() {
+            poll.abort();
+        }
+        if active {
+            self.refresh(ctx);
+            self.schedule_poll(ctx);
+        }
+    }
+
+    fn schedule_poll(&mut self, ctx: &mut ViewContext<Self>) {
+        self.poll = Some(ctx.spawn(
+            async { Timer::after(POLL_INTERVAL).await },
+            |me, _, ctx| {
+                if me.active {
+                    me.refresh(ctx);
+                    me.schedule_poll(ctx);
+                }
+            },
+        ));
     }
 
     fn update_buttons(&mut self, ctx: &mut ViewContext<Self>) {

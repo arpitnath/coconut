@@ -710,6 +710,17 @@ impl LocalCodeEditorView {
             |_, _| {},
         );
 
+        if ctx.has_singleton_model::<edit_log::EditNotifier>() {
+            ctx.subscribe_to_model(&edit_log::EditNotifier::handle(ctx), |me, _, event, ctx| {
+                let Some((repo_root, path)) = me.git_location.clone() else {
+                    return;
+                };
+                if event.paths.iter().any(|touched| touched.starts_with(&repo_root)) {
+                    me.refresh_blame(repo_root, path, ctx);
+                }
+            });
+        }
+
         // Re-lint after a typing pause.
         let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
         ctx.spawn_stream_local(
