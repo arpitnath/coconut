@@ -9,6 +9,7 @@ use similar::{ChangeTag, TextDiff};
 use warp_util::git::run_git_command;
 
 use super::edit_log::{EditRecord, records_for};
+use super::session_names::display_name;
 use crate::projects::format_last_opened;
 
 #[cfg(test)]
@@ -66,13 +67,24 @@ impl Annotation {
         }
     }
 
-    /// "claude · session 1a2b3c4d".
+    /// The commit's author, or a session's display name.
+    pub fn author_name(&self) -> String {
+        match &self.source {
+            AnnotationSource::Session {
+                session_id, agent, ..
+            } => display_name(session_id, agent),
+            AnnotationSource::Git { .. } => self.author.clone(),
+        }
+    }
+
+    /// "claude 1 · session 1a2b3c4d".
     pub fn session_label(&self) -> Option<String> {
         match &self.source {
             AnnotationSource::Session {
                 session_id, agent, ..
             } => Some(format!(
-                "{agent} · session {}",
+                "{} · session {}",
+                display_name(session_id, agent),
                 session_id.get(..8).unwrap_or(session_id)
             )),
             AnnotationSource::Git { .. } => None,
@@ -355,7 +367,7 @@ pub fn inline_text(annotation: Option<&Annotation>, now: DateTime<Utc>, max_char
     };
     let text = format!(
         "{}, {} · {}",
-        annotation.author,
+        annotation.author_name(),
         format_last_opened(annotation.time, now),
         annotation.summary
     );
@@ -367,7 +379,7 @@ pub fn gutter_text(annotation: Option<&Annotation>, now: DateTime<Utc>) -> Strin
     match annotation {
         Some(annotation) => format!(
             "{} · {}",
-            annotation.author,
+            annotation.author_name(),
             format_last_opened(annotation.time, now)
         ),
         None => UNCOMMITTED.to_string(),
