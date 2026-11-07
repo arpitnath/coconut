@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::FixedBinding;
 use warpui::platform::Cursor;
+use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::text_layout::{TextAlignment, TextStyle};
 use warpui::ui_components::components::{UiComponent as _, UiComponentStyles};
 use warpui::ui_components::text::Span;
@@ -67,6 +69,8 @@ const MAX_MATCH_COUNT: usize = 20000;
 const QUERY_EDITOR_MAX_LINES: usize = 6;
 
 const QUERY_DEBOUNCE_PERIOD: Duration = Duration::from_millis(300);
+
+const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalSearchEntryFocus {
@@ -221,17 +225,6 @@ impl DirectoryEntry {
         }
     }
 
-    /// Returns the number of visible rows for this directory entry.
-    /// If collapsed, only the directory header is visible (1 row).
-    /// Otherwise, includes directory header + all visible file rows.
-    fn visible_count(&self) -> usize {
-        if self.is_collapsed {
-            1
-        } else {
-            1 + self.matched_paths.visible_count()
-        }
-    }
-
     /// Returns the total number of matches across all files in this directory.
     fn total_match_count(&self) -> usize {
         self.matched_paths
@@ -254,11 +247,6 @@ impl MatchedPaths {
             paths: Vec::new(),
             index_by_path: HashMap::new(),
         }
-    }
-
-    /// Returns the total number of visible rows across all files.
-    fn visible_count(&self) -> usize {
-        self.paths.iter().map(|p| p.visible_count()).sum()
     }
 
     /// Gets or creates a MatchedPath entry for the given file location.
@@ -313,6 +301,41 @@ impl MatchedPath {
     }
 }
 
+/// Cumulative visible row counts, so global row indexes resolve by binary search.
+struct RowPrefix {
+    /// First global row of each directory, followed by the total row count.
+    dirs: Vec<usize>,
+    /// Per directory, the first row of each file relative to the directory's first file row,
+    /// followed by the directory's file row count.
+    files: Vec<Vec<usize>>,
+}
+
+impl RowPrefix {
+    fn new(directories: &[DirectoryEntry]) -> Self {
+        let mut dirs = Vec::with_capacity(directories.len() + 1);
+        let mut files = Vec::with_capacity(directories.len());
+        let mut running = 0;
+        for directory in directories {
+            dirs.push(running);
+            let mut starts = Vec::with_capacity(directory.matched_paths.paths.len() + 1);
+            let mut within = 0;
+            for path in &directory.matched_paths.paths {
+                starts.push(within);
+                within += path.visible_count();
+            }
+            starts.push(within);
+            running += if directory.is_collapsed { 1 } else { 1 + within };
+            files.push(starts);
+        }
+        dirs.push(running);
+        Self { dirs, files }
+    }
+
+    fn total(&self) -> usize {
+        self.dirs.last().copied().unwrap_or(0)
+    }
+}
+
 /// A single match within a file.
 struct Match {
     line_text: String,
@@ -360,6 +383,9 @@ pub struct GlobalSearchView {
     active_search_remote_host_count: usize,
     scroll_state: ScrollStateHandle,
     uniform_list_state: UniformListState,
+    row_prefix: RefCell<Option<Arc<RowPrefix>>>,
+    progress_cooldown: Option<SpawnedFutureHandle>,
+    progress_dirty: bool,
     handle: WeakViewHandle<GlobalSearchView>,
     focus_mode: FocusMode,
     enablement: CodingPanelEnablementState,
@@ -780,6 +806,9 @@ impl GlobalSearchView {
             active_search_remote_host_count: 0,
             scroll_state: ScrollStateHandle::default(),
             uniform_list_state: UniformListState::new(),
+            row_prefix: RefCell::new(None),
+            progress_cooldown: None,
+            progress_dirty: false,
             handle,
             focus_mode: FocusMode::QueryEditor,
             enablement: CodingPanelEnablementState::Enabled,
@@ -946,6 +975,8 @@ impl GlobalSearchView {
         }
         let matching_directories: Vec<_> = matching_directories.cloned().collect();
 
+        self.invalidate_row_prefix();
+
         // Populate hierarchical data model (directory_entries)
         let (directory_entries, directory_path_to_directory_index_entry) = (
             &mut self.directory_entries,
@@ -981,6 +1012,24 @@ impl GlobalSearchView {
             self.abort_search(ctx);
         }
     }
+
+    fn notify_progress(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.progress_cooldown.is_some() {
+            self.progress_dirty = true;
+            return;
+        }
+        ctx.notify();
+        self.progress_cooldown = Some(ctx.spawn(
+            async { Timer::after(PROGRESS_NOTIFY_INTERVAL).await },
+            |me, _, ctx| {
+                me.progress_cooldown = None;
+                if std::mem::take(&mut me.progress_dirty) {
+                    me.notify_progress(ctx);
+                }
+            },
+        ));
+    }
+
     fn abort_search(&mut self, ctx: &mut ViewContext<Self>) {
         self.capped_matches = true;
         self.cancel_search(ctx);
@@ -1036,6 +1085,7 @@ impl GlobalSearchView {
 
     fn reset_search_state(&mut self, clear_last_pattern: bool) {
         self.directory_entries.clear();
+        self.invalidate_row_prefix();
         self.directory_path_to_directory_index_entry.clear();
         self.selected_row = None;
         self.total_match_count = 0;
@@ -1142,7 +1192,7 @@ impl GlobalSearchView {
 
                 self.apply_progress_item(result.clone(), ctx);
                 self.push_results(std::slice::from_ref(result), ctx);
-                ctx.notify();
+                self.notify_progress(ctx);
             }
             GlobalSearchEvent::ProgressBatch { search_id, items } => {
                 if Some(*search_id) != self.current_search_id {
@@ -1159,7 +1209,7 @@ impl GlobalSearchView {
                     }
                 }
                 self.push_results(&items[..applied], ctx);
-                ctx.notify();
+                self.notify_progress(ctx);
             }
             GlobalSearchEvent::Completed {
                 search_id,
@@ -1595,146 +1645,79 @@ impl GlobalSearchView {
     }
 
     fn items_count(&self) -> usize {
-        self.items_count_from_entries()
+        self.row_prefix().total()
     }
 
-    /// Converts a global (flat) index to a hierarchical RowIndex.
+    /// Prefix sums over the visible rows, rebuilt on first use after results or collapse state
+    /// change.
+    fn row_prefix(&self) -> Arc<RowPrefix> {
+        self.row_prefix
+            .borrow_mut()
+            .get_or_insert_with(|| Arc::new(RowPrefix::new(&self.directory_entries)))
+            .clone()
+    }
+
+    fn invalidate_row_prefix(&self) {
+        *self.row_prefix.borrow_mut() = None;
+    }
+
+    /// Converts a global (flat) index to a hierarchical RowIndex in O(log n).
     /// Returns None if the index is out of bounds.
     fn to_row_index(&self, global: GlobalIndex) -> Option<RowIndex> {
-        let mut running_count = 0;
-        for (dir_idx, dir_entry) in self.directory_entries.iter().enumerate() {
-            let dir_visible = dir_entry.visible_count();
-            if running_count + dir_visible > global.0 {
-                // The target row is within this directory
-                let offset_within_dir = global.0 - running_count;
-                return self.find_row_within_directory(dir_idx, offset_within_dir);
-            }
-            running_count += dir_visible;
+        let prefix = self.row_prefix();
+        if global.0 >= prefix.total() {
+            return None;
         }
-        None
-    }
-
-    /// Helper to find a specific row within a directory given an offset.
-    /// offset=0 means the directory header itself.
-    fn find_row_within_directory(&self, dir_idx: usize, offset: usize) -> Option<RowIndex> {
-        let dir_entry = self.directory_entries.get(dir_idx)?;
-
-        // offset 0 is the directory header
+        let directory_index = prefix.dirs.partition_point(|start| *start <= global.0) - 1;
+        let offset = global.0 - prefix.dirs[directory_index];
         if offset == 0 {
             return Some(RowIndex {
-                directory_index: dir_idx,
+                directory_index,
                 index_type: RowIndexType::DirectoryHeader,
             });
         }
-
-        // If directory is collapsed, only the header is visible
-        if dir_entry.is_collapsed {
-            return None;
-        }
-
-        // Skip the directory header
-        let mut remaining = offset - 1;
-
-        for (path_idx, matched_path) in dir_entry.matched_paths.paths.iter().enumerate() {
-            let path_visible = matched_path.visible_count();
-            if remaining < path_visible {
-                // The target row is within this file
-                if remaining == 0 {
-                    // It's the file header
-                    return Some(RowIndex {
-                        directory_index: dir_idx,
-                        index_type: RowIndexType::FileHeader {
-                            path_index: path_idx,
-                        },
-                    });
-                }
-                // It's a match row (remaining - 1 because we skip the file header)
-                let match_index = remaining - 1;
-                if match_index < matched_path.matches.len() {
-                    return Some(RowIndex {
-                        directory_index: dir_idx,
-                        index_type: RowIndexType::Match {
-                            path_index: path_idx,
-                            match_index,
-                        },
-                    });
-                }
-                return None;
-            }
-            remaining -= path_visible;
-        }
-
-        None
-    }
-
-    /// Converts a hierarchical RowIndex to a global (flat) index.
-    fn to_global_index(&self, row: &RowIndex) -> usize {
-        let mut running_count = 0;
-
-        // Sum up all visible rows from directories before the target
-        for dir_entry in self.directory_entries.iter().take(row.directory_index) {
-            running_count += dir_entry.visible_count();
-        }
-
-        // Add the offset within the target directory
-        running_count + self.offset_within_directory(row)
-    }
-
-    /// Calculates the offset of a RowIndex within its directory.
-    fn offset_within_directory(&self, row: &RowIndex) -> usize {
-        match &row.index_type {
-            RowIndexType::DirectoryHeader => 0,
-            RowIndexType::FileHeader { path_index } => {
-                let Some(dir_entry) = self.directory_entries.get(row.directory_index) else {
-                    debug_assert!(
-                        false,
-                        "RowIndex.directory_index {} out of bounds",
-                        row.directory_index
-                    );
-                    return 0;
-                };
-                // 1 for directory header + sum of visible counts before this file
-                1 + dir_entry
-                    .matched_paths
-                    .paths
-                    .iter()
-                    .take(*path_index)
-                    .map(|p| p.visible_count())
-                    .sum::<usize>()
-            }
+        let remaining = offset - 1;
+        let files = &prefix.files[directory_index];
+        let path_index = files.partition_point(|start| *start <= remaining) - 1;
+        let within_file = remaining - files[path_index];
+        let index_type = if within_file == 0 {
+            RowIndexType::FileHeader { path_index }
+        } else {
             RowIndexType::Match {
                 path_index,
-                match_index,
-            } => {
-                let Some(dir_entry) = self.directory_entries.get(row.directory_index) else {
-                    debug_assert!(
-                        false,
-                        "RowIndex.directory_index {} out of bounds",
-                        row.directory_index
-                    );
-                    return 0;
-                };
-                // 1 for directory header + sum of visible counts before this file
-                // + 1 for file header + match_index
-                1 + dir_entry
-                    .matched_paths
-                    .paths
-                    .iter()
-                    .take(*path_index)
-                    .map(|p| p.visible_count())
-                    .sum::<usize>()
-                    + 1
-                    + match_index
+                match_index: within_file - 1,
             }
-        }
+        };
+        Some(RowIndex {
+            directory_index,
+            index_type,
+        })
     }
 
-    /// Returns the total number of visible rows
-    fn items_count_from_entries(&self) -> usize {
-        self.directory_entries
-            .iter()
-            .map(|d| d.visible_count())
-            .sum()
+    /// Converts a hierarchical RowIndex to a global (flat) index in O(1).
+    fn to_global_index(&self, row: &RowIndex) -> usize {
+        let prefix = self.row_prefix();
+        let (Some(directory_start), Some(files)) = (
+            prefix.dirs.get(row.directory_index),
+            prefix.files.get(row.directory_index),
+        ) else {
+            debug_assert!(
+                false,
+                "RowIndex.directory_index {} out of bounds",
+                row.directory_index
+            );
+            return prefix.total();
+        };
+        let files_before = |path_index: usize| files[path_index.min(files.len() - 1)];
+        directory_start
+            + match &row.index_type {
+                RowIndexType::DirectoryHeader => 0,
+                RowIndexType::FileHeader { path_index } => 1 + files_before(*path_index),
+                RowIndexType::Match {
+                    path_index,
+                    match_index,
+                } => 1 + files_before(*path_index) + 1 + match_index,
+            }
     }
 
     /// Returns the total number of unique matches across all directories.
@@ -1939,7 +1922,7 @@ impl GlobalSearchView {
     }
 
     fn move_selection(&mut self, direction: SelectionDirection, ctx: &mut ViewContext<Self>) {
-        let total_items = self.items_count_from_entries();
+        let total_items = self.items_count();
         if total_items == 0 {
             return;
         }
@@ -2020,6 +2003,7 @@ impl GlobalSearchView {
 
         let was_collapsed = dir_entry.is_collapsed;
         dir_entry.is_collapsed = !was_collapsed;
+        self.invalidate_row_prefix();
 
         // If collapsing and selection was inside this directory, move to directory header
         if !was_collapsed
@@ -2059,6 +2043,7 @@ impl GlobalSearchView {
 
         let was_collapsed = matched_path.is_collapsed;
         matched_path.is_collapsed = !was_collapsed;
+        self.invalidate_row_prefix();
 
         // If collapsing and selection was on a match in this file, move to file header
         if !was_collapsed
