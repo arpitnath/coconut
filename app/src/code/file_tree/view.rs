@@ -1928,28 +1928,14 @@ impl FileTreeView {
     }
 
     fn render_item_while_dragging(
-        &self,
-        id: &FileTreeIdentifier,
+        display_name: String,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let Some(root_dir) = self.root_directories.get(&id.root) else {
-            return Empty::new().finish();
-        };
-        let Some(item) = root_dir.items.get(id.index) else {
-            return Empty::new().finish();
-        };
-
         let item_highlight_state = ItemHighlightState::Selected;
-        let render_state = item.to_render_state(None /* is_expanded */, appearance);
-
         let text_color = item_highlight_state.text_and_icon_color(appearance);
-        let text = Text::new(
-            render_state.display_name,
-            appearance.ui_font_family(),
-            ITEM_FONT_SIZE,
-        )
-        .with_color(text_color)
-        .finish();
+        let text = Text::new(display_name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+            .with_color(text_color)
+            .finish();
 
         let mut container = Container::new(text)
             .with_padding_top(ITEM_PADDING)
@@ -1993,7 +1979,7 @@ impl FileTreeView {
         let id_for_click = id.clone();
         let id_for_context = id.clone();
         let id_for_drop = id.clone();
-        let id_for_drag = id.clone();
+        let drag_name = render_state.display_name.clone();
         let hoverable = Hoverable::new(render_state.mouse_state.clone(), move |mouse_state| {
             let item_highlight_state = ItemHighlightState::new(is_selected, mouse_state);
             Self::render_item_with_hover(
@@ -2070,7 +2056,9 @@ impl FileTreeView {
                     });
                 }
             })
-            .with_alternate_drag_element(self.render_item_while_dragging(&id_for_drag, appearance))
+            .with_alternate_drag_element_builder(move |app| {
+                Self::render_item_while_dragging(drag_name.clone(), Appearance::as_ref(app))
+            })
             .with_keep_original_visible(true)
             .finish();
 

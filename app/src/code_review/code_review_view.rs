@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
+use instant::Instant;
 use itertools::Itertools;
 #[cfg(feature = "local_fs")]
 use num_traits::SaturatingSub;
@@ -752,6 +753,9 @@ pub struct CodeReviewView {
 
     /// Precise position to auto-scroll to once editor layout completes
     pending_precise_scroll: Option<PendingPreciseScroll>,
+    /// Whether the editors mounted by the last full load are still loading; editors mounted
+    /// later while scrolling don't bring back the loading state.
+    first_load_pending: bool,
     /// Comment to scroll to once the view finishes loading.
     pending_jump_to_comment: Option<CommentId>,
 
@@ -1111,6 +1115,7 @@ impl CodeReviewView {
             return;
         }
 
+        self.mount_commented_files(ctx);
         self.update_editor_comment_markers(ctx);
 
         if let ReviewCommentBatchEvent::Changed {
@@ -1444,6 +1449,7 @@ impl CodeReviewView {
             comment_list_view,
             comment_composer: None,
             pending_precise_scroll: None,
+            first_load_pending: true,
             pending_jump_to_comment: None,
             active_comment_model: None,
             #[cfg(not(target_family = "wasm"))]
@@ -2532,6 +2538,8 @@ impl CodeReviewView {
             repo.state = CodeReviewViewState::Loaded(diff_data);
         }
 
+        self.mount_editors_near(self.viewported_list_state.get_scroll_index(), ctx);
+        self.mount_commented_files(ctx);
         self.update_editor_comment_markers(ctx);
         GlobalBufferModel::handle(ctx).update(ctx, |model, ctx| {
             model.remove_deallocated_buffers(ctx);
@@ -2601,6 +2609,7 @@ impl CodeReviewView {
             return;
         };
 
+        let started = Instant::now();
         let lazy = self.lazy_editors(ctx);
         let mut previous = match self
             .active_repo
@@ -2632,7 +2641,7 @@ impl CodeReviewView {
         let mut fresh = self
             .build_view_state_for_file_diffs(sources, ctx)
             .into_iter();
-        let mut kept = std::collections::HashSet::new();
+        let mut kept = HashSet::new();
         let mut file_states_vec = Vec::with_capacity(diff_data.files.len());
         for file in &diff_data.files {
             let path = &file.file_diff.file_path;
@@ -2667,6 +2676,7 @@ impl CodeReviewView {
             for _ in &file_states_vec {
                 self.viewported_list_state.add_item();
             }
+            self.first_load_pending = true;
         }
         if lazy {
             GlobalBufferModel::handle(ctx).update(ctx, |model, ctx| {
@@ -2686,8 +2696,10 @@ impl CodeReviewView {
             });
         }
         self.mount_editors_near(self.viewported_list_state.get_scroll_index(), ctx);
+        self.mount_commented_files(ctx);
 
         if self.all_editors_loaded() {
+            self.first_load_pending = false;
             let diff_mode = self.diff_state_model.as_ref(ctx).diff_mode(ctx);
             self.reposition_comments_in_file(&diff_mode, ctx);
         }
@@ -2699,6 +2711,12 @@ impl CodeReviewView {
         }
         self.pr_after_load(ctx);
 
+        log::debug!(
+            "[perf] review invalidate_all {:?} ({} files, {} editors mounted)",
+            started.elapsed(),
+            diff_data.files.len(),
+            self.mounted_editor_count()
+        );
         ctx.notify();
     }
 
@@ -2758,10 +2776,36 @@ impl CodeReviewView {
         }
     }
 
-    /// Editors are created only near the scroll position in a PR review, unless find needs them
-    /// all.
+    /// Editors are created only near the scroll position, unless find needs them all.
     fn lazy_editors(&self, app: &AppContext) -> bool {
-        self.is_pr_review() && !self.find_model.as_ref(app).is_find_bar_open()
+        !self.find_model.as_ref(app).is_find_bar_open()
+    }
+
+    /// Working-tree files with review comments always hold an editor: the comment list draws
+    /// their code lenses and edits them in place.
+    fn mount_commented_files(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.is_pr_review() {
+            return;
+        }
+        let (Some(model), Some(repo_path)) = (&self.active_comment_model, self.repo_path()) else {
+            return;
+        };
+        let paths: HashSet<String> = model.read(ctx, |batch, _| {
+            batch
+                .comments
+                .iter()
+                .filter_map(|comment| comment.target.absolute_file_path())
+                .filter_map(|path| repo_path.strip_repo_prefix(path))
+                .collect()
+        });
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return;
+        };
+        let indices: Vec<usize> = paths
+            .iter()
+            .filter_map(|path| state.file_states.get_index_of(path))
+            .collect();
+        self.mount_editors_at(indices, ctx);
     }
 
     fn mount_editors_near(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
@@ -2773,13 +2817,26 @@ impl CodeReviewView {
 
     /// Creates the editors of the files in `range` that have none yet.
     fn mount_editors(&mut self, range: Range<usize>, ctx: &mut ViewContext<Self>) {
-        let mut mounted = false;
-        for index in range {
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return;
+        };
+        let len = state.file_states.len();
+        self.mount_editors_at(range.start.min(len)..range.end.min(len), ctx);
+    }
+
+    fn mount_editors_at(
+        &mut self,
+        indices: impl IntoIterator<Item = usize>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let started = Instant::now();
+        let mut mounted = 0;
+        for index in indices {
             let Some(CodeReviewViewState::Loaded(state)) = self.state_mut() else {
                 return;
             };
             let Some((_, file)) = state.file_states.get_index_mut(index) else {
-                break;
+                continue;
             };
             let Some(source) = file.unmounted.take() else {
                 continue;
@@ -2792,11 +2849,27 @@ impl CodeReviewView {
             }
             self.viewported_list_state
                 .invalidate_height_for_index(index);
-            mounted = true;
+            mounted += 1;
         }
-        if mounted {
+        if mounted > 0 {
             self.update_editor_comment_markers(ctx);
             ctx.notify();
+            log::debug!(
+                "[perf] review mounted {mounted} editors in {:?} ({} mounted in total)",
+                started.elapsed(),
+                self.mounted_editor_count()
+            );
+        }
+    }
+
+    fn mounted_editor_count(&self) -> usize {
+        match self.state() {
+            CodeReviewViewState::Loaded(state) => state
+                .file_states
+                .values()
+                .filter(|file| file.editor_state.is_some())
+                .count(),
+            _ => 0,
         }
     }
 
@@ -3434,9 +3507,14 @@ impl CodeReviewView {
         }
 
         if self.all_editors_loaded() {
+            self.first_load_pending = false;
             let diff_mode = self.diff_state_model.as_ref(ctx).diff_mode(ctx);
             self.reposition_comments_in_file(&diff_mode, ctx);
         }
+    }
+
+    fn first_load_done(&self) -> bool {
+        !self.first_load_pending || self.all_editors_loaded()
     }
 
     /// Returns true if all editors with editor_state have finished loading their buffer content.
@@ -4063,7 +4141,7 @@ impl CodeReviewView {
 
         // Global LSP footer (below comment list)
         // Only show the footer if there are changes and all editors have finished loading.
-        let footer_section = if !state.file_states.is_empty() && self.all_editors_loaded() {
+        let footer_section = if !state.file_states.is_empty() && self.first_load_done() {
             self.code_review_footer
                 .as_ref()
                 .map(|footer| ChildView::new(footer).finish())
@@ -4526,15 +4604,21 @@ impl CodeReviewView {
     ) -> Box<dyn Element> {
         let view = self.handle.clone();
         let rows = move |range: Range<usize>, app: &AppContext| {
+            let started = Instant::now();
             let rows: Vec<_> = match view.upgrade(app) {
                 Some(view) => {
                     let me = view.as_ref(app);
                     range
+                        .clone()
                         .filter_map(|index| me.render_file_sidebar_item(index, app))
                         .collect()
                 }
                 None => Vec::new(),
             };
+            log::debug!(
+                "[perf] review sidebar rows {range:?} built {:?}",
+                started.elapsed()
+            );
             rows.into_iter()
         };
         let list = UniformList::new(
@@ -5062,9 +5146,11 @@ impl CodeReviewView {
         if let Some(label) = self.render_pr_change_label(&file.file_diff.file_path, appearance) {
             right_row.add_child(Container::new(label).with_margin_left(8.).finish());
         }
-        if let Some(mark) = self.render_pr_mark_button(&file.file_diff.file_path, appearance) {
+        let since = self.render_pr_since_toggle(&file.file_diff.file_path, appearance);
+        let mark = self.render_pr_mark_button(&file.file_diff.file_path, appearance);
+        for pill in since.into_iter().chain(mark) {
             right_row.add_child(
-                EventHandler::new(Container::new(mark).with_margin_left(4.).finish())
+                EventHandler::new(Container::new(pill).with_margin_left(4.).finish())
                     .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
                     .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
                     .finish(),
@@ -6734,7 +6820,7 @@ impl View for CodeReviewView {
             CodeReviewViewState::Loaded(loaded_state) => {
                 // For global buffer mode, show loading state until all editors have loaded
                 // their buffer content. This prevents a brief flash of empty editors.
-                if !self.all_editors_loaded() {
+                if !self.first_load_done() {
                     CodeReviewView::render_loading_state(appearance)
                 } else {
                     self.render_loaded_state(loaded_state, appearance, is_in_split_pane, ctx)
@@ -6899,6 +6985,9 @@ impl TypedActionView for CodeReviewView {
                     }
                 };
 
+                if now_expanded {
+                    self.mount_editors_at([file_index], ctx);
+                }
                 self.viewported_list_state
                     .invalidate_height_for_index(file_index);
                 // If the file gets collapsed and had a sticky header, then we scroll to make the header in view.

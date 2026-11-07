@@ -1980,7 +1980,9 @@ impl CodeView {
                 );
             }
         })
-        .with_alternate_drag_element(Self::render_tab_drag_element(file_name, appearance));
+        .with_alternate_drag_element_builder(move |app| {
+            Self::render_tab_drag_element(file_name.clone(), Appearance::as_ref(app))
+        });
 
         SavePosition::new(
             if !tab_data
@@ -2162,7 +2164,6 @@ impl CodeView {
             self.pane_configuration.clone(),
             spacer,
             header_ctx.draggable_state.clone(),
-            app,
         );
         tabs_row.add_child(if is_pane_dragging {
             draggable_spacer

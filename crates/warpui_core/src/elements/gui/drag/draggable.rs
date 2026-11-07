@@ -158,6 +158,8 @@ impl DragBounds {
 
 type Handler = Box<dyn FnMut(&mut EventContext, &AppContext, RectF)>;
 
+type AlternateDragElementBuilder = Box<dyn Fn(&AppContext) -> Box<dyn Element>>;
+
 /// Handler when a `Draggable` is dragged and dropped. Includes the data of a [`crate::elements::DropTarget`] if
 /// the `Draggable` was dropped on a `DropTarget`.
 type DragDropHandler =
@@ -248,6 +250,7 @@ pub struct Draggable {
     state: DraggableState,
     child: Box<dyn Element>,
     alternate_drag_element: Option<Box<dyn Element>>,
+    alternate_drag_element_builder: Option<AlternateDragElementBuilder>,
     child_max_z_index: Option<ZIndex>,
     unmodified_origin: Option<Vector2F>,
     drag_threshold: f32,
@@ -276,6 +279,7 @@ impl Draggable {
             state,
             child,
             alternate_drag_element: None,
+            alternate_drag_element_builder: None,
             child_max_z_index: None,
             unmodified_origin: None,
             drag_threshold: DEFAULT_DRAG_THRESHOLD,
@@ -307,6 +311,16 @@ impl Draggable {
     /// Sets an alternate element to be rendered while the drag is active
     pub fn with_alternate_drag_element(mut self, element: Box<dyn Element>) -> Self {
         self.alternate_drag_element = Some(element);
+        self
+    }
+
+    /// Like [`Self::with_alternate_drag_element`], but the element is built only once the mouse
+    /// goes down on this draggable.
+    pub fn with_alternate_drag_element_builder<F>(mut self, builder: F) -> Self
+    where
+        F: 'static + Fn(&AppContext) -> Box<dyn Element>,
+    {
+        self.alternate_drag_element_builder = Some(Box::new(builder));
         self
     }
 
@@ -524,6 +538,12 @@ impl Element for Draggable {
         ctx: &mut LayoutContext,
         app: &AppContext,
     ) -> Vector2F {
+        if self.alternate_drag_element.is_none()
+            && !matches!(self.state.read(), DragState::None)
+            && let Some(build) = &self.alternate_drag_element_builder
+        {
+            self.alternate_drag_element = Some(build(app));
+        }
         if let Some(alternate_child) = &mut self.alternate_drag_element {
             // For the alternate drag element, we ignore parent size contraints
             alternate_child.layout(
@@ -626,6 +646,9 @@ impl Element for Draggable {
                             mouse_down_offset,
                         });
                         ctx.mark_descendant_draggable_initiated();
+                        if self.alternate_drag_element_builder.is_some() {
+                            ctx.notify();
+                        }
 
                         ctx.set_cursor(Cursor::PointingHand, max_z_index);
                         return true;
@@ -675,6 +698,13 @@ impl Element for Draggable {
                 } => {
                     let drag_start_distance = (mouse_down_position - *position).length();
                     if drag_start_distance > self.drag_threshold {
+                        // A built-on-demand drag element did not exist at mouse down, so the
+                        // offset is scaled to it here instead.
+                        let mouse_down_offset = if self.alternate_drag_element_builder.is_some() {
+                            self.compute_mouse_offset(mouse_down_offset, size)
+                        } else {
+                            mouse_down_offset
+                        };
                         // If the drag has moved beyond the `drag_threshold`, then we officially
                         // start the drag and fire the `on_drag_start` callback.
                         self.state.store(DragState::Dragging {

@@ -1,4 +1,5 @@
 mod file_tree_state;
+mod persistent_map;
 
 use std::sync::Arc;
 

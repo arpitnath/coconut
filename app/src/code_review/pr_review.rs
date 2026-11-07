@@ -4,8 +4,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, Utc};
+use string_offset::CharOffset;
 use warp_editor::render::model::LineCount;
-use warpui::elements::ScrollbarWidth;
+use warpui::elements::{ScrollOffset, ScrollbarWidth};
 use warpui::elements::new_scrollable::{
     NewScrollable, NewScrollableElement, ScrollableAppearance, SingleAxisConfig,
 };
@@ -150,6 +151,8 @@ pub enum PrAction {
     ToggleDescription,
     Sync,
     ShowSince,
+    /// Flips between the PR diff and the since-your-read view, landing on this file.
+    ToggleSince(String),
     BackToPr,
     ToggleCommit(String),
     OpenCommitFile { sha: String, path: String },
@@ -257,6 +260,9 @@ pub(super) struct PrReview {
     open_commits: HashSet<String>,
     /// File index and hunk index of the last change `space` went to.
     hunk: Option<(usize, usize)>,
+    /// The file at the top of the viewport and the 1-based change of it that reached the top,
+    /// from the last scroll.
+    top_change: Option<(String, usize)>,
     /// A file, and a line in it, to show once the diffs load.
     pending: Option<(String, Option<u32>)>,
     doubts: Vec<Doubt>,
@@ -522,6 +528,7 @@ impl CodeReviewView {
             syncing: false,
             open_commits: HashSet::new(),
             hunk: None,
+            top_change: None,
             pending: None,
             doubts,
             entries,
@@ -735,11 +742,18 @@ impl CodeReviewView {
         ctx.notify();
     }
 
-    /// Reading order for the loaded files in a PR review.
-    pub(super) fn pr_sort(&self, files: &mut [FileState]) {
-        let Some(review) = self.pr.as_ref().and_then(|pr| pr.review.as_ref()) else {
+    /// Reading order for the loaded files in a PR review; the since-your-read view keeps only the
+    /// files whose blobs changed since the read, each against the blob read.
+    pub(super) fn pr_sort(&self, files: &mut Vec<FileState>) {
+        let Some(pr) = self.pr.as_ref() else {
             return;
         };
+        let Some(review) = pr.review.as_ref() else {
+            return;
+        };
+        if pr.base == Base::Since {
+            files.retain(|file| review.changed_since.contains(&file.file_diff.file_path));
+        }
         let rank: HashMap<&str, usize> = reading_order(&review.files)
             .into_iter()
             .enumerate()
@@ -768,6 +782,48 @@ impl CodeReviewView {
                 line_range: LineCount::from(line)..LineCount::from(line + 1),
             };
             self.scroll_to_line(index, &location, 0., ctx);
+        }
+    }
+
+    /// Records which change of the file at the top of the viewport has reached the top.
+    pub(super) fn pr_track_top_change(&mut self, offset: ScrollOffset, ctx: &mut ViewContext<Self>) {
+        if cfg!(target_family = "wasm") || self.pr.is_none() {
+            return;
+        }
+        let index = offset.list_item_index();
+        let top = offset.offset_from_start().as_f32();
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return;
+        };
+        let Some((path, file)) = state.file_states.get_index(index) else {
+            return;
+        };
+        let Some(editor_state) = file.editor_state.as_ref() else {
+            return;
+        };
+        let editor = editor_state.editor.as_ref(ctx).editor();
+        let reached = file
+            .file_diff
+            .hunks
+            .iter()
+            .filter(|hunk| {
+                let line = LineCount::from(hunk.new_start_line.max(1) - 1);
+                let location = EditorLineLocation::Current {
+                    line_number: line,
+                    line_range: line..LineCount::from(hunk.new_start_line.max(1)),
+                };
+                let (start, _) =
+                    editor.read(ctx, |view, ctx| view.line_location_to_offsets(&location, ctx));
+                self.get_match_character_bounds(index, start, start + CharOffset::from(1), ctx)
+                    .is_some_and(|(y, _)| y.as_f32() <= top + 1.)
+            })
+            .count();
+        let top_change = Some((path.clone(), reached.max(1)));
+        if let Some(pr) = self.pr.as_mut()
+            && pr.top_change != top_change
+        {
+            pr.top_change = top_change;
+            ctx.notify();
         }
     }
 
@@ -841,6 +897,18 @@ impl CodeReviewView {
                 self.pr_open(true, ctx);
             }
             PrAction::ShowSince => self.pr_set_base(Base::Since, ctx),
+            PrAction::ToggleSince(path) => {
+                let Some(pr) = self.pr.as_mut() else {
+                    return;
+                };
+                let base = if pr.base == Base::Since {
+                    Base::Pr
+                } else {
+                    Base::Since
+                };
+                pr.pending = Some((path.clone(), None));
+                self.pr_set_base(base, ctx);
+            }
             PrAction::BackToPr => self.pr_set_base(Base::Pr, ctx),
             PrAction::ToggleCommit(sha) => {
                 if let Some(pr) = self.pr.as_mut()
@@ -1296,14 +1364,13 @@ impl CodeReviewView {
 
     /// Hands each waiting doubt to its session once that session is at its prompt.
     fn pr_drain(&mut self, ctx: &mut ViewContext<Self>) {
-        let window = ctx.window_id();
         let Some(pr) = self.pr.as_mut() else {
             return;
         };
         if pr.outbox.is_empty() {
             return;
         }
-        let live = live_sessions(window, ctx);
+        let live = live_sessions(ctx);
         let mut index = 0;
         while index < pr.outbox.len() {
             let id = pr.outbox[index].terminal;
@@ -1311,8 +1378,8 @@ impl CodeReviewView {
                 .iter()
                 .find(|l| l.terminal == id && l.idle)
                 .filter(|_| !pr.pasted.contains(&id))
-                .map(|session| (id, session.session_id.clone()));
-            let Some((id, session_id)) = ready else {
+                .map(|session| (session.window, session.session_id.clone()));
+            let Some((window, session_id)) = ready else {
                 index += 1;
                 continue;
             };
@@ -2011,6 +2078,31 @@ impl CodeReviewView {
         ))
     }
 
+    /// "since your read" on a file that changed since it was read, "PR diff" in that view.
+    pub(super) fn render_pr_since_toggle(
+        &self,
+        path: &str,
+        appearance: &Appearance,
+    ) -> Option<Box<dyn Element>> {
+        let pr = self.pr.as_ref()?;
+        let review = pr.review.as_ref()?;
+        if review.prev_head_sha.is_none() || !review.changed_since.contains(path) {
+            return None;
+        }
+        let theme = appearance.theme();
+        let (label, color) = match pr.base {
+            Base::Since => ("PR diff", theme.active_ui_text_color().into_solid()),
+            Base::Pr => ("since your read", theme.ui_warning_color()),
+            Base::Commit { .. } => return None,
+        };
+        Some(pr.pill(
+            &["since", path],
+            text(label, appearance.ui_font_size(), color, appearance),
+            PrAction::ToggleSince(path.to_string()),
+            appearance,
+        ))
+    }
+
     /// "change i/n" on the file at the top of the viewport (i is the last hunk that has reached
     /// the top), "n changes" on the others.
     pub(super) fn render_pr_change_label(
@@ -2018,7 +2110,7 @@ impl CodeReviewView {
         path: &str,
         appearance: &Appearance,
     ) -> Option<Box<dyn Element>> {
-        self.pr.as_ref()?;
+        let pr = self.pr.as_ref()?;
         let CodeReviewViewState::Loaded(state) = self.state() else {
             return None;
         };
@@ -2027,9 +2119,10 @@ impl CodeReviewView {
         if count == 0 {
             return None;
         }
-        // The list state cannot be read while the list renders its rows, so the viewport-relative
-        // "change i/n" index is not computed here.
-        let label = format!("{count} changes");
+        let label = match &pr.top_change {
+            Some((top, reached)) if top == path => format!("change {}/{count}", reached.min(&count)),
+            _ => format!("{count} changes"),
+        };
         Some(text(
             label,
             SMALL + 1.,

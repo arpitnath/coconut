@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use warpui::platform::FilePickerConfiguration;
-use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
+use warpui::{AppContext, EntityId, SingletonEntity, ViewContext, ViewHandle};
 
 use super::left_panel::LeftPanelAction;
 use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
@@ -121,6 +121,77 @@ impl Workspace {
             }),
         });
         true
+    }
+
+    pub(super) fn is_review_group(&self, group_id: TabGroupId, app: &AppContext) -> bool {
+        self.tab_groups
+            .get(&group_id)
+            .and_then(|group| group.project.as_ref())
+            .and_then(|project| ProjectsModel::as_ref(app).get(project))
+            .is_some_and(|config| config.is_review())
+    }
+
+    /// After a restart, rebuilds each review group as its one Review tab on the checkout, checking
+    /// the pull request out again when its checkout was swept; extra tabs saved with the group go.
+    pub(super) fn restore_review_groups(&mut self, ctx: &mut ViewContext<Self>) {
+        let groups: Vec<(TabGroupId, PrRef, PathBuf)> = self
+            .tab_groups
+            .keys()
+            .filter_map(|group_id| {
+                let (_, config) = self.group_project(*group_id, ctx)?;
+                let pr = PrRef::parse(config.review.as_ref()?.pr.as_deref()?)?;
+                let dir = pr.checkout_dir()?;
+                Some((*group_id, pr, dir))
+            })
+            .collect();
+        for (group_id, pr, dir) in groups {
+            let old: Vec<EntityId> = self
+                .group_views(group_id)
+                .into_iter()
+                .map(|(index, _)| self.tabs[index].pane_group.id())
+                .collect();
+            if dir.join(".git").exists() {
+                self.replace_review_group_tabs(group_id, dir, &old, ctx);
+                continue;
+            }
+            let open = crate::reviews::open_for(pr, ctx);
+            ctx.spawn(open, move |me, result, ctx| match result {
+                Ok(_) => me.replace_review_group_tabs(group_id, dir, &old, ctx),
+                Err(err) => log::warn!("Failed to check out {}: {err:#}", dir.display()),
+            });
+        }
+    }
+
+    /// Adds the group's Review tab, closes the tabs in `old` and keeps the tab that was active.
+    fn replace_review_group_tabs(
+        &mut self,
+        group_id: TabGroupId,
+        dir: PathBuf,
+        old: &[EntityId],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.tab_groups.contains_key(&group_id) {
+            return;
+        }
+        let active = self
+            .tabs
+            .get(self.active_tab_index)
+            .map(|tab| tab.pane_group.id())
+            .filter(|id| !old.contains(id));
+        self.add_review_tab(group_id, Some(dir), true, ctx);
+        let stale: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| old.contains(&tab.pane_group.id()))
+            .map(|(index, _)| index)
+            .collect();
+        self.close_tabs(stale.into_iter(), true, false, ctx);
+        if let Some(index) = active
+            .and_then(|id| self.tabs.iter().position(|tab| tab.pane_group.id() == id))
+        {
+            self.activate_tab_internal(index, ctx);
+        }
     }
 
     /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.

@@ -364,9 +364,10 @@ pub fn relation(cwd: &Path, checkout: &Path, pr: &PrRef) -> Relation {
     }
 }
 
-/// A Claude Code session running in a terminal of this window.
+/// A Claude Code session running in a terminal of any window.
 pub struct Live {
     pub terminal: warpui::EntityId,
+    pub window: warpui::WindowId,
     pub session_id: Option<String>,
     pub cwd: Option<PathBuf>,
     /// At its prompt, ready to be handed text.
