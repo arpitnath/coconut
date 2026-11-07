@@ -230,3 +230,15 @@ fn make_primary_moves_the_root_first_and_keeps_the_rest_in_order() {
     assert!(config.remove_root(Path::new("/no/c")));
     assert_eq!(config.roots, ["/no/a", "/no/b"].map(PathBuf::from));
 }
+
+#[test]
+fn git_poll_is_on_unless_turned_off() {
+    let base = "name = \"x\"\nroots = [\"/no/a\"]\n";
+    assert!(ProjectConfig::from_toml(base).unwrap().git_poll());
+    let named = format!("{base}[git.user]\nname = \"Ada\"\n");
+    assert!(ProjectConfig::from_toml(&named).unwrap().git_poll());
+    let off = format!("{base}[git]\npoll = false\n");
+    let config = ProjectConfig::from_toml(&off).unwrap();
+    assert!(!config.git_poll());
+    assert!(config.to_toml().unwrap().contains("poll = false"));
+}

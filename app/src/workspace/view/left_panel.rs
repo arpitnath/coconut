@@ -510,8 +510,11 @@ impl LeftPanelView {
                 .collect(),
             None => fallback.to_vec(),
         };
-        self.changes_view
-            .update(ctx, |view, ctx| view.set_roots(roots, ctx));
+        let project = pane_group.as_ref(ctx).project().cloned();
+        self.changes_view.update(ctx, |view, ctx| {
+            view.set_project(project, ctx);
+            view.set_roots(roots, ctx);
+        });
     }
 
     #[cfg(feature = "local_fs")]

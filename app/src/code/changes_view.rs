@@ -24,6 +24,7 @@ use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
 use warpui::platform::Cursor;
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::ui_components::components::UiComponent as _;
+use warpui::windowing::WindowManager;
 use warpui::{
     AppContext, BlurContext, Element, Entity, FocusContext, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -36,7 +37,7 @@ use crate::code::agent_touch::{self, Touch};
 use crate::code::edit_log::{EditNotifier, LogLocation};
 use crate::code::trail::TrailStore;
 use crate::code::git_stage::{self, Discard};
-use crate::projects::root_for_path;
+use crate::projects::{ProjectConfig, ProjectId, ProjectsModel, ProjectsModelEvent, root_for_path};
 use crate::code::icon_from_file_path;
 use crate::editor::{
     EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent, TextOptions,
@@ -50,6 +51,9 @@ use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+const IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+/// Unchanged reloads in a row after which the timer slows to [`IDLE_POLL_INTERVAL`].
+const IDLE_AFTER_UNCHANGED: u32 = 3;
 const ITEM_FONT_SIZE: f32 = 14.;
 const ITEM_PADDING: f32 = 4.;
 const LETTER_COLUMN_WIDTH: f32 = 16.;
@@ -274,6 +278,9 @@ pub struct ChangesView {
     error: Option<String>,
     active: bool,
     poll: Option<SpawnedFutureHandle>,
+    unchanged_reloads: u32,
+    /// The project whose `[git] poll` switches the timer.
+    project: Option<ProjectId>,
 }
 
 impl Entity for ChangesView {
@@ -339,6 +346,8 @@ impl ChangesView {
             error: None,
             active: false,
             poll: None,
+            unchanged_reloads: 0,
+            project: None,
         };
         view.update_buttons(ctx);
         if ctx.has_singleton_model::<EditNotifier>() {
@@ -348,11 +357,63 @@ impl ChangesView {
                     .iter()
                     .any(|path| root_for_path(&me.roots, path).is_some());
                 if inside {
-                    me.refresh(ctx);
+                    me.note_activity(ctx);
                 }
             });
         }
+        if ctx.has_singleton_model::<ProjectsModel>() {
+            ctx.subscribe_to_model(&ProjectsModel::handle(ctx), |me, _, event, ctx| {
+                if let ProjectsModelEvent::Updated(id) = event
+                    && me.project.as_ref() == Some(id)
+                {
+                    me.restart_poll(ctx);
+                }
+            });
+        }
+        ctx.subscribe_to_model(&WindowManager::handle(ctx), |me, _, _, ctx| {
+            if me.poll.is_none() && me.window_focused(ctx) && me.polls(ctx) {
+                me.refresh(ctx);
+                me.schedule_poll(ctx);
+            }
+        });
         view
+    }
+
+    pub fn set_project(&mut self, project: Option<ProjectId>, ctx: &mut ViewContext<Self>) {
+        if self.project != project {
+            self.project = project;
+            self.restart_poll(ctx);
+        }
+    }
+
+    fn polls(&self, ctx: &AppContext) -> bool {
+        self.active
+            && self
+                .project
+                .as_ref()
+                .and_then(|id| ProjectsModel::as_ref(ctx).get(id))
+                .is_none_or(ProjectConfig::git_poll)
+    }
+
+    fn window_focused(&self, ctx: &ViewContext<Self>) -> bool {
+        WindowManager::as_ref(ctx).active_window() == Some(ctx.window_id())
+    }
+
+    /// Reloads now and puts the timer back to its fast interval.
+    fn note_activity(&mut self, ctx: &mut ViewContext<Self>) {
+        let was_idle = self.unchanged_reloads >= IDLE_AFTER_UNCHANGED;
+        self.unchanged_reloads = 0;
+        if was_idle && self.poll.is_some() {
+            self.restart_poll(ctx);
+        }
+        self.refresh(ctx);
+    }
+
+    fn restart_poll(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(poll) = self.poll.take() {
+            poll.abort();
+        }
+        self.schedule_poll(ctx);
     }
 
     /// While active the list reloads on a timer, because the status model's updates don't always
@@ -362,25 +423,32 @@ impl ChangesView {
             return;
         }
         self.active = active;
-        if let Some(poll) = self.poll.take() {
-            poll.abort();
-        }
         if active {
+            self.unchanged_reloads = 0;
             self.refresh(ctx);
-            self.schedule_poll(ctx);
         }
+        self.restart_poll(ctx);
     }
 
+    /// Pauses while the window is in the background; the window coming forward resumes it.
     fn schedule_poll(&mut self, ctx: &mut ViewContext<Self>) {
-        self.poll = Some(ctx.spawn(
-            async { Timer::after(POLL_INTERVAL).await },
-            |me, _, ctx| {
-                if me.active {
+        if !self.polls(ctx) {
+            return;
+        }
+        let interval = if self.unchanged_reloads >= IDLE_AFTER_UNCHANGED {
+            IDLE_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        };
+        self.poll = Some(
+            ctx.spawn(async move { Timer::after(interval).await }, |me, _, ctx| {
+                me.poll = None;
+                if me.window_focused(ctx) {
                     me.refresh(ctx);
                     me.schedule_poll(ctx);
                 }
-            },
-        ));
+            }),
+        );
     }
 
     fn update_buttons(&mut self, ctx: &mut ViewContext<Self>) {
@@ -454,7 +522,7 @@ impl ChangesView {
                     Err(err) => me.error = Some(format!("{err:#}")),
                 }
                 me.update_buttons(ctx);
-                me.refresh(ctx);
+                me.note_activity(ctx);
             },
         );
     }
@@ -479,7 +547,7 @@ impl ChangesView {
                 let id = handle.id();
                 ctx.subscribe_to_model(&handle, move |me, _, _, ctx| {
                     if me.models.iter().any(|m| m.id() == id) {
-                        me.refresh(ctx);
+                        me.note_activity(ctx);
                     }
                 });
             }
@@ -514,8 +582,10 @@ impl ChangesView {
                 let unchanged = me.sections.len() == sections.len()
                     && me.sections.iter().zip(&sections).all(|(a, b)| a.same(b));
                 if unchanged {
+                    me.unchanged_reloads += 1;
                     return;
                 }
+                me.unchanged_reloads = 0;
                 me.adopt_handles(&mut sections);
                 me.sections = sections;
                 me.rebuild_rows();
@@ -1271,7 +1341,7 @@ impl ChangesView {
                 me.error = Some(format!("{err:#}"));
                 ctx.notify();
             }
-            me.refresh(ctx);
+            me.note_activity(ctx);
         });
     }
 
