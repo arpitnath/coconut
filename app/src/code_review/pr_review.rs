@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use warp_editor::render::model::LineCount;
 use warpui::elements::{
@@ -563,11 +564,21 @@ impl CodeReviewView {
         local: &ViewHandle<LocalCodeEditorView>,
         ctx: &mut ViewContext<Self>,
     ) {
-        if self.pr.is_none() {
+        let Some(pr) = &self.pr else {
             return;
-        }
+        };
+        let changed: Arc<HashSet<String>> = Arc::new(
+            pr.review
+                .iter()
+                .flat_map(|review| review.files.iter().map(|file| file.path.clone()))
+                .collect(),
+        );
+        let root = pr.pr.checkout_dir();
         local.update(ctx, |local, ctx| {
             local.enable_ask_doubt();
+            if let Some(root) = root {
+                local.enable_hover_intel(root, changed);
+            }
             local.editor().update(ctx, |editor, ctx| {
                 editor.hide_revert_diff_hunk_button();
                 editor.set_interaction_state(InteractionState::Selectable, ctx);

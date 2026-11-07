@@ -15,7 +15,7 @@ use warp_editor::render::model::Decoration;
 use warpui::elements::{
     Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
     CornerRadius, CrossAxisAlignment, Flex, FormattedTextElement, HighlightedHyperlink, Hoverable,
-    MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth,
+    MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth, Text,
 };
 use warpui::{AppContext, Element, ModelHandle, SingletonEntity, ViewContext};
 
@@ -393,6 +393,75 @@ impl LocalCodeEditorView {
             .collect()
     }
 
+    /// Where the hovered symbol is declared and who uses it, measured against a pull request's
+    /// changed files.
+    fn request_hover_intel(&mut self, position: lsp::types::Location, ctx: &mut ViewContext<Self>) {
+        let Some(intel) = self.hover_intel.as_mut() else {
+            return;
+        };
+        intel.note = None;
+        intel.seq += 1;
+        let seq = intel.seq;
+        let (root, changed) = (intel.root.clone(), intel.changed.clone());
+        let Some(path) = self.file_path().map(|path| path.to_path_buf()) else {
+            return;
+        };
+        let definition = self
+            .lsp_server_with(LspCapability::Definition, ctx)
+            .and_then(|server| server.as_ref(ctx).goto_definition(path.clone(), position.clone()).ok());
+        let references = self
+            .lsp_server_with(LspCapability::References, ctx)
+            .and_then(|server| server.as_ref(ctx).find_references(path, position).ok());
+        if definition.is_none() && references.is_none() {
+            return;
+        }
+        ctx.spawn(
+            async move {
+                let definition = match definition {
+                    Some(future) => future.await.ok().and_then(|found| found.into_iter().next()),
+                    None => None,
+                };
+                let references = match references {
+                    Some(future) => future.await.ok(),
+                    None => None,
+                };
+                (definition, references)
+            },
+            move |me, (definition, references), ctx| {
+                let Some(intel) = me.hover_intel.as_mut().filter(|intel| intel.seq == seq) else {
+                    return;
+                };
+                let relative = |path: &std::path::Path| {
+                    path.strip_prefix(&root)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let mut parts = Vec::new();
+                if let Some(definition) = definition {
+                    let file = relative(&definition.target.path);
+                    let changed_here = if changed.contains(&file) { "yes" } else { "no" };
+                    parts.push(format!(
+                        "declared in {file}:{} · changed in this PR: {changed_here}",
+                        definition.target.location.line + 1
+                    ));
+                }
+                if let Some(references) = references {
+                    let in_pr = references
+                        .iter()
+                        .filter(|reference| changed.contains(&relative(&reference.file_path)))
+                        .count();
+                    parts.push(format!(
+                        "used in {} places, {in_pr} in this PR",
+                        references.len()
+                    ));
+                }
+                intel.note = (!parts.is_empty()).then(|| parts.join("\n"));
+                ctx.notify();
+            },
+        );
+    }
+
     /// Request hover information (documentation, type info) for a given offset.
     pub fn hover_for_offset(&mut self, offset: CharOffset, ctx: &mut ViewContext<Self>) {
         if matches!(self.lsp_hover_state, LspHoverState::None) {
@@ -427,6 +496,7 @@ impl LocalCodeEditorView {
             return;
         }
         self.record_lsp_request(&requested, ReplayableRequest::Hover(offset), ctx);
+        self.request_hover_intel(lsp_position.clone(), ctx);
 
         let abort_handle = ctx
             .spawn(
@@ -633,6 +703,14 @@ impl LocalCodeEditorView {
                     content_column.add_child(code_element);
                 }
             }
+        }
+        if let Some(note) = self.hover_intel.as_ref().and_then(|intel| intel.note.clone()) {
+            content_column.add_child(Self::render_separator(theme));
+            content_column.add_child(
+                Text::new(note, appearance.ui_font_family(), appearance.ui_font_size())
+                    .with_color(theme.nonactive_ui_text_color().into())
+                    .finish(),
+            );
         }
 
         // Make content scrollable if it exceeds max height.

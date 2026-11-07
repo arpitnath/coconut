@@ -3,7 +3,7 @@
 /// It also handles applying an optional diff to the file content that will be applied
 /// when the file is loaded.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -310,6 +310,13 @@ pub(super) enum HoverContentSegment {
 }
 
 /// State for the LSP hover tooltip.
+pub(super) struct HoverIntel {
+    pub(super) root: PathBuf,
+    pub(super) changed: Arc<HashSet<String>>,
+    pub(super) seq: u64,
+    pub(super) note: Option<String>,
+}
+
 pub(super) enum LspHoverState {
     None,
     Loading(Option<AbortHandle>),
@@ -397,6 +404,7 @@ pub struct LocalCodeEditorView {
     diff_type: Option<DiffType>,
     selection_as_context_tooltip: Option<SelectionAsContextTooltip>,
     ask_doubt: Option<MouseStateHandle>,
+    pub(super) hover_intel: Option<HoverIntel>,
     /// A marker for when the backing file has first been loaded. This is used to prevent applying
     /// a diff before it can be properly calculated.
     file_loaded: Condition,
@@ -758,6 +766,7 @@ impl LocalCodeEditorView {
             file_loaded: Condition::new(),
             selection_as_context_tooltip: None,
             ask_doubt: None,
+            hover_intel: None,
             was_edited: false,
             base_content_version: None,
             has_remote_conflict: false,
@@ -3076,6 +3085,17 @@ impl LocalCodeEditorView {
     /// Shows "Ask a doubt" over a selection.
     pub(crate) fn enable_ask_doubt(&mut self) {
         self.ask_doubt = Some(Default::default());
+    }
+
+    /// Adds where the hovered symbol is declared and used to its hover card; `changed` holds the
+    /// pull request's changed files, relative to `root`.
+    pub(crate) fn enable_hover_intel(&mut self, root: PathBuf, changed: Arc<HashSet<String>>) {
+        self.hover_intel = Some(HoverIntel {
+            root,
+            changed,
+            seq: 0,
+            note: None,
+        });
     }
 
     fn render_ask_doubt(&self, app: &AppContext) -> Option<Box<dyn Element>> {
