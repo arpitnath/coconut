@@ -58,6 +58,8 @@ const CONTEXT_LINES: usize = 3;
 const TOAST_TIME: Duration = Duration::from_millis(1800);
 const LINE_BAR_ITEMS: usize = 8;
 
+#[path = "hover.rs"]
+mod hover;
 #[path = "lookup.rs"]
 mod lookup;
 
@@ -198,6 +200,7 @@ pub struct ReviewView {
     line_bar: Vec<Box<dyn LineBarProvider>>,
     card: Option<lookup::Card>,
     pending_line: Option<usize>,
+    hover: hover::HoverState,
     mice: Mice,
     sidebar_scroll: ClippedScrollStateHandle,
     description_scroll: ClippedScrollStateHandle,
@@ -237,6 +240,7 @@ impl ReviewView {
             line_bar: vec![Box::new(lookup::Intel)],
             card: None,
             pending_line: None,
+            hover: Default::default(),
             mice: Mice {
                 line_bar: (0..LINE_BAR_ITEMS).map(|_| Default::default()).collect(),
                 ..Default::default()
@@ -412,6 +416,7 @@ impl ReviewView {
         }
         self.hunk = None;
         self.card = None;
+        self.hover.clear();
         self.focus = Some(focus.clone());
         let fallback = review.base_sha.clone();
         let (before, after) = match &focus {
@@ -488,8 +493,14 @@ impl ReviewView {
             if let Some(line) = me.pending_line.take() {
                 editor.update(ctx, |editor, ctx| editor.go_to_line(line, ctx));
             }
-            ctx.subscribe_to_view(&editor, |_, _, event, ctx| match event {
+            ctx.subscribe_to_view(&editor, |me, _, event, ctx| match event {
                 CodeEditorEvent::DiffUpdated | CodeEditorEvent::SelectionChanged => ctx.notify(),
+                CodeEditorEvent::MouseHovered {
+                    offset,
+                    cmd,
+                    clamped,
+                    is_covered,
+                } => me.hovered(*offset, *cmd || *clamped || *is_covered, ctx),
                 _ => {}
             });
             let split = (before.is_some() && me.split && !me.whole_file).then(|| {
@@ -759,7 +770,7 @@ impl ReviewView {
             editor.set_placeholder_text("file name or action…", ctx);
             editor
         });
-        ctx.subscribe_to_view(&input, |_, _, event, ctx| match event {
+        ctx.subscribe_to_view(&input, |me, _, event, ctx| match event {
             EditorEvent::Edited(_) => {
                 if let Some(palette) = &mut me.palette {
                     palette.index = 0;
@@ -1038,6 +1049,7 @@ impl TypedActionView for ReviewView {
             ReviewAction::CardRow(index) => self.pick_card_row(*index, ctx),
             ReviewAction::Escape => {
                 self.card = None;
+                self.hover.clear();
                 if let Some(shown) = &self.shown {
                     shown.editor.update(ctx, |editor, ctx| editor.clear_selection(ctx));
                 }
@@ -1948,6 +1960,17 @@ impl View for ReviewView {
             let rows = self.palette_rows(app);
             let (element, position) = palette.render(&rows, self.tree.len(), appearance);
             stack.add_positioned_overlay_child(element, position);
+        }
+        if let Some(card) = self.render_hover(app) {
+            stack.add_positioned_overlay_child(
+                card,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(-16., 96.),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
         }
         if let Some(toast) = &self.toast {
             stack.add_positioned_overlay_child(
