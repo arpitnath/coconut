@@ -685,6 +685,9 @@ pub struct Workspace {
     traffic_light_mouse_states: TrafficLightMouseStates,
     /// Tab groups in this workspace, keyed by id.
     pub(crate) tab_groups: HashMap<TabGroupId, TabGroup>,
+    agent_follow: HashMap<ProjectId, tab_views::AgentFollow>,
+    /// Sessions whose worktree the user stopped following until they end.
+    agent_follow_dismissed: HashSet<EntityId>,
     /// Per-group hover state for the horizontal tab bar.
     horizontal_tab_group_mouse_states: RefCell<HashMap<TabGroupId, HorizontalTabGroupMouseStates>>,
     tab_rename_editor: ViewHandle<EditorView>,
@@ -2103,6 +2106,11 @@ impl Workspace {
                 me.update_left_panel_available_views(ctx);
                 ctx.notify();
             }
+            if matches!(event, CodeSettingsChangedEvent::FollowAgentWorktree { .. })
+                && !*CodeSettings::as_ref(ctx).follow_agent_worktree
+            {
+                me.stop_all_agent_follows(ctx);
+            }
         });
 
         let toast_stack =
@@ -2208,6 +2216,8 @@ impl Workspace {
             tab_bar_hover_state: Default::default(),
             traffic_light_mouse_states: Default::default(),
             tab_groups: HashMap::new(),
+            agent_follow: HashMap::new(),
+            agent_follow_dismissed: HashSet::new(),
             horizontal_tab_group_mouse_states: RefCell::default(),
             tab_rename_editor: Self::tab_rename_editor(ctx),
             pane_rename_editor: Self::pane_rename_editor(ctx),
@@ -2372,6 +2382,7 @@ impl Workspace {
         event: &CLIAgentSessionsModelEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        self.update_agent_follow(event, ctx);
         let notify = match event {
             CLIAgentSessionsModelEvent::Started { .. }
             | CLIAgentSessionsModelEvent::StatusChanged { .. }
@@ -15856,6 +15867,7 @@ impl TypedActionView for Workspace {
                 source,
             } => self.toggle_palette(*palette_mode, *source, ctx),
             ViewUserDocs => self.view_user_docs(ctx),
+            StopFollowingAgentWorktree => self.stop_following_agent_worktree(ctx),
             SendFeedback => self.send_feedback(ctx),
             #[cfg(not(target_family = "wasm"))]
             ViewLogs => self.view_logs(ctx),

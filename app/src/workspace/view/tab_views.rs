@@ -20,6 +20,18 @@ use crate::search::files::search_item::root_label;
 use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::workspace::WorkspaceAction;
 use crate::workspace::tab_group::TabGroupId;
+use crate::code::git_stage::current_branch;
+use crate::code::session_names::display_name;
+use crate::settings::CodeSettings;
+use crate::terminal::CLIAgent;
+use crate::terminal::cli_agent_sessions::{CLIAgentSessionsModel, CLIAgentSessionsModelEvent};
+
+/// An agent session whose cwd an Editor view's tree follows in place of a project root.
+pub(super) struct AgentFollow {
+    terminal_view_id: EntityId,
+    path: PathBuf,
+    label: String,
+}
 
 impl Workspace {
     /// Activates the group's view of `kind`, creating it when the group has none. Terminal views
@@ -471,19 +483,27 @@ impl Workspace {
         });
     }
 
-    /// Re-roots every Editor view of the project's groups at the project's current roots.
+    /// Re-roots every Editor view of the project's groups at the project's current roots, with
+    /// the root holding a followed agent worktree swapped for that worktree.
     pub(super) fn refresh_project_editor_roots(
         &mut self,
         id: &ProjectId,
         ctx: &mut ViewContext<Self>,
     ) {
-        let Some(roots) = ProjectsModel::as_ref(ctx)
+        let Some(mut roots) = ProjectsModel::as_ref(ctx)
             .get(id)
             .map(|config| config.canonical_roots().to_vec())
             .filter(|roots| !roots.is_empty())
         else {
             return;
         };
+        let follow = self.agent_follow.get(id);
+        if let Some(follow) = follow
+            && let Some(index) = root_for_path(&roots, &follow.path)
+        {
+            roots[index] = follow.path.clone();
+        }
+        let label = follow.map(|follow| follow.label.clone());
         let indices: Vec<usize> = self
             .tabs
             .iter()
@@ -498,9 +518,141 @@ impl Workspace {
             .map(|(index, _)| index)
             .collect();
         for index in indices {
-            if self.tabs[index].pane_group.as_ref(ctx).editor_roots != roots {
-                self.apply_view_kind(index, ViewKind::Editor, roots.clone(), ctx);
+            let pane_group = self.tabs[index].pane_group.clone();
+            let group = pane_group.as_ref(ctx);
+            if group.editor_roots == roots && group.editor_follow_label == label {
+                continue;
             }
+            pane_group.update(ctx, |group, _| group.editor_follow_label = label.clone());
+            self.apply_view_kind(index, ViewKind::Editor, roots.clone(), ctx);
+        }
+    }
+
+    /// Follows a Claude session into a worktree or folder below one of its project's roots, and
+    /// back when it leaves or ends.
+    pub(super) fn update_agent_follow(
+        &mut self,
+        event: &CLIAgentSessionsModelEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let terminal_view_id = event.terminal_view_id();
+        let target = match event {
+            CLIAgentSessionsModelEvent::Ended { .. } => {
+                self.agent_follow_dismissed.remove(&terminal_view_id);
+                None
+            }
+            CLIAgentSessionsModelEvent::Started { .. }
+            | CLIAgentSessionsModelEvent::StatusChanged { .. }
+            | CLIAgentSessionsModelEvent::SessionUpdated { .. } => {
+                self.agent_follow_target(terminal_view_id, ctx)
+            }
+        };
+        let current = self
+            .agent_follow
+            .iter()
+            .find(|(_, follow)| follow.terminal_view_id == terminal_view_id)
+            .map(|(id, follow)| (id.clone(), follow.path.clone()));
+        let wanted = target
+            .as_ref()
+            .map(|(id, path, _)| (id.clone(), path.clone()));
+        if current == wanted {
+            return;
+        }
+        if let Some((id, _)) = current {
+            self.agent_follow.remove(&id);
+            self.refresh_project_editor_roots(&id, ctx);
+        }
+        let Some((id, path, name)) = target else {
+            return;
+        };
+        self.agent_follow.insert(
+            id.clone(),
+            AgentFollow {
+                terminal_view_id,
+                path: path.clone(),
+                label: format!("following {name}"),
+            },
+        );
+        self.refresh_project_editor_roots(&id, ctx);
+        ctx.spawn(
+            async move {
+                let branch = current_branch(&path).await.ok();
+                (path, branch)
+            },
+            move |me, (path, branch), ctx| {
+                let Some(branch) = branch else {
+                    return;
+                };
+                let Some(follow) = me
+                    .agent_follow
+                    .get_mut(&id)
+                    .filter(|follow| follow.path == path)
+                else {
+                    return;
+                };
+                follow.label = format!("following {name} · {branch}");
+                me.refresh_project_editor_roots(&id, ctx);
+            },
+        );
+    }
+
+    /// The open project whose roots strictly contain the session's cwd, with that cwd and the
+    /// session's display name.
+    fn agent_follow_target(
+        &self,
+        terminal_view_id: EntityId,
+        ctx: &ViewContext<Self>,
+    ) -> Option<(ProjectId, PathBuf, String)> {
+        if !*CodeSettings::as_ref(ctx).follow_agent_worktree
+            || self.agent_follow_dismissed.contains(&terminal_view_id)
+        {
+            return None;
+        }
+        let session = CLIAgentSessionsModel::as_ref(ctx).session(terminal_view_id)?;
+        if session.agent != CLIAgent::Claude || session.is_remote() {
+            return None;
+        }
+        let cwd = dunce::canonicalize(session.session_context.cwd.as_deref()?).ok()?;
+        let projects = ProjectsModel::as_ref(ctx);
+        let id = self
+            .tab_groups
+            .values()
+            .filter_map(|group| group.project.as_ref())
+            .find(|id| {
+                projects.get(id).is_some_and(|config| {
+                    config
+                        .canonical_roots()
+                        .iter()
+                        .any(|root| cwd != *root && cwd.starts_with(root))
+                })
+            })?
+            .clone();
+        let name = match &session.session_context.session_id {
+            Some(session_id) => display_name(session_id, session.agent.command_prefix()),
+            None => session.agent.display_name().to_owned(),
+        };
+        Some((id, cwd, name))
+    }
+
+    pub(super) fn stop_following_agent_worktree(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(id) = self
+            .tabs
+            .get(self.active_tab_index)
+            .and_then(|tab| self.tab_groups.get(&tab.group_id?)?.project.clone())
+        else {
+            return;
+        };
+        let Some(follow) = self.agent_follow.remove(&id) else {
+            return;
+        };
+        self.agent_follow_dismissed.insert(follow.terminal_view_id);
+        self.refresh_project_editor_roots(&id, ctx);
+    }
+
+    pub(super) fn stop_all_agent_follows(&mut self, ctx: &mut ViewContext<Self>) {
+        let ids: Vec<ProjectId> = self.agent_follow.drain().map(|(id, _)| id).collect();
+        for id in ids {
+            self.refresh_project_editor_roots(&id, ctx);
         }
     }
 

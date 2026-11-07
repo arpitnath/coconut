@@ -211,6 +211,16 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.side_by_side_diff",
         description: "Whether diff tabs show the old and new file side by side instead of inline.",
     },
+    follow_agent_worktree: FollowAgentWorktree {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.follow_agent_worktree",
+        description: "Whether an Editor view's file tree and Changes follow a Claude session working in a worktree or subdirectory of the project while the session runs.",
+    },
     show_blame_gutter: ShowBlameGutter {
         type: bool,
         default: false,

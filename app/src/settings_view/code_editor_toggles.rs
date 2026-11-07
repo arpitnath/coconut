@@ -20,6 +20,7 @@ pub enum CodeEditorToggle {
     SideBySideDiff,
     BlameGutter,
     SkipDiscardConfirm,
+    FollowAgentWorktree,
 }
 
 impl CodeEditorToggle {
@@ -35,6 +36,7 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => "side by side diff",
             Self::BlameGutter => "git blame gutter",
             Self::SkipDiscardConfirm => "skipping the discard confirmation",
+            Self::FollowAgentWorktree => "following the agent's worktree",
         }
     }
 
@@ -49,6 +51,7 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => "Side by side diff",
             Self::BlameGutter => "Show git blame gutter",
             Self::SkipDiscardConfirm => "Don't confirm discarding changes",
+            Self::FollowAgentWorktree => "Follow the agent's worktree",
         }
     }
 
@@ -81,6 +84,9 @@ impl CodeEditorToggle {
             Self::SkipDiscardConfirm => {
                 "Discards tracked changes from the Changes list right away. Deleting untracked files always asks."
             }
+            Self::FollowAgentWorktree => {
+                "While a Claude session works in a worktree or folder inside the project, the file tree and Changes show that folder. The chip above the tree stops following."
+            }
         }
     }
 
@@ -95,6 +101,7 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => "side by side split inline diff changes git editor",
             Self::BlameGutter => "git blame gutter annotate author commit age history editor",
             Self::SkipDiscardConfirm => "discard confirm dialog ask skip changes git editor",
+            Self::FollowAgentWorktree => "follow agent claude worktree branch file tree root",
         }
     }
 
@@ -110,6 +117,7 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => flags::SIDE_BY_SIDE_DIFF,
             Self::BlameGutter => flags::SHOW_BLAME_GUTTER,
             Self::SkipDiscardConfirm => flags::SKIP_DISCARD_CONFIRM,
+            Self::FollowAgentWorktree => flags::FOLLOW_AGENT_WORKTREE,
         }
     }
 
@@ -124,6 +132,7 @@ impl CodeEditorToggle {
             Self::SideBySideDiff => *settings.side_by_side_diff,
             Self::BlameGutter => *settings.show_blame_gutter,
             Self::SkipDiscardConfirm => *settings.skip_discard_confirm,
+            Self::FollowAgentWorktree => *settings.follow_agent_worktree,
         }
     }
 
@@ -161,6 +170,9 @@ impl CodeEditorToggle {
             }
             Self::SkipDiscardConfirm => {
                 report_if_error!(settings.skip_discard_confirm.toggle_and_save_value(ctx))
+            }
+            Self::FollowAgentWorktree => {
+                report_if_error!(settings.follow_agent_worktree.toggle_and_save_value(ctx))
             }
         }
     }

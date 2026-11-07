@@ -270,6 +270,8 @@ pub enum WorkspaceAction {
         source: PaletteSource,
     },
     ViewUserDocs,
+    /// Returns the active Editor view's file tree from the agent's worktree to the project root.
+    StopFollowingAgentWorktree,
     SendFeedback,
     /// Open the log directory in the system file explorer with the current log file selected.
     #[cfg(not(target_family = "wasm"))]
@@ -664,6 +666,7 @@ impl WorkspaceAction {
             | OpenPalette { .. }
             | TogglePalette { mode: _, source: _ }
             | ViewUserDocs
+            | StopFollowingAgentWorktree
             | SendFeedback
             | ChangeCursor(_)
             | ToggleBlockSnackbar

@@ -660,8 +660,10 @@ impl LeftPanelView {
 
         let file_tree_view = self.get_or_create_file_tree_view_for_pane_group(pane_group_id, ctx);
         let left_panel_open = pane_group.as_ref(ctx).left_panel_open;
+        let follow_label = pane_group.as_ref(ctx).editor_follow_label.clone();
         let is_visible = left_panel_open && self.is_file_tree_active();
         file_tree_view.update(ctx, |view, ctx| {
+            view.set_follow_label(follow_label, ctx);
             view.set_root_directories(local_directories, ctx);
             #[cfg(feature = "local_fs")]
             view.set_remote_root_directories(&remote_repos, ctx);
@@ -1242,8 +1244,12 @@ fn project_search_roots(
     app: &AppContext,
 ) -> Option<Vec<LocalOrRemotePath>> {
     let config = ProjectsModel::as_ref(app).get(pane_group.project()?)?;
-    let roots: Vec<LocalOrRemotePath> = config
-        .canonical_roots()
+    let roots = if pane_group.editor_roots.is_empty() {
+        config.canonical_roots()
+    } else {
+        pane_group.editor_roots.as_slice()
+    };
+    let roots: Vec<LocalOrRemotePath> = roots
         .iter()
         .cloned()
         .map(LocalOrRemotePath::Local)
