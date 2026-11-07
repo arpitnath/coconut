@@ -526,6 +526,11 @@ impl CodeEditorView {
         self
     }
 
+    /// Hides the hunk "Revert" control while keeping the others.
+    pub fn hide_revert_diff_hunk_button(&mut self) {
+        self.display_options.revert_diff_hunk = Some(RevertHunkButton::new(false));
+    }
+
     /// Enables the "comment" button on diff hunks. Only enable this for code review views.
     pub fn with_comment_button(mut self) -> Self {
         self.display_options.comment_button = Some(CommentButton::default());

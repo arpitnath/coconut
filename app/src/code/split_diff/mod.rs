@@ -193,6 +193,7 @@ pub struct SplitDiffView {
     live_anchor_id: String,
     base_text: Option<Arc<MultilineString<LF>>>,
     hunks: Vec<SideBySideHunk>,
+    show_revert: bool,
     revert_mouse_states: Vec<MouseStateHandle>,
     base_lines: usize,
     /// The scroll positions (top, left) of the live and base panes after the last sync.
@@ -206,6 +207,7 @@ impl SplitDiffView {
         live: ViewHandle<CodeEditorView>,
         path: Option<&Path>,
         live_anchor_id: String,
+        show_revert: bool,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
         let base = ctx.add_typed_action_view(|ctx| {
@@ -253,6 +255,7 @@ impl SplitDiffView {
             live_anchor_id,
             base_text: None,
             hunks: Vec::new(),
+            show_revert,
             revert_mouse_states: Vec::new(),
             base_lines: 0,
             synced: [(0., 0.); 2],
@@ -408,7 +411,7 @@ impl View for SplitDiffView {
         let base_render = render_state(&self.base, app);
         let base_render = base_render.as_ref(app);
         let line_height = live_render.styles().base_line_height().as_f32();
-        for (index, hunk) in self.hunks.iter().enumerate() {
+        for (index, hunk) in self.hunks.iter().enumerate().filter(|_| self.show_revert) {
             let top = if hunk.base.is_empty() {
                 live_render.vertical_offset_at_render_location(RenderLineLocation::Current(
                     LineCount::from(hunk.current.start),

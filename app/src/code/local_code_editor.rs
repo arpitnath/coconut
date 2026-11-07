@@ -2688,6 +2688,9 @@ impl LocalCodeEditorView {
         self.git_gutter = true;
         self.editor.update(ctx, |editor, ctx| {
             editor.set_show_nav_bar(false);
+            if kind == DiffKind::Index {
+                editor.hide_revert_diff_hunk_button();
+            }
             editor.expand_diffs(ctx);
         });
         ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
@@ -2746,8 +2749,9 @@ impl LocalCodeEditorView {
                 .or(self.commit_diff_path.as_deref())
                 .map(Path::to_path_buf);
             let anchor_id = self.overlay_anchor_id();
+            let show_revert = self.git_diff != Some(DiffKind::Index);
             self.split_diff = Some(ctx.add_typed_action_view(|ctx| {
-                SplitDiffView::new(live, path.as_deref(), anchor_id, ctx)
+                SplitDiffView::new(live, path.as_deref(), anchor_id, show_revert, ctx)
             }));
         } else if let Some(split) = self.split_diff.take() {
             split.update(ctx, |split, ctx| split.detach(ctx));
