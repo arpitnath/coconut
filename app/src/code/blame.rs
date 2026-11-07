@@ -247,7 +247,20 @@ pub async fn load(repo_root: &Path, path: &str, edit_log: Option<&Path>) -> Opti
     Some(FileBlame { lines, text })
 }
 
-/// The full message of a commit.
+/// Whether an agent turn wrote each line of `path` as it is on disk.
+pub async fn load_agent_lines(repo_root: &Path, path: &str, edit_log: &Path) -> Option<FileBlame> {
+    let text = std::fs::read_to_string(repo_root.join(path)).ok()?;
+    let turns = load_turns(repo_root, path, edit_log).await;
+    if turns.is_empty() {
+        return None;
+    }
+    let (layer, layer_text) = agent_layer(&turns);
+    Some(FileBlame {
+        lines: remap(&layer, &layer_text, &text),
+        text,
+    })
+}
+
 /// The GitHub web URL of the repo's `origin`, when it is one.
 pub async fn remote_url(repo_root: &Path) -> Option<String> {
     let url = run_git_command(repo_root, &["remote", "get-url", "origin"])

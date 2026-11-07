@@ -93,33 +93,56 @@ pub(crate) fn filler_color(appearance: &Appearance) -> ColorU {
 }
 
 /// Where each change sits in the aligned rows of the split view, as fractions of its height.
-fn overview_marks(hunks: &[SideBySideHunk], base_lines: usize, appearance: &Appearance) -> Vec<Mark> {
+fn overview_marks(
+    hunks: &[SideBySideHunk],
+    base_lines: usize,
+    agent_lines: &[bool],
+    appearance: &Appearance,
+) -> Vec<Mark> {
     let padding: usize = hunks
         .iter()
         .map(|hunk| hunk.current.len().saturating_sub(hunk.base.len()))
         .sum();
     let total = (base_lines + padding).max(1) as f32;
+    let green = ColorU::from(appearance.theme().terminal_colors().normal.green);
+    let is_agent = |line: usize| agent_lines.get(line).copied().unwrap_or(false);
     let mut padding_above = 0;
-    hunks
-        .iter()
-        .map(|hunk| {
-            let top = hunk.base.start + padding_above;
-            let rows = hunk.base.len().max(hunk.current.len()).max(1);
-            padding_above += hunk.current.len().saturating_sub(hunk.base.len());
-            let color = if hunk.base.is_empty() {
-                add_color(appearance)
-            } else if hunk.current.is_empty() {
-                remove_color(appearance)
-            } else {
-                replace_color(appearance)
-            };
-            Mark {
-                top: top as f32 / total,
-                bottom: (top + rows) as f32 / total,
-                color,
+    let mut marks = Vec::new();
+    for hunk in hunks {
+        let top = hunk.base.start + padding_above;
+        let rows = hunk.base.len().max(hunk.current.len()).max(1);
+        padding_above += hunk.current.len().saturating_sub(hunk.base.len());
+        let mark = |first: usize, rows: usize, color| Mark {
+            top: first as f32 / total,
+            bottom: (first + rows) as f32 / total,
+            color,
+        };
+        if !hunk.current.is_empty() && hunk.current.clone().all(is_agent) {
+            marks.push(mark(top, rows, green));
+            continue;
+        }
+        let color = if hunk.base.is_empty() {
+            add_color(appearance)
+        } else if hunk.current.is_empty() {
+            remove_color(appearance)
+        } else {
+            replace_color(appearance)
+        };
+        marks.push(mark(top, rows, color));
+        let mut run_start = None;
+        for line in hunk.current.clone().chain(std::iter::once(hunk.current.end)) {
+            let agent = line < hunk.current.end && is_agent(line);
+            match (agent, run_start) {
+                (true, None) => run_start = Some(line),
+                (false, Some(start)) => {
+                    marks.push(mark(top + start - hunk.current.start, line - start, green));
+                    run_start = None;
+                }
+                _ => {}
             }
-        })
-        .collect()
+        }
+    }
+    marks
 }
 
 /// The `Side by side | Inline` switch shown at the top right of a diff; `select` gives the action
@@ -198,9 +221,16 @@ pub struct SplitDiffView {
     base_lines: usize,
     /// The scroll positions (top, left) of the live and base panes after the last sync.
     synced: [(f32, f32); 2],
+    /// Per line of the live pane, whether an agent session wrote it.
+    agent_lines: Vec<bool>,
 }
 
 impl SplitDiffView {
+    pub fn set_agent_lines(&mut self, lines: Vec<bool>, ctx: &mut ViewContext<Self>) {
+        self.agent_lines = lines;
+        ctx.notify();
+    }
+
     /// `live_anchor_id` names the saved position around the live pane, which the live editor's
     /// owner anchors its overlays to.
     pub fn new(
@@ -259,6 +289,7 @@ impl SplitDiffView {
             revert_mouse_states: Vec::new(),
             base_lines: 0,
             synced: [(0., 0.); 2],
+            agent_lines: Vec::new(),
         };
         view.refresh(ctx);
         view
@@ -392,7 +423,7 @@ impl View for SplitDiffView {
         };
         let overview = ConstrainedBox::new(
             OverviewStrip::new(
-                overview_marks(&self.hunks, self.base_lines, appearance),
+                overview_marks(&self.hunks, self.base_lines, &self.agent_lines, appearance),
                 extent,
             )
             .finish(),
