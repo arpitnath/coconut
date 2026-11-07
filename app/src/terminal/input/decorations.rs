@@ -86,12 +86,6 @@ impl Input {
             return;
         }
 
-        // The CLI agent rich input holds a prompt, not a shell command.
-        if CLIAgentSessionsModel::as_ref(ctx).is_input_open(self.terminal_view_id) {
-            self.clear_decorations(ctx);
-            return;
-        }
-
         let Some(completion_context) = self.completion_session_context(ctx) else {
             return;
         };

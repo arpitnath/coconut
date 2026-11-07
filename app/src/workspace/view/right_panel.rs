@@ -1311,13 +1311,9 @@ impl RightPanelView {
             .len();
 
         let result = terminal_view.update(ctx, |terminal, ctx| {
-            terminal.send_review_to_cli_agent_or_rich_input(&comments, ctx)
+            terminal.send_review_to_cli_agent(&comments, ctx)
         });
-        let destination = if terminal_view.read(ctx, |t, ctx| t.is_cli_agent_rich_input_open(ctx)) {
-            CodeReviewContextDestination::RichInput
-        } else {
-            CodeReviewContextDestination::Pty
-        };
+        let destination = CodeReviewContextDestination::Pty;
 
         if let Err(err) = &result {
             report_error!(err);

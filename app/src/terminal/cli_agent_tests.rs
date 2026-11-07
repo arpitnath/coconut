@@ -570,7 +570,6 @@ fn test_warp_tui_matches_acp_bridge_as_an_argument() {
 
 #[test]
 fn test_warp_tui_variant_properties() {
-    assert!(CLIAgent::Claude.supports_cli_agent_footer());
     assert_eq!(CLIAgent::WarpTui.command_prefix(), "warp");
     assert_eq!(
         CLIAgent::WarpTui.command_prefixes(),
@@ -589,7 +588,6 @@ fn test_warp_tui_variant_properties() {
     assert_eq!(CLIAgent::WarpTui.brand_icon_color(), ColorU::white());
     assert!(CLIAgent::WarpTui.supported_skill_providers().is_empty());
     assert!(!CLIAgent::WarpTui.supports_bash_mode());
-    assert!(!CLIAgent::WarpTui.supports_cli_agent_footer());
     // Serialized name round-trips (also covered by
     // `test_serialized_name_round_trips_known_agents`, asserted explicitly here).
     assert_eq!(

@@ -146,9 +146,6 @@ pub enum CodeReviewContextDestination {
     /// Submitted as an inline code review request through the Warp AI path.
     #[serde(rename = "agent_review")]
     AgentReview,
-    /// Inserted into CLI agent rich input.
-    #[serde(rename = "rich_input")]
-    RichInput,
 }
 
 /// Scope of a diff set attachment initiated from code review.

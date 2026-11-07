@@ -591,9 +591,6 @@ pub enum FeatureFlag {
     /// When disabled (the default), the terminal message bar is shown instead.
     AgentViewPromptChip,
 
-    /// Enables editing the agent input footer layout from the prompt context menu.
-    AgentToolbarEditor,
-
     /// Enables configuring header toolbar item order, side placement, and visibility.
     ConfigurableToolbar,
 
@@ -681,10 +678,6 @@ pub enum FeatureFlag {
 
     /// Enables attaching conversations as context in Agent Mode via the @ menu.
     ConversationsAsContext,
-
-    /// Enables the rich input editor for CLI agents (e.g., Claude Code).
-    /// Ctrl-G intercepts the keystroke and opens Warp's input editor instead of $EDITOR.
-    CLIAgentRichInput,
 
     /// Enables incremental (diff-based) buffer updates for auto-reload instead of full replace.
     IncrementalAutoReload,
@@ -796,9 +789,6 @@ pub enum FeatureFlag {
 
     /// When enabled, solo users (not on a team) can use BYO API keys.
     SoloUserByok,
-
-    /// Replaces the in-block warpification banner with a warpify footer.
-    WarpifyFooter,
 
     /// Enables conversation retrieval via the CLI (oz run conversation get, oz run get --conversation).
     ConversationApi,

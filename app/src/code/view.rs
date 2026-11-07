@@ -1369,9 +1369,7 @@ impl CodeView {
                 // Multi-line: send a line-range reference with format note.
                 build_selection_line_range_prompt(&file_path, start_line, end_line)
             };
-            if let Some(_routing) = terminal_view.update(ctx, |tv, ctx| {
-                tv.try_send_text_to_cli_agent_or_rich_input(prompt, ctx)
-            }) {
+            if terminal_view.update(ctx, |tv, ctx| tv.try_send_text_to_cli_agent(prompt, ctx)) {
                 return;
             }
         }

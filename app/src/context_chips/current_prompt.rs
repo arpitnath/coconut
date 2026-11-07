@@ -37,9 +37,7 @@ use crate::terminal::model::block::{Block, BlockMetadata};
 use crate::terminal::model::session::{ExecuteCommandOptions, Session, Sessions, SessionsEvent};
 use crate::terminal::model::terminal_model::TerminalModel;
 use crate::terminal::model_events::{ModelEvent, ModelEventDispatcher};
-use crate::terminal::session_settings::{
-    SessionSettings, SessionSettingsChangedEvent, ToolbarChipSelection,
-};
+use crate::terminal::session_settings::{SessionSettings, SessionSettingsChangedEvent};
 use crate::terminal::view::{ContextMenuAction, PromptPart, PromptPosition, TerminalAction};
 
 #[cfg(test)]
@@ -186,12 +184,11 @@ struct PromptContext {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ActiveChipSurfaces {
     prompt: bool,
-    cli_agent_footer: bool,
 }
 
 impl ActiveChipSurfaces {
     fn any(self) -> bool {
-        self.prompt || self.cli_agent_footer
+        self.prompt
     }
 }
 
@@ -283,22 +280,6 @@ impl CurrentPrompt {
     ) {
         self.terminal_view_id = Some(terminal_view_id);
 
-        ctx.subscribe_to_model(
-            &CLIAgentSessionsModel::handle(ctx),
-            move |me, _, event, ctx| {
-                if event.terminal_view_id() == terminal_view_id {
-                    me.update_states_with_new_context(ctx);
-                }
-            },
-        );
-        ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, event, ctx| {
-            if matches!(
-                event,
-                AISettingsChangedEvent::ShouldRenderCLIAgentToolbar { .. }
-            ) {
-                me.update_states_with_new_context(ctx);
-            }
-        });
         // A WeakViewHandle is used here to avoid leaking the terminal model
         let weak_editor_handle = editor.downgrade();
         ctx.subscribe_to_view(&editor, move |me, _, _, ctx| {
@@ -1111,17 +1092,8 @@ impl CurrentPrompt {
     fn active_surfaces(&self, ctx: &AppContext) -> ActiveChipSurfaces {
         let prompt = !*SessionSettings::as_ref(ctx).honor_ps1
             || InputSettings::as_ref(ctx).is_universal_developer_input_enabled(ctx);
-        let cli_agent_footer = self.terminal_view_id.is_some_and(|terminal_view_id| {
-            *AISettings::as_ref(ctx).should_render_cli_agent_footer
-                && CLIAgentSessionsModel::as_ref(ctx)
-                    .session(terminal_view_id)
-                    .is_some_and(|session| session.agent.supports_cli_agent_footer())
-        });
 
-        ActiveChipSurfaces {
-            prompt,
-            cli_agent_footer,
-        }
+        ActiveChipSurfaces { prompt }
     }
 
     fn chips_to_run_for_surfaces(
@@ -1129,29 +1101,11 @@ impl CurrentPrompt {
         surfaces: ActiveChipSurfaces,
         ctx: &AppContext,
     ) -> Vec<ContextChipKind> {
-        let mut chips = if surfaces.prompt {
+        if surfaces.prompt {
             self.configured_chips(ctx)
         } else {
             Vec::new()
-        };
-
-        let mut extend_unique = |new_chips: Vec<ContextChipKind>| {
-            for chip_kind in new_chips {
-                if !chips.contains(&chip_kind) {
-                    chips.push(chip_kind);
-                }
-            }
-        };
-
-        if surfaces.cli_agent_footer {
-            extend_unique(
-                SessionSettings::as_ref(ctx)
-                    .cli_agent_footer_chip_selection
-                    .all_chips(),
-            );
         }
-
-        chips
     }
     /// Chips whose values we should actively maintain in state.
     fn chips_to_run(&self, ctx: &AppContext) -> Vec<ContextChipKind> {
@@ -1232,10 +1186,6 @@ impl CurrentPrompt {
             // Re-resolve the default prompt's chip list (which gates the
             // PR chip on `is_suppressed()`) and re-run chips with the new
             // suppression state.
-            self.update_states_with_new_context(ctx);
-        }
-
-        if let SessionSettingsChangedEvent::CLIAgentToolbarChipSelectionSetting { .. } = event {
             self.update_states_with_new_context(ctx);
         }
     }
