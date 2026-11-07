@@ -230,7 +230,7 @@ use crate::terminal::cli_agent_sessions::listener::{CLIAgentSessionListener, is_
 #[cfg(not(target_family = "wasm"))]
 use crate::terminal::cli_agent_sessions::plugin_manager::{PluginModalKind, plugin_manager_for};
 use crate::terminal::cli_agent_sessions::{
-    CLIAgentInputState, CLIAgentSession, CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
+    CLIAgentSession, CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
     CLIAgentSessionsModelEvent,
 };
 use crate::terminal::color::List;
@@ -1434,18 +1434,6 @@ struct TerminalViewMouseStates {
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     show_in_file_explorer_tooltip: MouseStateHandle,
     jump_to_bottom_of_block_button: MouseStateHandle,
-}
-
-/// Where content was routed when sent to a CLI agent.
-/// Returned by [`TerminalView::try_send_text_to_cli_agent_or_rich_input`]
-/// so callers can report the correct telemetry destination without a
-/// separate read of the rich input state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CliAgentRouting {
-    /// Content was inserted into CLI agent rich input.
-    RichInput,
-    /// Content was written directly to the PTY.
-    Pty,
 }
 
 /// An enum representing the different states that a terminal view can be in,
@@ -2988,12 +2976,7 @@ impl TerminalView {
     pub fn attach_path_as_context(&mut self, path: &Path, ctx: &mut ViewContext<Self>) {
         let content = path.to_string_lossy().to_string();
 
-        // If a CLI agent is running, route the context to rich input when it is
-        // open, otherwise fall back to writing directly to the PTY.
-        if self
-            .try_send_text_to_cli_agent_or_rich_input(content.clone(), ctx)
-            .is_some()
-        {
+        if self.try_send_text_to_cli_agent(content.clone(), ctx) {
             return;
         }
 
@@ -3288,12 +3271,6 @@ impl TerminalView {
 
     pub fn input(&self) -> &ViewHandle<Input> {
         &self.input
-    }
-
-    fn can_attach_file(&self, app: &AppContext) -> bool {
-        CLIAgentSessionsModel::as_ref(app)
-            .session(self.view_id)
-            .is_some()
     }
 
     pub fn active_session(&self) -> &ModelHandle<ActiveSession> {
@@ -5488,12 +5465,9 @@ impl TerminalView {
                                                         status: CLIAgentSessionStatus::InProgress,
                                                         session_context:
                                                             CLIAgentSessionContext::default(),
-                                                        input_state: CLIAgentInputState::Closed,
-                                                        should_auto_toggle_input: false,
                                                         listener: None,
                                                         plugin_version: None,
                                                         remote_host,
-                                                        draft_text: None,
                                                         custom_command_prefix: None,
                                                         received_rich_notification: false,
                                                     },
@@ -6450,8 +6424,6 @@ impl TerminalView {
             CLIAgentSessionListener::new(view_id, agent, &model_events_handle, ctx)
         });
         let remote_host = self.active_session_remote_host(ctx);
-        let should_auto_toggle_input = agent.supports_cli_agent_footer()
-            && *AISettings::as_ref(ctx).auto_open_rich_input_on_cli_agent_start;
         // Seed context from the event that caused registration before the
         // listener subscribes to future events.
         CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, ctx| {
@@ -6463,7 +6435,6 @@ impl TerminalView {
                 notification.session_id.clone(),
                 notification.payload.plugin_version.clone(),
                 remote_host,
-                should_auto_toggle_input,
                 listener,
                 ctx,
             );
@@ -11242,62 +11213,36 @@ impl TerminalView {
             .map(|s| s.agent)
     }
 
-    /// Returns `true` if CLI agent rich input is currently open.
-    pub fn is_cli_agent_rich_input_open(&self, ctx: &AppContext) -> bool {
-        CLIAgentSessionsModel::as_ref(ctx).is_input_open(self.view_id)
-    }
-
-    /// Appends `text` to CLI agent rich input and focuses it.
-    fn append_to_rich_input(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
-        self.input.update(ctx, |input, ctx| {
-            input.append_to_buffer(text, ctx);
-        });
-        self.focus_input_box(ctx);
-    }
-
-    /// Sends `text` to the active CLI agent, routing to rich input when it is open
-    /// or directly to the PTY when it is closed.
-    ///
-    /// Returns `Some(CliAgentRouting)` indicating how the text was sent, or
-    /// `None` if no CLI agent is active.
-    pub fn try_send_text_to_cli_agent_or_rich_input(
-        &mut self,
-        text: String,
-        ctx: &mut ViewContext<Self>,
-    ) -> Option<CliAgentRouting> {
-        self.active_cli_agent(ctx)?;
-        if self.is_cli_agent_rich_input_open(ctx) {
-            self.append_to_rich_input(&text, ctx);
-            Some(CliAgentRouting::RichInput)
-        } else {
-            self.write_to_pty(text.into_bytes(), ctx);
-            self.focus_terminal(ctx);
-            Some(CliAgentRouting::Pty)
+    /// Writes `text` to the active CLI agent's PTY. Returns `false` if no CLI agent is active.
+    pub fn try_send_text_to_cli_agent(&mut self, text: String, ctx: &mut ViewContext<Self>) -> bool {
+        if self.active_cli_agent(ctx).is_none() {
+            return false;
         }
+        self.write_to_pty(text.into_bytes(), ctx);
+        self.focus_terminal(ctx);
+        true
     }
 
-    /// Sends code review comments to a running CLI agent, routing to the
-    /// rich input when it is open or directly to the PTY when closed.
-    pub fn send_review_to_cli_agent_or_rich_input(
+    /// Sends code review comments to a running CLI agent's PTY.
+    pub fn send_review_to_cli_agent(
         &mut self,
         review: &AgentReviewCommentBatch,
         ctx: &mut ViewContext<Self>,
     ) -> anyhow::Result<()> {
         let text = cli_agent::build_review_prompt(review);
-        self.try_send_text_to_cli_agent_or_rich_input(text, ctx);
+        self.try_send_text_to_cli_agent(text, ctx);
         Ok(())
     }
 
-    /// Sends diff file context hunks to a running CLI agent, routing to the
-    /// rich input when open or the PTY when closed.
+    /// Sends diff file context hunks to a running CLI agent's PTY.
     #[cfg(feature = "local_fs")]
-    pub fn send_diff_context_to_cli_agent_or_rich_input(
+    pub fn send_diff_context_to_cli_agent(
         &mut self,
         file_diffs: &HashMap<String, Vec<DiffSetHunk>>,
         ctx: &mut ViewContext<Self>,
-    ) -> Option<CliAgentRouting> {
+    ) -> bool {
         let text = cli_agent::build_diff_context_prompt(file_diffs);
-        self.try_send_text_to_cli_agent_or_rich_input(text, ctx)
+        self.try_send_text_to_cli_agent(text, ctx)
     }
 
     fn handle_theme_change(&mut self, ctx: &mut ViewContext<Self>) {
@@ -13502,11 +13447,9 @@ impl TypedActionView for TerminalView {
             | StartFileDropTarget
             | StopFileDropTarget
             | RunNativeShellCompletions { .. }
-            | AttachFile
             | ToggleCodeReviewPane { .. }
             | AddProjectAtCurrentDirectory
             | DismissCodeToolbeltTooltip
-            | ToggleCLIAgentRichInput
             | ToggleSessionRecording
             | Osc52AllowBlockedClipboardOperation => Empty,
         }

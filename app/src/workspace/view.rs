@@ -2376,7 +2376,6 @@ impl Workspace {
             CLIAgentSessionsModelEvent::SessionUpdated { .. } => {
                 self.workspace_contains_terminal_view(event.terminal_view_id(), ctx)
             }
-            CLIAgentSessionsModelEvent::InputSessionChanged { .. } => false,
         };
         if notify {
             ctx.notify();

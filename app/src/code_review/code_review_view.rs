@@ -5505,9 +5505,7 @@ impl CodeReviewView {
                 // Multi-line: send a line-range reference with format note.
                 build_selection_line_range_prompt(&file_path, start_line, end_line)
             };
-            if let Some(_routing) = terminal_view.update(ctx, |tv, ctx| {
-                tv.try_send_text_to_cli_agent_or_rich_input(prompt, ctx)
-            }) {
+            if terminal_view.update(ctx, |tv, ctx| tv.try_send_text_to_cli_agent(prompt, ctx)) {
                 return;
             }
 
@@ -5584,7 +5582,7 @@ impl CodeReviewView {
                     let file_diffs =
                         convert_file_diffs_to_diffset_hunks(files_to_process.into_iter());
                     terminal_view.update(ctx, |tv, ctx| {
-                        tv.send_diff_context_to_cli_agent_or_rich_input(&file_diffs, ctx)
+                        tv.send_diff_context_to_cli_agent(&file_diffs, ctx)
                     });
                 }
             }
