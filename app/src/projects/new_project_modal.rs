@@ -16,7 +16,6 @@ use super::config::{ProjectConfig, Role, slugify};
 use super::{ProjectId, ProjectsModel};
 use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::appearance::Appearance;
-use crate::workspace::WorkspaceAction;
 use crate::editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions};
 use crate::tab_configs::repo_picker::{RepoPicker, RepoPickerEvent};
 use crate::ui_components::blended_colors;
@@ -28,14 +27,11 @@ const HORIZONTAL_PADDING: f32 = 24.;
 /// Body of the "New project" modal: name, roots and role.
 pub struct NewProjectModal {
     name_editor: ViewHandle<EditorView>,
-    /// A pull request to review; shown for the review role and opened as a review instead of a
-    /// project when filled.
-    pr_editor: ViewHandle<EditorView>,
     repo_picker: ViewHandle<RepoPicker>,
     primary_root: Option<PathBuf>,
     extra_roots: Vec<PathBuf>,
     role: Role,
-    role_mouse_states: [MouseStateHandle; 3],
+    role_mouse_states: [MouseStateHandle; 2],
     add_root_mouse_state: MouseStateHandle,
     cancel_mouse_state: MouseStateHandle,
     create_mouse_state: MouseStateHandle,
@@ -69,20 +65,8 @@ impl NewProjectModal {
             EditorEvent::Edited(_) => ctx.notify(),
             _ => {}
         });
-        let pr_editor = ctx.add_typed_action_view(|ctx| {
-            let mut editor = EditorView::single_line(SingleLineEditorOptions::default(), ctx);
-            editor.set_placeholder_text("https://github.com/owner/repo/pull/123", ctx);
-            editor
-        });
-        ctx.subscribe_to_view(&pr_editor, |me, _, event, ctx| match event {
-            EditorEvent::Enter => me.create(ctx),
-            EditorEvent::Escape => ctx.emit(NewProjectModalEvent::Close),
-            EditorEvent::Edited(_) => ctx.notify(),
-            _ => {}
-        });
         Self {
             name_editor,
-            pr_editor,
             repo_picker: Self::build_repo_picker(None, ctx),
             primary_root: None,
             extra_roots: Vec::new(),
@@ -112,9 +96,6 @@ impl NewProjectModal {
         self.role = Role::default();
         self.primary_root = None;
         self.name_editor.update(ctx, |editor, ctx| {
-            editor.clear_buffer_and_reset_undo_stack(ctx)
-        });
-        self.pr_editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx)
         });
         let default = cwd.as_ref().map(|path| path.to_string_lossy().into_owned());
@@ -170,18 +151,7 @@ impl NewProjectModal {
             .to_string()
     }
 
-    fn pr_url(&self, app: &AppContext) -> Option<String> {
-        if self.role != Role::Review {
-            return None;
-        }
-        let url = self.pr_editor.as_ref(app).buffer_text(app).trim().to_string();
-        (!url.is_empty()).then_some(url)
-    }
-
     fn validation_error(&self, app: &AppContext) -> Option<String> {
-        if self.pr_url(app).is_some() {
-            return None;
-        }
         let config_dir = ProjectsModel::config_dir(app);
         let projects = ProjectsModel::as_ref(app);
         validation_error(&self.name(app), self.primary_root.as_deref(), |slug| {
@@ -203,11 +173,6 @@ impl NewProjectModal {
     }
 
     fn create(&mut self, ctx: &mut ViewContext<Self>) {
-        if let Some(url) = self.pr_url(ctx) {
-            ctx.dispatch_typed_action(&WorkspaceAction::OpenReview(url));
-            ctx.emit(NewProjectModalEvent::Close);
-            return;
-        }
         if let Some(config) = self.config(ctx) {
             ctx.emit(NewProjectModalEvent::Create(config));
         }
@@ -231,7 +196,7 @@ impl NewProjectModal {
     fn render_roles(&self, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
         let mut row = Flex::row().with_spacing(8.);
-        for (role, mouse_state) in Role::ALL.into_iter().zip(&self.role_mouse_states) {
+        for (role, mouse_state) in Role::PICKABLE.into_iter().zip(&self.role_mouse_states) {
             let selected = role == self.role;
             let (text_color, border_color) = if selected {
                 (
@@ -354,20 +319,16 @@ impl View for NewProjectModal {
 
         let mut body = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        // A review takes its name and checkout from the pull request.
-        let project_fields = self.role != Role::Review;
-        if project_fields {
-            body.add_child(Self::label("Name", appearance));
-            body.add_child(ChildView::new(&self.name_editor).finish());
-            body.add_child(
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(Self::label("Name", appearance))
+            .with_child(ChildView::new(&self.name_editor).finish())
+            .with_child(
                 Container::new(Self::label("Roots", appearance))
                     .with_margin_top(SECTION_GAP)
                     .finish(),
-            );
-            body.add_child(ChildView::new(&self.repo_picker).finish());
-        }
-        for root in self.extra_roots.iter().filter(|_| project_fields) {
+            )
+            .with_child(ChildView::new(&self.repo_picker).finish());
+        for root in &self.extra_roots {
             body.add_child(
                 Container::new(
                     Text::new_inline(
@@ -382,32 +343,22 @@ impl View for NewProjectModal {
                 .finish(),
             );
         }
-        if project_fields {
-            body.add_child(
-                Container::new(self.text_button(
-                    "+ Add root",
-                    self.add_root_mouse_state.clone(),
-                    Some(NewProjectModalAction::AddRoot),
-                    appearance,
-                ))
-                .with_margin_top(LABEL_GAP)
-                .finish(),
-            );
-        }
+        body.add_child(
+            Container::new(self.text_button(
+                "+ Add root",
+                self.add_root_mouse_state.clone(),
+                Some(NewProjectModalAction::AddRoot),
+                appearance,
+            ))
+            .with_margin_top(LABEL_GAP)
+            .finish(),
+        );
         body.add_child(
             Container::new(Self::label("Role", appearance))
-                .with_margin_top(if project_fields { SECTION_GAP } else { 0. })
+                .with_margin_top(SECTION_GAP)
                 .finish(),
         );
         body.add_child(self.render_roles(appearance));
-        if self.role == Role::Review {
-            body.add_child(
-                Container::new(Self::label("Pull request to review", appearance))
-                    .with_margin_top(SECTION_GAP)
-                    .finish(),
-            );
-            body.add_child(ChildView::new(&self.pr_editor).finish());
-        }
         if let Some(error) = self.validation_error(app) {
             body.add_child(
                 Container::new(
