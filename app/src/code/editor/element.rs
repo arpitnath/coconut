@@ -1261,15 +1261,18 @@ impl<V: EditorView> EditorWrapper<V> {
                 line_range: range.clone(),
             },
         });
-        let revert = HunkControl {
-            label: "Revert",
-            mouse_state: self.state_handle.revert_mouse_state.clone(),
-            action: CodeEditorViewAction::RevertDiffHunk {
-                line_range: range.clone(),
-            },
-        };
+        let revert = self
+            .revert_hunk_button
+            .is_some_and(|button| button.is_enabled())
+            .then(|| HunkControl {
+                label: "Revert",
+                mouse_state: self.state_handle.revert_mouse_state.clone(),
+                action: CodeEditorViewAction::RevertDiffHunk {
+                    line_range: range.clone(),
+                },
+            });
         hunk_controls::render(
-            stage.into_iter().chain([revert]).collect(),
+            stage.into_iter().chain(revert).collect(),
             line_height,
             appearance,
         )

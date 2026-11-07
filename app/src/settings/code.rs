@@ -221,6 +221,16 @@ define_settings_group!(CodeSettings, settings: [
         toml_path: "code.editor.show_blame_gutter",
         description: "Whether the code editor shows who last changed each line in a column of the gutter.",
     },
+    skip_discard_confirm: SkipDiscardConfirm {
+        type: bool,
+        default: false,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.skip_discard_confirm",
+        description: "Whether discarding tracked changes from the Changes list skips the confirmation dialog.",
+    },
     find_regex: FindRegex {
         type: bool,
         default: false,

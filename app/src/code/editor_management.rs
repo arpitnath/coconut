@@ -110,7 +110,7 @@ impl DiffKind {
     pub fn title_suffix(self) -> String {
         match self {
             Self::WorkingTree => "Working Tree".to_string(),
-            Self::Index => "Index".to_string(),
+            Self::Index => "Staged".to_string(),
             Self::Commit(sha) => sha.short(),
         }
     }

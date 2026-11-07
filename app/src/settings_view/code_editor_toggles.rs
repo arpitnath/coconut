@@ -19,6 +19,7 @@ pub enum CodeEditorToggle {
     StickyScroll,
     SideBySideDiff,
     BlameGutter,
+    SkipDiscardConfirm,
 }
 
 impl CodeEditorToggle {
@@ -33,6 +34,7 @@ impl CodeEditorToggle {
             Self::StickyScroll => "sticky scroll",
             Self::SideBySideDiff => "side by side diff",
             Self::BlameGutter => "git blame gutter",
+            Self::SkipDiscardConfirm => "skipping the discard confirmation",
         }
     }
 
@@ -46,6 +48,7 @@ impl CodeEditorToggle {
             Self::StickyScroll => "Sticky scroll",
             Self::SideBySideDiff => "Side by side diff",
             Self::BlameGutter => "Show git blame gutter",
+            Self::SkipDiscardConfirm => "Don't confirm discarding changes",
         }
     }
 
@@ -75,6 +78,9 @@ impl CodeEditorToggle {
             Self::BlameGutter => {
                 "Adds a column to the left of the line numbers with who last changed each line and when, fading with age."
             }
+            Self::SkipDiscardConfirm => {
+                "Discards tracked changes from the Changes list right away. Deleting untracked files always asks."
+            }
         }
     }
 
@@ -88,6 +94,7 @@ impl CodeEditorToggle {
             Self::StickyScroll => "sticky scroll header pinned function class scope editor",
             Self::SideBySideDiff => "side by side split inline diff changes git editor",
             Self::BlameGutter => "git blame gutter annotate author commit age history editor",
+            Self::SkipDiscardConfirm => "discard confirm dialog ask skip changes git editor",
         }
     }
 
@@ -102,6 +109,7 @@ impl CodeEditorToggle {
             Self::StickyScroll => flags::STICKY_SCROLL,
             Self::SideBySideDiff => flags::SIDE_BY_SIDE_DIFF,
             Self::BlameGutter => flags::SHOW_BLAME_GUTTER,
+            Self::SkipDiscardConfirm => flags::SKIP_DISCARD_CONFIRM,
         }
     }
 
@@ -115,6 +123,7 @@ impl CodeEditorToggle {
             Self::StickyScroll => *settings.sticky_scroll,
             Self::SideBySideDiff => *settings.side_by_side_diff,
             Self::BlameGutter => *settings.show_blame_gutter,
+            Self::SkipDiscardConfirm => *settings.skip_discard_confirm,
         }
     }
 
@@ -149,6 +158,9 @@ impl CodeEditorToggle {
             }
             Self::BlameGutter => {
                 report_if_error!(settings.show_blame_gutter.toggle_and_save_value(ctx))
+            }
+            Self::SkipDiscardConfirm => {
+                report_if_error!(settings.skip_discard_confirm.toggle_and_save_value(ctx))
             }
         }
     }

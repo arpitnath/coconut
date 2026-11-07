@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use pathfinder_color::ColorU;
+use settings::Setting as _;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::AnsiColorIdentifier;
@@ -13,24 +14,31 @@ use warpui::elements::{
     ParentElement, ParentOffsetBounds, Radius, ScrollbarWidth, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::keymap::{self, FixedBinding};
+use warpui::keymap::macros::*;
 use warpui::modals::{AlertDialogWithCallbacks, ModalButton};
 use warpui::platform::Cursor;
 use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
-    AppContext, Element, Entity, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
+    AppContext, BlurContext, Element, Entity, FocusContext, ModelHandle, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
 };
 
 use crate::appearance::Appearance;
 use crate::code::editor_management::DiffKind;
+use crate::code::active_file::ActiveFileModel;
 use crate::code::edit_log::EditNotifier;
 use crate::code::git_stage::{self, Discard};
 use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
-use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
+use crate::editor::{
+    EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent, TextOptions,
+};
 use crate::view_components::action_button::{ActionButton, AdjoinedSide, PrimaryTheme};
+use crate::settings::CodeSettings;
 use crate::workspace::Workspace;
+use warp_errors::report_if_error;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusModel};
 use crate::ui_components::item_highlight::ItemHighlightState;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
@@ -43,8 +51,8 @@ const ICON_SIZE: f32 = 16.;
 const BUTTON_ICON_SIZE: f32 = 14.;
 const BADGE_FONT_SIZE: f32 = 11.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
     Conflicts,
     Staged,
     Changes,
@@ -67,6 +75,41 @@ impl Group {
             Group::Untracked => "Untracked",
         }
     }
+
+    fn diff_kind(self) -> DiffKind {
+        match self {
+            Group::Staged => DiffKind::Index,
+            Group::Conflicts | Group::Changes | Group::Untracked => DiffKind::WorkingTree,
+        }
+    }
+
+    fn discard(self) -> Discard {
+        match self {
+            Group::Staged => Discard::All,
+            Group::Untracked => Discard::Untracked,
+            Group::Conflicts | Group::Changes => Discard::WorkingTree,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    root: PathBuf,
+    group: Group,
+    path: PathBuf,
+}
+
+pub fn init(app: &mut AppContext) {
+    let list = id!("ChangesList");
+    app.register_fixed_bindings([
+        FixedBinding::new("up", ChangesAction::SelectPrevious, list.clone()),
+        FixedBinding::new("down", ChangesAction::SelectNext, list.clone()),
+        FixedBinding::new("enter", ChangesAction::OpenSelected, list.clone()),
+        FixedBinding::new("space", ChangesAction::StageSelected, list.clone()),
+        FixedBinding::new("backspace", ChangesAction::DiscardSelected, list.clone()),
+        FixedBinding::new("delete", ChangesAction::DiscardSelected, list.clone()),
+        FixedBinding::new("cmd-enter", ChangesAction::OpenSelectedFile, list),
+    ]);
 }
 
 struct ChangeRow {
@@ -108,7 +151,6 @@ impl RootChanges {
 
 #[derive(Clone, Debug)]
 pub enum ChangesAction {
-    Open(PathBuf, DiffKind),
     OpenFile(PathBuf),
     Stage {
         root: PathBuf,
@@ -134,6 +176,13 @@ pub enum ChangesAction {
         push: bool,
     },
     TogglePushMenu,
+    RowClicked(Selection),
+    SelectPrevious,
+    SelectNext,
+    OpenSelected,
+    StageSelected,
+    DiscardSelected,
+    OpenSelectedFile,
 }
 
 pub enum ChangesEvent {
@@ -145,7 +194,11 @@ pub enum ChangesEvent {
 pub struct ChangesView {
     roots: Vec<PathBuf>,
     models: Vec<ModelHandle<GitRepoStatusModel>>,
+    active_file_model: Option<ModelHandle<ActiveFileModel>>,
     sections: Vec<RootChanges>,
+    selected: Option<Selection>,
+    selected_index: usize,
+    list_focused: bool,
     generation: u64,
     scroll_state: ClippedScrollStateHandle,
     message_editor: ViewHandle<EditorView>,
@@ -172,6 +225,10 @@ impl ChangesView {
                 single_line: false,
                 autogrow: true,
                 soft_wrap: true,
+                enter_settings: EnterSettings {
+                    enter: EnterAction::InsertNewLineIfMultiLine,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut editor = EditorView::new(options, ctx);
@@ -181,6 +238,7 @@ impl ChangesView {
         ctx.subscribe_to_view(&message_editor, |me, _, event, ctx| match event {
             EditorEvent::Edited(_) => me.update_buttons(ctx),
             EditorEvent::CmdEnter => me.commit(false, ctx),
+            EditorEvent::Escape => ctx.focus_self(),
             _ => {}
         });
         let commit_button = ctx.add_typed_action_view(|_| {
@@ -198,7 +256,11 @@ impl ChangesView {
         let mut view = Self {
             roots: Vec::new(),
             models: Vec::new(),
+            active_file_model: None,
             sections: Vec::new(),
+            selected: None,
+            selected_index: 0,
+            list_focused: false,
             generation: 0,
             scroll_state: Default::default(),
             message_editor,
@@ -271,9 +333,34 @@ impl ChangesView {
         ctx.notify();
     }
 
+    pub fn set_active_file_model(
+        &mut self,
+        model: ModelHandle<ActiveFileModel>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.active_file_model.as_ref().map(|m| m.id()) == Some(model.id()) {
+            return;
+        }
+        ctx.subscribe_to_model(&model, |_, _, _, ctx| ctx.notify());
+        self.active_file_model = Some(model);
+        ctx.notify();
+    }
+
+    /// The section holding the active editor's file, else the first.
+    fn commit_section(&self, app: &AppContext) -> Option<&RootChanges> {
+        let roots: Vec<PathBuf> = self.sections.iter().map(|s| s.root.clone()).collect();
+        let index = self
+            .active_file_model
+            .as_ref()
+            .and_then(|model| model.as_ref(app).active_file()?.to_local_path())
+            .and_then(|path| root_for_path(&roots, path))
+            .unwrap_or(0);
+        self.sections.get(index)
+    }
+
     fn commit(&mut self, push: bool, ctx: &mut ViewContext<Self>) {
         let message = self.message_editor.as_ref(ctx).buffer_text(ctx);
-        let Some(root) = self.sections.first().map(|section| section.root.clone()) else {
+        let Some(root) = self.commit_section(ctx).map(|section| section.root.clone()) else {
             return;
         };
         if message.trim().is_empty() || self.running.is_some() {
@@ -354,10 +441,74 @@ impl ChangesView {
                     return;
                 }
                 me.sections = sections;
+                me.revalidate_selection();
                 ctx.emit(ChangesEvent::CountChanged);
                 ctx.notify();
             },
         );
+    }
+
+    fn flat_rows(&self) -> Vec<Selection> {
+        let mut flat = Vec::new();
+        for section in &self.sections {
+            for group in Group::ALL {
+                for row in section.rows(group) {
+                    flat.push(Selection {
+                        root: section.root.clone(),
+                        group,
+                        path: row.path.clone(),
+                    });
+                }
+            }
+        }
+        flat
+    }
+
+    /// Keeps the highlight at the same position when its row moves to another group or goes away.
+    fn revalidate_selection(&mut self) {
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let flat = self.flat_rows();
+        if let Some(index) = flat.iter().position(|row| row == selected) {
+            self.selected_index = index;
+        } else {
+            self.selected_index = self.selected_index.min(flat.len().saturating_sub(1));
+            self.selected = flat.get(self.selected_index).cloned();
+        }
+    }
+
+    fn select(&mut self, selection: Selection, ctx: &mut ViewContext<Self>) {
+        self.selected_index = self
+            .flat_rows()
+            .iter()
+            .position(|row| *row == selection)
+            .unwrap_or_default();
+        self.selected = Some(selection);
+        ctx.notify();
+    }
+
+    fn move_selection(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let flat = self.flat_rows();
+        let Some(last) = flat.len().checked_sub(1) else {
+            return;
+        };
+        let index = match (&self.selected, forward) {
+            (None, true) => 0,
+            (None, false) => last,
+            (Some(_), true) => (self.selected_index + 1).min(last),
+            (Some(_), false) => self.selected_index.saturating_sub(1),
+        };
+        self.select(flat[index].clone(), ctx);
+    }
+
+    fn open_selection(selection: &Selection, ctx: &mut ViewContext<Self>) {
+        let path = selection.path.clone();
+        if selection.group == Group::Conflicts {
+            ctx.emit(ChangesEvent::OpenFile(path));
+        } else {
+            ctx.emit(ChangesEvent::OpenDiff(path, selection.group.diff_kind()));
+        }
     }
 
     fn render_group_header(
@@ -451,13 +602,14 @@ impl ChangesView {
         row: &ChangeRow,
         group: Group,
         root: &Path,
+        selected: bool,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let kind = match group {
-            Group::Staged => DiffKind::Index,
-            Group::Conflicts | Group::Changes | Group::Untracked => DiffKind::WorkingTree,
+        let clicked = Selection {
+            root: root.to_path_buf(),
+            group,
+            path: row.path.clone(),
         };
-        let click_path = row.path.clone();
         let letter = row.letter;
         let name = row.name.clone();
         let parent = row.parent.clone();
@@ -468,7 +620,7 @@ impl ChangesView {
             .display()
             .to_string();
         Hoverable::new(row.mouse_state.clone(), move |mouse_state| {
-            let highlight = ItemHighlightState::new(false, mouse_state);
+            let highlight = ItemHighlightState::new(selected, mouse_state);
             let color = highlight.text_and_icon_color(appearance);
             let dim = appearance.theme().disabled_ui_text_color();
 
@@ -513,11 +665,7 @@ impl ChangesView {
                 .with_child(Expanded::new(1., Clipped::new(label.finish()).finish()).finish());
             if mouse_state.is_hovered() {
                 let unstage = group == Group::Staged;
-                let discard = match group {
-                    Group::Staged => Discard::All,
-                    Group::Untracked => Discard::Untracked,
-                    Group::Conflicts | Group::Changes => Discard::WorkingTree,
-                };
+                let discard = group.discard();
                 let open = (Icon::File, ChangesAction::OpenFile(row.path.clone()));
                 let discard_button = (
                     Icon::ReverseLeft,
@@ -604,12 +752,7 @@ impl ChangesView {
         .with_defer_events_to_children()
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| {
-            let action = if group == Group::Conflicts {
-                ChangesAction::OpenFile(click_path.clone())
-            } else {
-                ChangesAction::Open(click_path.clone(), kind)
-            };
-            ctx.dispatch_typed_action(action);
+            ctx.dispatch_typed_action(ChangesAction::RowClicked(clicked.clone()))
         })
         .finish()
     }
@@ -618,6 +761,28 @@ impl ChangesView {
 impl View for ChangesView {
     fn ui_name() -> &'static str {
         "ChangesView"
+    }
+
+    fn keymap_context(&self, _: &AppContext) -> keymap::Context {
+        let mut context = Self::default_keymap_context();
+        if self.list_focused {
+            context.set.insert("ChangesList");
+        }
+        context
+    }
+
+    fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
+        if focus_ctx.is_self_focused() {
+            self.list_focused = true;
+            ctx.notify();
+        }
+    }
+
+    fn on_blur(&mut self, blur_ctx: &BlurContext, ctx: &mut ViewContext<Self>) {
+        if blur_ctx.is_self_blurred() {
+            self.list_focused = false;
+            ctx.notify();
+        }
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
@@ -631,14 +796,9 @@ impl View for ChangesView {
                 continue;
             }
             if multi_root {
-                let name = section
-                    .root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| section.root.display().to_string());
                 column.add_child(
                     Container::new(
-                        Text::new_inline(name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+                        Text::new_inline(root_name(&section.root),appearance.ui_font_family(), ITEM_FONT_SIZE)
                             .with_color(theme.foreground().into())
                             .with_style(Properties::default().weight(Weight::Bold))
                             .finish(),
@@ -655,14 +815,25 @@ impl View for ChangesView {
                 }
                 column.add_child(Self::render_group_header(group, section, appearance));
                 for row in rows {
-                    column.add_child(Self::render_row(row, group, &section.root, appearance));
+                    let selected = self.selected.as_ref().is_some_and(|s| {
+                        s.group == group && s.root == section.root && s.path == row.path
+                    });
+                    column.add_child(Self::render_row(
+                        row,
+                        group,
+                        &section.root,
+                        selected,
+                        appearance,
+                    ));
                 }
             }
         }
 
-        let Some(first) = self.sections.first() else {
+        let Some(target) = self.commit_section(app) else {
             return Empty::new().finish();
         };
+        let root_name = multi_root.then(|| root_name(&target.root));
+        let branch = target.branch.as_deref();
 
         let body = if self.total_count() == 0 {
             Align::new(
@@ -688,7 +859,7 @@ impl View for ChangesView {
         Container::new(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                .with_child(self.render_commit_box(first.branch.as_deref(), app))
+                .with_child(self.render_commit_box(branch, root_name, app))
                 .with_child(Expanded::new(1., body).finish())
                 .finish(),
         )
@@ -699,7 +870,12 @@ impl View for ChangesView {
 }
 
 impl ChangesView {
-    fn render_commit_box(&self, branch: Option<&str>, app: &AppContext) -> Box<dyn Element> {
+    fn render_commit_box(
+        &self,
+        branch: Option<&str>,
+        root_name: Option<String>,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let dim = theme.disabled_ui_text_color();
@@ -751,7 +927,10 @@ impl ChangesView {
                         )
                         .with_child(
                             Text::new_inline(
-                                branch.to_string(),
+                                match root_name {
+                                    Some(name) => format!("{branch} \u{b7} {name}"),
+                                    None => branch.to_string(),
+                                },
                                 appearance.ui_font_family(),
                                 BADGE_FONT_SIZE,
                             )
@@ -813,12 +992,45 @@ impl TypedActionView for ChangesView {
         self.error = None;
         match action {
             ChangesAction::Commit { push } => self.commit(*push, ctx),
+            ChangesAction::RowClicked(selection) => {
+                ctx.focus_self();
+                self.select(selection.clone(), ctx);
+                Self::open_selection(selection, ctx);
+            }
+            ChangesAction::SelectPrevious => self.move_selection(false, ctx),
+            ChangesAction::SelectNext => self.move_selection(true, ctx),
+            ChangesAction::OpenSelected => {
+                if let Some(selection) = self.selected.clone() {
+                    Self::open_selection(&selection, ctx);
+                }
+            }
+            ChangesAction::OpenSelectedFile => {
+                if let Some(selection) = &self.selected {
+                    ctx.emit(ChangesEvent::OpenFile(selection.path.clone()));
+                }
+            }
+            ChangesAction::StageSelected => {
+                if let Some(Selection { root, group, path }) = self.selected.clone() {
+                    self.handle_action(
+                        &ChangesAction::Stage {
+                            root,
+                            path,
+                            unstage: group == Group::Staged,
+                        },
+                        ctx,
+                    );
+                }
+            }
+            ChangesAction::DiscardSelected => {
+                if let Some(Selection { root, group, path }) = self.selected.clone()
+                    && group != Group::Conflicts
+                {
+                    self.confirm_discard(root, vec![path], group.discard(), ctx);
+                }
+            }
             ChangesAction::TogglePushMenu => {
                 self.push_menu_open = !self.push_menu_open;
                 ctx.notify();
-            }
-            ChangesAction::Open(path, kind) => {
-                ctx.emit(ChangesEvent::OpenDiff(path.clone(), *kind))
             }
             ChangesAction::OpenFile(path) => ctx.emit(ChangesEvent::OpenFile(path.clone())),
             ChangesAction::Stage {
@@ -873,6 +1085,24 @@ impl ChangesView {
         });
     }
 
+    fn run_discard(
+        &mut self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+        discard: Discard,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.run_git(
+            async move {
+                for path in &paths {
+                    git_stage::discard_file(&root, path, discard).await?;
+                }
+                Ok(())
+            },
+            ctx,
+        );
+    }
+
     fn confirm_discard(
         &mut self,
         root: PathBuf,
@@ -880,6 +1110,10 @@ impl ChangesView {
         discard: Discard,
         ctx: &mut ViewContext<Self>,
     ) {
+        if discard != Discard::Untracked && *CodeSettings::as_ref(ctx).skip_discard_confirm {
+            self.run_discard(root, paths, discard, ctx);
+            return;
+        }
         let name = match paths.as_slice() {
             [path] => path
                 .file_name()
@@ -894,17 +1128,7 @@ impl ChangesView {
         let handle = ctx.handle();
         let confirm = ModalButton::for_app("Discard", move |app| {
             if let Some(view) = handle.upgrade(app) {
-                view.update(app, |view, ctx| {
-                    view.run_git(
-                        async move {
-                            for path in &paths {
-                                git_stage::discard_file(&root, path, discard).await?;
-                            }
-                            Ok(())
-                        },
-                        ctx,
-                    )
-                });
+                view.update(app, |view, ctx| view.run_discard(root, paths, discard, ctx));
             }
         });
         let cancel = ModalButton::for_app("Cancel", |_| {});
@@ -912,7 +1136,13 @@ impl ChangesView {
             message,
             "This can't be undone.",
             vec![confirm, cancel],
-            |_| {},
+            move |app| {
+                if discard != Discard::Untracked {
+                    CodeSettings::handle(app).update(app, |settings, ctx| {
+                        report_if_error!(settings.skip_discard_confirm.set_value(true, ctx))
+                    });
+                }
+            },
         );
         if cfg!(target_os = "macos") {
             AppContext::show_native_platform_modal(ctx, dialog);
@@ -955,6 +1185,12 @@ fn render_row_button(
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()
+}
+
+fn root_name(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| root.display().to_string())
 }
 
 /// VS Code's colours for the status letters.
