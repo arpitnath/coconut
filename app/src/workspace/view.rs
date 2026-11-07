@@ -13421,7 +13421,20 @@ impl Workspace {
                     self.render_left_toggle_button(appearance, ctx)
                 }
             }
-            HeaderToolbarItemKind::CodeReview => self.render_right_panel_button(appearance, ctx),
+            HeaderToolbarItemKind::CodeReview => {
+                let in_review_group = self
+                    .tabs
+                    .get(self.active_tab_index)
+                    .and_then(|tab| tab.group_id)
+                    .and_then(|id| self.tab_groups.get(&id))
+                    .and_then(|group| group.project.as_ref())
+                    .and_then(|project| crate::projects::ProjectsModel::as_ref(ctx).get(project))
+                    .is_some_and(|config| config.is_review());
+                if in_review_group {
+                    return None;
+                }
+                self.render_right_panel_button(appearance, ctx)
+            }
             HeaderToolbarItemKind::NotificationsMailbox => {
                 self.render_notifications_mailbox_button(appearance, ctx)
             }
