@@ -48,12 +48,6 @@ pub enum LocalCodeEditorEvent {
         selected_text: String,
     },
     #[allow(dead_code)]
-    AskDoubt {
-        start: u32,
-        end: u32,
-        selected_text: String,
-    },
-    #[allow(dead_code)]
     DiscardUnsavedChanges { path: PathBuf },
     #[allow(dead_code)]
     CommentSaved { comment: EditorReviewComment },
@@ -87,8 +81,6 @@ impl LocalCodeEditorView {
     pub fn with_selection_as_context(self, _terminal_target_fn: Box<TerminalTargetFn>) -> Self {
         self
     }
-
-    pub fn enable_ask_doubt(&mut self) {}
 
     pub fn enable_hover_intel(
         &mut self,

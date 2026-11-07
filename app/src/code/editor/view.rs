@@ -56,7 +56,7 @@ use warpui::prelude::RectF;
 use warpui::text::point::Point;
 use warpui::units::Pixels;
 use warpui::{
-    AppContext, BlurContext, CursorInfo, Element, Entity, FocusContext, ModelHandle,
+    AppContext, BlurContext, CursorInfo, Element, Entity, EntityId, FocusContext, ModelHandle,
     SingletonEntity, View, ViewContext, ViewHandle, WeakViewHandle, WindowId,
 };
 
@@ -88,6 +88,7 @@ use crate::code::{
     ShowFindReferencesCardProvider,
 };
 use crate::code_review::comments::{CommentId, CommentOrigin};
+use crate::code_review::pr_entry::EntryTarget;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
@@ -315,6 +316,7 @@ pub struct CodeEditorView {
     // Track the most recent Vim search direction to determine how to cycle (n/N) thereafter.
     last_search_direction: Direction,
     active_comment_editor: ViewHandle<CommentEditor>,
+    entry_target: Option<ViewHandle<EntryTarget>>,
     /// TODO: maybe turn into a map for fast UUID or range lookup
     comment_locations: Vec<SavedComment>,
     /// Save position of the comment button rendered within this code editor view.
@@ -483,6 +485,7 @@ impl CodeEditorView {
             vim_model,
             last_search_direction: Direction::Forward,
             active_comment_editor: comment_editor,
+            entry_target: None,
             comment_save_position_id: format!("code_editor_comment_{}", ctx.view_id()),
             show_comment_editor_provider: render_options.show_comment_editor_provider,
             find_references_save_position_id: format!(
@@ -529,6 +532,23 @@ impl CodeEditorView {
     /// Hides the hunk "Revert" control while keeping the others.
     pub fn hide_revert_diff_hunk_button(&mut self) {
         self.display_options.revert_diff_hunk = Some(RevertHunkButton::new(false));
+    }
+
+    /// Gives new comment boxes a target row, and lets shift-click on another line's "+" stretch
+    /// the open box over a range.
+    pub fn set_entry_target(
+        &mut self,
+        target: ViewHandle<EntryTarget>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.active_comment_editor.update(ctx, |editor, ctx| {
+            editor.set_entry_target(target.clone(), ctx)
+        });
+        self.entry_target = Some(target);
+    }
+
+    pub fn comment_editor_id(&self) -> EntityId {
+        self.active_comment_editor.id()
     }
 
     /// Enables the "comment" button on diff hunks. Only enable this for code review views.
@@ -2854,6 +2874,9 @@ impl CodeEditorView {
             return;
         }
 
+        if let Some(target) = &self.entry_target {
+            target.update(ctx, |target, ctx| target.detach(ctx));
+        }
         self.active_comment_editor
             .update(ctx, |comment_editor, ctx| {
                 comment_editor.reopen_saved_comment(
@@ -2993,6 +3016,9 @@ impl View for CodeEditorView {
         // Check if there's an open comment in the model and set the comment box
         if let PendingComment::Open { line, .. } = pending_comment {
             code_editor.set_comment_box(line.clone(), app);
+        }
+        if self.entry_target.is_some() {
+            code_editor.extend_comment_ranges();
         }
 
         // Set find references anchor if there's an active request

@@ -605,7 +605,7 @@ impl CodeView {
             LocalCodeEditorEvent::DiffStatusUpdated => ctx.notify(),
             LocalCodeEditorEvent::DiffAccepted | LocalCodeEditorEvent::DiffRejected => (),
             LocalCodeEditorEvent::UserEdited => (),
-            LocalCodeEditorEvent::VimMinimizeRequested | LocalCodeEditorEvent::AskDoubt { .. } => (),
+            LocalCodeEditorEvent::VimMinimizeRequested => (),
             LocalCodeEditorEvent::ViewportUpdated => (),
             LocalCodeEditorEvent::LayoutInvalidated => (),
             #[cfg(not(target_family = "wasm"))]

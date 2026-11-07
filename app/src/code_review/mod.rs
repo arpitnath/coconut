@@ -13,6 +13,7 @@ pub mod git_repo_model;
 mod git_repo_models;
 pub mod github_repo_model;
 mod hidden_lines;
+pub mod pr_entry;
 pub mod telemetry_event;
 
 pub(crate) mod code_review_header;

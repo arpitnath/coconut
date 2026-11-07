@@ -9,7 +9,7 @@ use diesel::prelude::*;
 
 use super::PrRef;
 use super::store::ReviewStore;
-use crate::code::trail::schema::review_doubts;
+use crate::code::trail::schema::{review_doubts, review_entries};
 
 #[cfg(test)]
 #[path = "doubts_tests.rs"]
@@ -90,6 +90,95 @@ impl Doubt {
         }
         lines.push(self.question.trim().to_string());
         lines.join("\n")
+    }
+}
+
+/// One line of a review's conversation: a note, an ask, an Instruct comment or an agent's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable, Insertable)]
+#[diesel(table_name = review_entries)]
+#[diesel(treat_none_as_null = true)]
+pub struct Entry {
+    pub entry_id: String,
+    /// `user` or `agent`.
+    pub author_kind: String,
+    pub author_name: String,
+    pub session_id: Option<String>,
+    pub created: DateTime<Utc>,
+    pub path: String,
+    pub line_start: i32,
+    pub line_end: i32,
+    pub head_sha: String,
+    /// Agent text is kept as written and only ever shown, never routed.
+    pub body: String,
+    /// Empty for a note, `all` for the Instruct batch, else the session's name.
+    pub target: String,
+    pub reply_to: Option<String>,
+    pub resolved: bool,
+}
+
+pub const ALL: &str = "all";
+
+impl Entry {
+    pub fn by_user(
+        entry_id: String,
+        path: String,
+        (line_start, line_end): (u32, u32),
+        head_sha: String,
+        body: String,
+        target: String,
+    ) -> Self {
+        Self {
+            entry_id,
+            author_kind: "user".to_string(),
+            author_name: "you".to_string(),
+            session_id: None,
+            created: Utc::now(),
+            path,
+            line_start: line_start as i32,
+            line_end: line_end as i32,
+            head_sha,
+            body,
+            target,
+            reply_to: None,
+            resolved: false,
+        }
+    }
+
+    pub fn ask(doubt: &Doubt) -> Self {
+        Self {
+            session_id: doubt.session_id.clone(),
+            created: doubt.at,
+            resolved: doubt.resolved,
+            ..Self::by_user(
+                doubt.id.clone(),
+                doubt.path.clone(),
+                (doubt.line_start as u32, doubt.line_end as u32),
+                doubt.head_sha.clone(),
+                doubt.question.clone(),
+                doubt.title.clone(),
+            )
+        }
+    }
+
+    pub fn answer(doubt: &Doubt) -> Self {
+        Self {
+            entry_id: format!("{}.answer", doubt.id),
+            author_kind: "agent".to_string(),
+            author_name: doubt.title.clone(),
+            body: doubt.answer.clone(),
+            target: "you".to_string(),
+            reply_to: Some(doubt.id.clone()),
+            created: Utc::now(),
+            ..Self::ask(doubt)
+        }
+    }
+
+    pub fn is_agent(&self) -> bool {
+        self.author_kind == "agent"
+    }
+
+    pub fn place(&self) -> String {
+        place(&self.path, self.line_start as u32, self.line_end as u32)
     }
 }
 
@@ -207,6 +296,28 @@ impl ReviewStore {
     pub fn save_doubt(&self, pr: &PrRef, doubt: &Doubt) -> Result<()> {
         diesel::replace_into(review_doubts::table)
             .values((review_doubts::pr.eq(pr.key()), doubt))
+            .execute(&mut *self.trail().conn())?;
+        Ok(())
+    }
+
+    pub fn entries(&self, pr: &PrRef) -> Vec<Entry> {
+        review_entries::table
+            .filter(review_entries::pr.eq(pr.key()))
+            .order(review_entries::created.asc())
+            .select(Entry::as_select())
+            .load(&mut *self.trail().conn())
+            .unwrap_or_default()
+    }
+
+    pub fn save_entry(&self, pr: &PrRef, entry: &Entry) -> Result<()> {
+        diesel::replace_into(review_entries::table)
+            .values((review_entries::pr.eq(pr.key()), entry))
+            .execute(&mut *self.trail().conn())?;
+        Ok(())
+    }
+
+    pub fn delete_entry(&self, pr: &PrRef, entry_id: &str) -> Result<()> {
+        diesel::delete(review_entries::table.find((pr.key(), entry_id)))
             .execute(&mut *self.trail().conn())?;
         Ok(())
     }

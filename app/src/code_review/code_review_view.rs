@@ -2720,6 +2720,7 @@ impl CodeReviewView {
                 batch.delete_comment(id, ctx);
             });
         }
+        self.pr_forget_entry(id, ctx);
     }
 
     pub fn editor_lens_for_location(
@@ -3107,21 +3108,6 @@ impl CodeReviewView {
                 self.mark_editor_loaded_for_file(file_location, ctx);
                 ctx.notify();
             }
-            LocalCodeEditorEvent::AskDoubt {
-                start,
-                end,
-                selected_text,
-            } => {
-                let relative = self
-                    .repo_path()
-                    .and_then(|repo| repo.to_local_path())
-                    .zip(file_location.to_local_path())
-                    .and_then(|(repo, file)| file.strip_prefix(repo).ok())
-                    .map(|path| path.to_string_lossy().into_owned());
-                if let Some(path) = relative {
-                    self.pr_start_doubt(path, (*start, *end), selected_text.clone(), ctx);
-                }
-            }
             LocalCodeEditorEvent::SelectionAddedAsContext {
                 relative_file_path,
                 line_range,
@@ -3162,7 +3148,13 @@ impl CodeReviewView {
                     base,
                     head,
                 );
-                self.update_review_comment(comment_with_file_context, ctx);
+                if self.is_pr_review() {
+                    let comment_editor =
+                        editor.as_ref(ctx).editor().as_ref(ctx).comment_editor_id();
+                    self.pr_save_entry(comment_with_file_context, comment_editor, ctx);
+                } else {
+                    self.update_review_comment(comment_with_file_context, ctx);
+                }
                 ctx.notify();
             }
             LocalCodeEditorEvent::DeleteComment { id } => {
@@ -6535,19 +6527,6 @@ impl View for CodeReviewView {
                 OffsetPositioning::offset_from_save_position_element(
                     self.header_position_id.as_str(),
                     vec2f(0., -40.),
-                    PositionedElementOffsetBounds::ParentByPosition,
-                    PositionedElementAnchor::BottomRight,
-                    ChildAnchor::TopRight,
-                ),
-            );
-        }
-
-        if let Some(composer) = self.render_pr_composer(ctx) {
-            stack.add_positioned_child(
-                Container::new(composer).with_margin_right(32.).finish(),
-                OffsetPositioning::offset_from_save_position_element(
-                    self.header_position_id.as_str(),
-                    vec2f(0., 8.),
                     PositionedElementOffsetBounds::ParentByPosition,
                     PositionedElementAnchor::BottomRight,
                     ChildAnchor::TopRight,

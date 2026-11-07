@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::{DateTime, Local, Utc};
 use string_offset::CharOffset;
 use warp_editor::render::model::LineCount;
 use warpui::elements::{
@@ -16,7 +16,6 @@ use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 use warpui::{
     AppContext, Element, EntityId, SingletonEntity, TypedActionView as _, ViewContext, ViewHandle,
-    WindowId,
 };
 
 use super::{CodeReviewAction, CodeReviewView, CodeReviewViewState, FileState};
@@ -25,22 +24,22 @@ use crate::code::editor::comment_editor::create_readonly_comment_markdown_editor
 use crate::code::editor::line::EditorLineLocation;
 use crate::code::local_code_editor::LocalCodeEditorView;
 use crate::code_review::comment_rendering::{HeaderClickHandler, render_note_card};
+use crate::code_review::comments::{AttachedReviewComment, CommentId};
 use crate::code_review::diff_state::DiffMode;
-use crate::editor::{
-    EditorOptions, EditorView, Event as EditorEvent, InteractionState, TextOptions,
-};
+use crate::code_review::pr_entry::{EntryTarget, Pick, live_sessions};
+use crate::editor::InteractionState;
 use crate::notebooks::editor::view::RichTextEditorView;
 use crate::projects::ProjectsModel;
-use crate::reviews::doubts::{self, Doubt, Live, Relation, Session};
+use crate::reviews::doubts::{self, ALL, Doubt, Entry};
 use crate::reviews::store::ReviewStore;
 use crate::reviews::{
     Chunk, Opened, PrRef, Review, Verdict, git, is_noise, log_event, reading_order, signals,
 };
+use crate::terminal::TerminalView;
 use crate::terminal::cli_agent_sessions::{
     CLIAgentSessionContext, CLIAgentSessionStatus, CLIAgentSessionsModel,
     CLIAgentSessionsModelEvent,
 };
-use crate::terminal::{CLIAgent, TerminalView};
 use crate::view_components::DismissibleToast;
 use crate::workspace::{ToastStack, WorkspaceAction};
 
@@ -48,7 +47,6 @@ const SMALL: f32 = 11.;
 const METER_WIDTH: f32 = 96.;
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
-const BIG_HISTORY: u64 = 5_000_000;
 
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
@@ -112,7 +110,7 @@ pub fn init(app: &mut AppContext) {
         (
             "review:doubts",
             "Review: Go to Doubts",
-            PrAction::Tab(PrTab::Doubts),
+            PrAction::Thread(true),
         ),
     ];
     app.register_editable_bindings(commands.map(|(name, description, action)| {
@@ -125,7 +123,6 @@ pub fn init(app: &mut AppContext) {
 pub enum PrTab {
     Files,
     Commits,
-    Doubts,
 }
 
 /// What the panel diffs: the PR against its merge-base, the head against the head read last, or
@@ -135,50 +132,6 @@ enum Base {
     Pr,
     Since,
     Commit { sha: String, path: String },
-}
-
-/// Where a doubt goes.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Target {
-    /// A session already running in a terminal here.
-    Terminal { id: EntityId, title: String },
-    /// A session on disk, resumed in a new terminal.
-    Resume {
-        session_id: String,
-        cwd: PathBuf,
-        title: String,
-    },
-    /// A new session in the PR checkout.
-    New,
-}
-
-impl Target {
-    fn title(&self, pr: &PrRef) -> String {
-        match self {
-            Target::Terminal { title, .. } | Target::Resume { title, .. } => title.clone(),
-            Target::New => format!("new · {}#{}", pr.repo, pr.number),
-        }
-    }
-
-    fn of(session: &Session) -> Self {
-        let title = session.title.clone();
-        match session.terminal {
-            Some(id) => Target::Terminal { id, title },
-            None => Target::Resume {
-                session_id: session.id.clone(),
-                cwd: session.cwd.clone(),
-                title,
-            },
-        }
-    }
-
-    fn key(&self) -> String {
-        match self {
-            Target::Terminal { id, .. } => format!("t{id:?}"),
-            Target::Resume { session_id, .. } => format!("r{session_id}"),
-            Target::New => "new".to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,37 +149,39 @@ pub enum PrAction {
     ToggleCommit(String),
     OpenCommitFile { sha: String, path: String },
     MarkCommit(String),
-    Pick,
-    Target(Target),
-    Send,
-    Cancel,
     ToggleDoubt(String),
     Resolve(String),
     Jump(String),
+    JumpTo {
+        path: String,
+        line: u32,
+    },
+    /// Opens the conversation, asks only when true.
+    Thread(bool),
+    ThreadAsks,
+    ThreadCommit(Option<String>),
+    PickThreadCommit,
     Escape,
-}
-
-struct Composer {
-    path: String,
-    start: u32,
-    end: u32,
-    snippet: String,
-    question: ViewHandle<EditorView>,
-    target: Target,
-    /// The user picked the target, so loading sessions must not replace it.
-    chosen: bool,
-    picking: bool,
 }
 
 /// A doubt waiting for its session to be free.
 struct Outgoing {
     doubt: String,
-    /// Unknown until a session started for it shows up in `cwd`.
-    terminal: Option<EntityId>,
-    cwd: PathBuf,
-    /// Terminals that already ran a session when it was sent.
-    known: HashSet<EntityId>,
+    terminal: EntityId,
     text: String,
+}
+
+/// What the conversation list shows.
+#[derive(Default)]
+struct ThreadFilter {
+    asks: bool,
+    commit: Option<String>,
+    picking_commit: bool,
+}
+
+enum ThreadItem<'a> {
+    Ask(&'a Doubt),
+    Note(&'a Entry),
 }
 
 pub(super) struct PrReview {
@@ -246,15 +201,16 @@ pub(super) struct PrReview {
     /// A file, and a line in it, to show once the diffs load.
     pending: Option<(String, Option<u32>)>,
     doubts: Vec<Doubt>,
+    entries: Vec<Entry>,
+    /// Answers as Markdown, once for the cards in the diff and once for the conversation.
     answers: HashMap<String, ViewHandle<RichTextEditorView>>,
+    thread_answers: HashMap<String, ViewHandle<RichTextEditorView>>,
     open_doubts: HashSet<String>,
-    composer: Option<Composer>,
-    sessions: Vec<Session>,
-    loading_sessions: bool,
+    entry: ViewHandle<EntryTarget>,
+    thread: ThreadFilter,
     outbox: Vec<Outgoing>,
     /// Terminals handed a doubt that the user has not submitted yet.
     pasted: HashSet<EntityId>,
-    last: Option<Target>,
     mice: RefCell<HashMap<String, MouseStateHandle>>,
 }
 
@@ -302,6 +258,61 @@ impl PrReview {
         {
             log::warn!("Failed to save doubt {}: {err:#}", doubt.id);
         }
+    }
+
+    /// Adds or rewrites an entry; a rewrite keeps when and to whom it was first sent.
+    fn put_entry(&mut self, mut entry: Entry) {
+        match self
+            .entries
+            .iter_mut()
+            .find(|e| e.entry_id == entry.entry_id)
+        {
+            Some(old) => {
+                entry.created = old.created;
+                if entry.target.is_empty() {
+                    entry.target = old.target.clone();
+                }
+                *old = entry.clone();
+            }
+            None => self.entries.push(entry.clone()),
+        }
+        if let Some(store) = &self.store
+            && let Err(err) = store.save_entry(&self.pr, &entry)
+        {
+            log::warn!("Failed to save entry {}: {err:#}", entry.entry_id);
+        }
+    }
+
+    /// The conversation, oldest first, through the filter.
+    fn thread_items(&self) -> Vec<ThreadItem<'_>> {
+        let in_commit: Option<HashSet<&str>> = self.thread.commit.as_ref().map(|sha| {
+            self.review
+                .iter()
+                .flat_map(|review| &review.chunks)
+                .filter(|chunk| &chunk.sha == sha)
+                .map(|chunk| chunk.path.as_str())
+                .collect()
+        });
+        let shown = |path: &str| in_commit.as_ref().is_none_or(|paths| paths.contains(path));
+        let doubt = |id: &str| self.doubts.iter().find(|d| d.id == id);
+        let mut items: Vec<(DateTime<Utc>, ThreadItem<'_>)> = self
+            .doubts
+            .iter()
+            .filter(|d| shown(&d.path))
+            .map(|d| (d.at, ThreadItem::Ask(d)))
+            .collect();
+        if !self.thread.asks {
+            items.extend(
+                self.entries
+                    .iter()
+                    .filter(|e| shown(&e.path))
+                    .filter(|e| doubt(&e.entry_id).is_none())
+                    .filter(|e| e.reply_to.as_deref().and_then(doubt).is_none())
+                    .map(|e| (e.created, ThreadItem::Note(e))),
+            );
+        }
+        items.sort_by_key(|(at, _)| *at);
+        items.into_iter().map(|(_, item)| item).collect()
     }
 
     /// Whether `path` reads as done in what the panel shows.
@@ -426,82 +437,17 @@ fn lines_of(text: &str, start: u32, end: u32) -> String {
         .join("\n")
 }
 
-/// Claude Code sessions in this window's terminals.
-fn live_sessions(window: WindowId, app: &AppContext) -> Vec<Live> {
-    let model = CLIAgentSessionsModel::as_ref(app);
-    app.views_of_type::<TerminalView>(window)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|view| {
-            let session = model.session(view.id())?;
-            if session.agent != CLIAgent::Claude {
-                return None;
-            }
-            let context = &session.session_context;
-            // ponytail: a session reports InProgress from its start until its first turn; with no
-            // query yet and its plugin connected, it is at its prompt.
-            let idle = match &session.status {
-                CLIAgentSessionStatus::InProgress => {
-                    context.query.is_none() && session.listener.is_some()
-                }
-                CLIAgentSessionStatus::Blocked { .. } => false,
-                CLIAgentSessionStatus::Success
-                | CLIAgentSessionStatus::Failed { .. }
-                | CLIAgentSessionStatus::Cancelled => true,
-            };
-            Some(Live {
-                terminal: view.id(),
-                session_id: context.session_id.clone(),
-                cwd: context
-                    .cwd
-                    .clone()
-                    .or_else(|| view.as_ref(app).pwd_if_local(app))
-                    .map(PathBuf::from),
-                idle,
-            })
-        })
-        .collect()
+fn when(at: DateTime<Utc>) -> String {
+    at.with_timezone(&Local).format("%b %-d %H:%M").to_string()
 }
 
-/// What a session will see when it reads files, said before the doubt is sent.
-fn note(target: &Target, sessions: &[Session]) -> Option<(String, bool)> {
-    let chosen = match target {
-        Target::New => {
-            return Some((
-                "A fresh session in this PR's checkout. It knows nothing yet and reads what it needs."
-                    .to_string(),
-                false,
-            ));
-        }
-        Target::Terminal { .. } => return Some(("Open in coconut now.".to_string(), false)),
-        Target::Resume { session_id, .. } => sessions.iter().find(|s| &s.id == session_id)?,
-    };
-    let big = (chosen.size > BIG_HISTORY).then(|| {
-        format!(
-            " {} MB of history makes every answer slower and costlier.",
-            chosen.size / 1_000_000
-        )
-    });
-    let base = match chosen.relation {
-        Relation::ThisPr => {
-            "Runs in this PR's checkout, and keeps what it learned from earlier questions."
-                .to_string()
-        }
-        Relation::OtherPr => {
-            "Runs in another PR's checkout: the files it reads will not match this diff."
-                .to_string()
-        }
-        Relation::Clone => format!(
-            "Runs in your own clone: it reads that branch, not this PR, unless told to.{}",
-            chosen
-                .branch
-                .as_ref()
-                .map_or(String::new(), |b| format!(" (branch {b})"))
-        ),
-        Relation::Other => String::new(),
-    };
-    let warn = matches!(chosen.relation, Relation::OtherPr | Relation::Clone) || big.is_some();
-    Some((format!("{base}{}", big.unwrap_or_default()), warn))
+/// `path:L12` or `path:L12–L40`.
+fn lines_label(path: &str, start: i32, end: i32) -> String {
+    if start == end {
+        format!("{path}:L{start}")
+    } else {
+        format!("{path}:L{start}–L{end}")
+    }
 }
 
 impl CodeReviewView {
@@ -518,10 +464,14 @@ impl CodeReviewView {
             return;
         };
         let store = crate::reviews::store_for(&pr, ctx);
-        let doubts = store
+        let (doubts, entries) = store
             .as_ref()
-            .map(|store| store.doubts(&pr))
+            .map(|store| (store.doubts(&pr), store.entries(&pr)))
             .unwrap_or_default();
+        let entry = ctx.add_typed_action_view({
+            let pr = pr.clone();
+            move |ctx| EntryTarget::new(pr, ctx)
+        });
         self.pr = Some(Box::new(PrReview {
             pr,
             store,
@@ -537,14 +487,14 @@ impl CodeReviewView {
             hunk: None,
             pending: None,
             doubts,
+            entries,
             answers: HashMap::new(),
+            thread_answers: HashMap::new(),
             open_doubts: HashSet::new(),
-            composer: None,
-            sessions: Vec::new(),
-            loading_sessions: false,
+            entry,
+            thread: ThreadFilter::default(),
             outbox: Vec::new(),
             pasted: HashSet::new(),
-            last: None,
             mice: Default::default(),
         }));
         self.file_sidebar_expanded = true;
@@ -559,7 +509,7 @@ impl CodeReviewView {
         self.pr.is_some()
     }
 
-    /// A review reads the checkout: no edits, no reverts, and Ask on a selection.
+    /// A review reads the checkout: no edits, no reverts, and comment boxes with a target.
     pub(super) fn pr_prepare_editor(
         &self,
         local: &ViewHandle<LocalCodeEditorView>,
@@ -575,12 +525,13 @@ impl CodeReviewView {
                 .collect(),
         );
         let root = pr.pr.checkout_dir();
+        let entry = pr.entry.clone();
         local.update(ctx, |local, ctx| {
-            local.enable_ask_doubt();
             if let Some(root) = root {
                 local.enable_hover_intel(root, changed);
             }
             local.editor().update(ctx, |editor, ctx| {
+                editor.set_entry_target(entry, ctx);
                 editor.hide_revert_diff_hunk_button();
                 editor.set_interaction_state(InteractionState::Selectable, ctx);
             });
@@ -797,11 +748,11 @@ impl CodeReviewView {
     }
 
     pub(super) fn pr_keymap_context(&self, context: &mut warpui::keymap::Context, typing: bool) {
-        let Some(pr) = &self.pr else {
+        if self.pr.is_none() {
             return;
-        };
+        }
         context.set.insert("PrReview");
-        if !typing && pr.composer.is_none() {
+        if !typing {
             context.set.insert("PrReviewKeys");
         }
     }
@@ -869,26 +820,6 @@ impl CodeReviewView {
                 }
             }
             PrAction::MarkCommit(sha) => self.pr_mark_commit(sha, ctx),
-            PrAction::Pick => {
-                if let Some(composer) = self.pr.as_mut().and_then(|pr| pr.composer.as_mut()) {
-                    composer.picking = !composer.picking;
-                }
-            }
-            PrAction::Target(target) => {
-                if let Some(composer) = self.pr.as_mut().and_then(|pr| pr.composer.as_mut()) {
-                    composer.target = target.clone();
-                    composer.chosen = true;
-                    composer.picking = false;
-                    ctx.focus(&composer.question);
-                }
-            }
-            PrAction::Send => self.pr_send_doubt(ctx),
-            PrAction::Cancel => {
-                if let Some(pr) = self.pr.as_mut() {
-                    pr.composer = None;
-                }
-                ctx.focus_self();
-            }
             PrAction::ToggleDoubt(id) => {
                 if let Some(pr) = self.pr.as_mut() {
                     if !pr.open_doubts.remove(id) {
@@ -911,13 +842,47 @@ impl CodeReviewView {
                     doubt.resolved = !doubt.resolved;
                     let doubt = doubt.clone();
                     pr.save_doubt(&doubt);
+                    pr.put_entry(Entry::ask(&doubt));
                 }
             }
             PrAction::Jump(id) => self.pr_jump_to_doubt(id, ctx),
-            PrAction::Escape => {
+            PrAction::JumpTo { path, line } => self.pr_jump(path.clone(), *line, ctx),
+            PrAction::Thread(asks) => {
                 if let Some(pr) = self.pr.as_mut() {
-                    pr.composer = None;
+                    pr.thread.asks = *asks;
+                    let seen: Vec<Doubt> = pr
+                        .doubts
+                        .iter_mut()
+                        .filter(|d| !d.answer.is_empty() && !d.seen)
+                        .map(|d| {
+                            d.seen = true;
+                            d.clone()
+                        })
+                        .collect();
+                    for doubt in &seen {
+                        pr.save_doubt(doubt);
+                    }
                 }
+                self.comment_list_view
+                    .update(ctx, |list, ctx| list.expand(ctx));
+            }
+            PrAction::ThreadAsks => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.asks = !pr.thread.asks;
+                }
+            }
+            PrAction::ThreadCommit(sha) => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.commit = sha.clone();
+                    pr.thread.picking_commit = false;
+                }
+            }
+            PrAction::PickThreadCommit => {
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.picking_commit = !pr.thread.picking_commit;
+                }
+            }
+            PrAction::Escape => {
                 if let CodeReviewViewState::Loaded(state) = self.state() {
                     for file in state.file_states.values() {
                         if let Some(editor) = &file.editor_state {
@@ -933,10 +898,11 @@ impl CodeReviewView {
         }
         if matches!(
             action,
-            PrAction::ToggleDoubt(_) | PrAction::Resolve(_) | PrAction::Jump(_) | PrAction::Send
+            PrAction::ToggleDoubt(_) | PrAction::Resolve(_) | PrAction::Jump(_)
         ) {
             self.pr_relayout();
         }
+        self.pr_thread_changed(ctx);
         ctx.notify();
     }
 
@@ -1100,162 +1066,128 @@ impl CodeReviewView {
         ctx.notify();
     }
 
-    pub(super) fn pr_start_doubt(
+    /// Files a comment saved from a box: a note, an ask to the picked session, or one more
+    /// comment for the Instruct batch, which then goes out.
+    pub(super) fn pr_save_entry(
         &mut self,
-        path: String,
-        (start, end): (u32, u32),
-        selected: String,
+        comment: AttachedReviewComment,
+        comment_editor: EntityId,
         ctx: &mut ViewContext<Self>,
     ) {
-        if self.pr.is_none() {
+        let Some(pr) = self.pr.as_ref() else {
             return;
-        }
-        let snippet = self
+        };
+        let target = pr.entry.as_ref(ctx);
+        let line = comment
+            .target
+            .line_number()
+            .map_or(1, |line| line.as_u32() + 1);
+        let (pick, range) = if target.owner() == Some(comment_editor) {
+            (target.pick().clone(), target.range())
+        } else {
+            (Pick::Nobody, (line, line))
+        };
+        pr.entry.update(ctx, |target, ctx| target.detach(ctx));
+        let path = self
             .repo_path()
             .and_then(|repo| repo.to_local_path())
-            .and_then(|repo| std::fs::read_to_string(repo.join(&path)).ok())
-            .map(|text| lines_of(&text, start, end))
-            .unwrap_or(selected);
-        let question = ctx.add_typed_action_view(|ctx| {
-            let appearance = Appearance::as_ref(ctx);
-            let mut editor = EditorView::new(
-                EditorOptions {
-                    text: TextOptions::ui_text(Some(appearance.ui_font_size()), appearance),
-                    autogrow: true,
-                    soft_wrap: true,
-                    ..Default::default()
-                },
-                ctx,
-            );
-            editor.set_placeholder_text("What don't you get about these lines?", ctx);
-            editor
-        });
-        ctx.subscribe_to_view(&question, |me, _, event, ctx| match event {
-            EditorEvent::Enter => me.handle_pr_action(&PrAction::Send, ctx),
-            EditorEvent::Escape => me.handle_pr_action(&PrAction::Cancel, ctx),
-            _ => {}
-        });
-        ctx.focus(&question);
-        let live: HashSet<EntityId> = live_sessions(ctx.window_id(), ctx)
-            .into_iter()
-            .map(|live| live.terminal)
-            .collect();
-        let Some(pr) = self.pr.as_mut() else {
-            return;
-        };
-        let remembered = pr.last.clone().filter(|target| match target {
-            Target::Terminal { id, .. } => live.contains(id),
-            Target::Resume { .. } | Target::New => true,
-        });
-        pr.composer = Some(Composer {
-            path,
-            start,
-            end,
-            snippet,
-            question,
-            chosen: remembered.is_some(),
-            target: remembered.unwrap_or(Target::New),
-            picking: false,
-        });
-        self.pr_refresh_sessions(ctx);
-        ctx.notify();
-    }
-
-    fn pr_refresh_sessions(&mut self, ctx: &mut ViewContext<Self>) {
-        let live = live_sessions(ctx.window_id(), ctx);
-        let dir = ProjectsModel::config_dir(ctx);
-        let trails: Vec<(PathBuf, Vec<PathBuf>)> = ProjectsModel::as_ref(ctx)
-            .projects_by_last_opened()
-            .into_iter()
-            .map(|(id, config)| {
-                (
-                    dir.join(id.as_str()).join("trail.sqlite"),
-                    config.canonical_roots().to_vec(),
-                )
+            .zip(
+                comment
+                    .target
+                    .absolute_file_path()
+                    .and_then(|file| file.to_local_path()),
+            )
+            .and_then(|(repo, file)| {
+                file.strip_prefix(repo)
+                    .ok()
+                    .map(|path| path.to_string_lossy().into_owned())
             })
-            .collect();
-        let Some(pr) = self.pr.as_mut() else {
-            return;
-        };
-        let Some(checkout) = pr.pr.checkout_dir() else {
-            return;
-        };
-        let key = pr.pr.clone();
-        pr.loading_sessions = true;
-        ctx.spawn(
-            async move { doubts::sessions(live, trails, &checkout, &key) },
-            |me, sessions, ctx| {
-                let Some(pr) = me.pr.as_mut() else {
-                    return;
-                };
-                pr.loading_sessions = false;
-                if let Some(composer) = &mut pr.composer
-                    && !composer.chosen
-                    && let Some(newest) = sessions
-                        .iter()
-                        .find(|s| s.relation == Relation::ThisPr && !s.missing)
-                {
-                    composer.target = Target::of(newest);
+            .unwrap_or_default();
+        let rev = self.pr_rev();
+        match pick {
+            Pick::Session {
+                terminal,
+                session_id,
+                title,
+            } => {
+                let mut doubt = Doubt::new(
+                    path,
+                    range,
+                    comment.content.trim().to_string(),
+                    String::new(),
+                    rev,
+                );
+                doubt.title = title;
+                doubt.session_id = session_id;
+                self.pr_ask(doubt, terminal, ctx);
+            }
+            Pick::Nobody | Pick::All => {
+                let all = pick == Pick::All;
+                let entry = Entry::by_user(
+                    comment.id.to_string(),
+                    path,
+                    range,
+                    rev,
+                    comment.content.clone(),
+                    if all { ALL.to_string() } else { String::new() },
+                );
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.put_entry(entry);
                 }
-                pr.sessions = sessions;
-                ctx.notify();
-            },
-        );
+                self.update_review_comment(comment, ctx);
+                if all {
+                    self.handle_submit_review_with_comments(ctx);
+                }
+            }
+        }
+        self.pr_thread_changed(ctx);
     }
 
-    fn pr_send_doubt(&mut self, ctx: &mut ViewContext<Self>) {
-        let known: HashSet<EntityId> = live_sessions(ctx.window_id(), ctx)
-            .into_iter()
-            .map(|live| live.terminal)
-            .collect();
+    /// The revision the panel shows: the head, or the commit opened on its own.
+    fn pr_rev(&self) -> String {
+        let Some(pr) = self.pr.as_ref() else {
+            return String::new();
+        };
+        match (&pr.base, &pr.review) {
+            (Base::Commit { sha, .. }, _) => sha.clone(),
+            (Base::Pr | Base::Since, Some(review)) => review.head_sha.clone(),
+            (Base::Pr | Base::Since, None) => String::new(),
+        }
+    }
+
+    pub(super) fn pr_forget_entry(&mut self, id: CommentId, ctx: &mut ViewContext<Self>) {
         let Some(pr) = self.pr.as_mut() else {
             return;
         };
-        let (Some(review), Some(composer)) = (&pr.review, &pr.composer) else {
-            return;
-        };
-        let question = composer.question.as_ref(ctx).buffer_text(ctx);
-        if question.trim().is_empty() {
-            return;
+        let id = id.to_string();
+        pr.entries.retain(|entry| entry.entry_id != id);
+        if let Some(store) = &pr.store
+            && let Err(err) = store.delete_entry(&pr.pr, &id)
+        {
+            log::warn!("Failed to delete entry {id}: {err:#}");
         }
-        let dir = review.dir.clone();
-        let rev = match &pr.base {
-            Base::Commit { sha, .. } => sha.clone(),
-            Base::Pr | Base::Since => review.head_sha.clone(),
-        };
-        let Some(composer) = pr.composer.take() else {
+        self.pr_thread_changed(ctx);
+    }
+
+    /// The conversation list renders from this view's state.
+    fn pr_thread_changed(&self, ctx: &mut ViewContext<Self>) {
+        self.comment_list_view.update(ctx, |_, ctx| ctx.notify());
+    }
+
+    /// Records an ask and hands it to its session as soon as the session is at its prompt.
+    fn pr_ask(&mut self, mut doubt: Doubt, terminal: EntityId, ctx: &mut ViewContext<Self>) {
+        doubt.snippet = self
+            .repo_path()
+            .and_then(|repo| repo.to_local_path())
+            .and_then(|repo| std::fs::read_to_string(repo.join(&doubt.path)).ok())
+            .map(|text| lines_of(&text, doubt.line_start as u32, doubt.line_end as u32))
+            .unwrap_or_default();
+        let Some(pr) = self.pr.as_mut() else {
             return;
         };
-        let mut doubt = Doubt::new(
-            composer.path,
-            (composer.start, composer.end),
-            question.trim().to_string(),
-            composer.snippet,
-            rev,
-        );
-        doubt.title = composer.target.title(&pr.pr);
-        let (terminal, cwd, command) = match &composer.target {
-            Target::Terminal { id, .. } => {
-                ctx.dispatch_typed_action_deferred(WorkspaceAction::FocusTerminalViewInWorkspace {
-                    terminal_view_id: *id,
-                });
-                (Some(*id), dir, None)
-            }
-            Target::Resume {
-                session_id, cwd, ..
-            } => (
-                None,
-                cwd.clone(),
-                Some(format!("claude --resume {session_id}")),
-            ),
-            Target::New => (None, dir, Some("claude".to_string())),
-        };
-        if let Some(input) = command {
-            ctx.dispatch_typed_action_deferred(WorkspaceAction::AddTerminalTabIn {
-                dir: cwd.clone(),
-                input,
-            });
-        }
+        ctx.dispatch_typed_action_deferred(WorkspaceAction::FocusTerminalViewInWorkspace {
+            terminal_view_id: terminal,
+        });
         log_event(
             "doubt",
             &pr.pr,
@@ -1265,23 +1197,21 @@ impl CodeReviewView {
             }),
         );
         pr.save_doubt(&doubt);
+        pr.put_entry(Entry::ask(&doubt));
         pr.outbox.push(Outgoing {
             doubt: doubt.id.clone(),
             terminal,
-            cwd,
-            known,
             text: format!("{PASTE_START}{}{PASTE_END}", doubt.message(&pr.pr)),
         });
         let id = doubt.id.clone();
         pr.open_doubts.insert(id.clone());
         pr.doubts.push(doubt);
-        pr.last = Some(composer.target);
+        self.update_editor_comment_markers(ctx);
         self.pr_drain(ctx);
+        self.pr_relayout();
         let queued = self.pr.as_ref().is_some_and(|pr| pr.queued(&id));
-        let toast = if terminal.is_none() {
-            "press Enter in the new tab to start claude; the doubt goes in once it is ready"
-        } else if queued {
-            "waiting on you: the doubt goes in once the session is at its prompt"
+        let toast = if queued {
+            "waiting on you: the question goes in once the session is at its prompt"
         } else {
             "sent"
         };
@@ -1300,30 +1230,17 @@ impl CodeReviewView {
         let live = live_sessions(window, ctx);
         let mut index = 0;
         while index < pr.outbox.len() {
-            let out = &mut pr.outbox[index];
-            if out.terminal.is_none() {
-                out.terminal = live
-                    .iter()
-                    .find(|l| !out.known.contains(&l.terminal) && l.cwd.as_ref() == Some(&out.cwd))
-                    .map(|l| l.terminal);
-                if let Some(id) = out.terminal
-                    && let Some(last) = &pr.last
-                    && !matches!(last, Target::Terminal { .. })
-                {
-                    let title = last.title(&pr.pr);
-                    pr.last = Some(Target::Terminal { id, title });
-                }
-            }
-            let out = &pr.outbox[index];
-            let ready = out.terminal.and_then(|id| {
-                let session = live.iter().find(|l| l.terminal == id && l.idle)?;
-                (!pr.pasted.contains(&id)).then_some((id, session.session_id.clone()))
-            });
+            let id = pr.outbox[index].terminal;
+            let ready = live
+                .iter()
+                .find(|l| l.terminal == id && l.idle)
+                .filter(|_| !pr.pasted.contains(&id))
+                .map(|session| (id, session.session_id.clone()));
             let Some((id, session_id)) = ready else {
                 index += 1;
                 continue;
             };
-            let text = out.text.clone();
+            let text = pr.outbox[index].text.clone();
             let written = ctx
                 .view_with_id::<TerminalView>(window, id)
                 .is_some_and(|view| {
@@ -1339,8 +1256,10 @@ impl CodeReviewView {
                 doubt.session_id = session_id.or(doubt.session_id.take());
                 let doubt = doubt.clone();
                 pr.save_doubt(&doubt);
+                pr.put_entry(Entry::ask(&doubt));
             }
         }
+        self.pr_thread_changed(ctx);
         ctx.notify();
     }
 
@@ -1415,15 +1334,18 @@ impl CodeReviewView {
                     doubt.session_id = session_id.clone().or(doubt.session_id.take());
                     let doubt = doubt.clone();
                     pr.answers.remove(&doubt.id);
+                    pr.thread_answers.remove(&doubt.id);
                     log_event(
                         "answer",
                         &pr.pr,
                         serde_json::json!({ "doubt": doubt.id, "path": doubt.path }),
                     );
                     pr.save_doubt(&doubt);
+                    pr.put_entry(Entry::answer(&doubt));
                 }
                 me.pr_answer_editors(ctx);
                 me.pr_relayout();
+                me.pr_thread_changed(ctx);
                 ctx.notify();
             },
         );
@@ -1441,9 +1363,11 @@ impl CodeReviewView {
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect();
         for (id, answer) in missing {
-            let editor = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
+            let inline = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
+            let thread = create_readonly_comment_markdown_editor(&answer, true, None, ctx);
             if let Some(pr) = self.pr.as_mut() {
-                pr.answers.insert(id, editor);
+                pr.answers.insert(id.clone(), inline);
+                pr.thread_answers.insert(id, thread);
             }
         }
     }
@@ -1459,7 +1383,15 @@ impl CodeReviewView {
         let doubt = doubt.clone();
         pr.save_doubt(&doubt);
         pr.open_doubts.insert(doubt.id.clone());
-        pr.pending = Some((doubt.path.clone(), Some(doubt.line_end as u32)));
+        self.pr_jump(doubt.path, doubt.line_start as u32, ctx);
+    }
+
+    /// Shows `line` of `path` in the whole PR's diff.
+    fn pr_jump(&mut self, path: String, line: u32, ctx: &mut ViewContext<Self>) {
+        let Some(pr) = self.pr.as_mut() else {
+            return;
+        };
+        pr.pending = Some((path, Some(line)));
         let in_commit = matches!(pr.base, Base::Commit { .. });
         if in_commit {
             self.pr_set_base(Base::Pr, ctx);
@@ -1591,7 +1523,7 @@ impl CodeReviewView {
         right.add_child(pr.pill(
             "agent",
             text(agent, size, fg, appearance),
-            PrAction::Tab(PrTab::Doubts),
+            PrAction::Thread(true),
             appearance,
         ));
         right.add_child(
@@ -1723,16 +1655,24 @@ impl CodeReviewView {
         let size = appearance.ui_font_size();
         let open = pr.doubts.iter().filter(|d| !d.resolved).count();
         let mut tabs = Flex::row().with_spacing(4.);
-        for (tab, label) in [
-            (PrTab::Files, format!("Files {}", review.files.len())),
-            (PrTab::Commits, format!("Commits {}", review.commits.len())),
-            (PrTab::Doubts, format!("Doubts {open}")),
+        for (tab, label, action) in [
+            (
+                Some(PrTab::Files),
+                format!("Files {}", review.files.len()),
+                PrAction::Tab(PrTab::Files),
+            ),
+            (
+                Some(PrTab::Commits),
+                format!("Commits {}", review.commits.len()),
+                PrAction::Tab(PrTab::Commits),
+            ),
+            (None, format!("Doubts {open}"), PrAction::Thread(true)),
         ] {
-            let color = if tab == pr.tab { fg } else { muted };
+            let color = if tab == Some(pr.tab) { fg } else { muted };
             tabs.add_child(pr.row(
                 &format!("tab:{label}"),
                 text(label, size, color, appearance),
-                PrAction::Tab(tab),
+                action,
                 appearance,
             ));
         }
@@ -1782,7 +1722,6 @@ impl CodeReviewView {
                 column.add_child(files);
             }
             PrTab::Commits => column.add_child(self.render_pr_commits(pr, review, appearance)),
-            PrTab::Doubts => column.add_child(self.render_pr_doubt_list(pr, appearance)),
         }
         column.finish()
     }
@@ -1916,83 +1855,6 @@ impl CodeReviewView {
         column.finish()
     }
 
-    fn render_pr_doubt_list(&self, pr: &PrReview, appearance: &Appearance) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let fg = theme.active_ui_text_color().into_solid();
-        let muted = theme.nonactive_ui_text_color().into_solid();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        if pr.doubts.is_empty() {
-            column.add_child(
-                Container::new(text(
-                    "Select lines and Ask a doubt.",
-                    size,
-                    muted,
-                    appearance,
-                ))
-                .with_horizontal_padding(8.)
-                .finish(),
-            );
-        }
-        for doubt in pr.doubts.iter().rev() {
-            let fresh = !doubt.answer.is_empty() && !doubt.seen;
-            let state = if fresh { "new answer" } else { pr.state(doubt) };
-            let body = Flex::column()
-                .with_child(text(
-                    doubt
-                        .question
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_string(),
-                    size,
-                    if doubt.resolved { muted } else { fg },
-                    appearance,
-                ))
-                .with_child(text(
-                    format!("{} · {state}", doubt.place()),
-                    SMALL + 1.,
-                    if fresh {
-                        theme.ui_warning_color()
-                    } else {
-                        muted
-                    },
-                    appearance,
-                ))
-                .finish();
-            let check = pr.pill(
-                &format!("resolve:{}", doubt.id),
-                text(
-                    if doubt.resolved { "✓" } else { " " },
-                    SMALL + 1.,
-                    fg,
-                    appearance,
-                ),
-                PrAction::Resolve(doubt.id.clone()),
-                appearance,
-            );
-            let row = Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_child(Container::new(check).with_margin_right(8.).finish())
-                .with_child(
-                    Expanded::new(
-                        1.,
-                        pr.row(
-                            &format!("doubt:{}", doubt.id),
-                            body,
-                            PrAction::Jump(doubt.id.clone()),
-                            appearance,
-                        ),
-                    )
-                    .finish(),
-                )
-                .finish();
-            column.add_child(Container::new(row).with_horizontal_padding(8.).finish());
-        }
-        column.finish()
-    }
-
     /// "Mark read" on a file header.
     pub(super) fn render_pr_mark_button(
         &self,
@@ -2096,17 +1958,13 @@ impl CodeReviewView {
         )
     }
 
-    /// The doubts on `path` as comment cards, answer first, collapsible.
+    /// The asks on `path` as comment cards, collapsible.
     pub(super) fn render_pr_doubts(
         &self,
         path: &str,
         app: &AppContext,
     ) -> Option<Box<dyn Element>> {
         let pr = self.pr.as_ref()?;
-        let appearance = Appearance::as_ref(app);
-        let theme = appearance.theme();
-        let muted = theme.nonactive_ui_text_color().into_solid();
-        let fg = theme.active_ui_text_color().into_solid();
         let mine: Vec<&Doubt> = pr.doubts.iter().filter(|d| d.path == path).collect();
         if mine.is_empty() {
             return None;
@@ -2115,66 +1973,13 @@ impl CodeReviewView {
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(6.);
         for doubt in mine {
-            let title = format!(
-                "Doubt · lines {}-{} · {}",
-                doubt.line_start,
-                doubt.line_end,
-                pr.state(doubt)
-            );
             let open = pr.open_doubts.contains(&doubt.id);
-            let id = doubt.id.clone();
-            let click = HeaderClickHandler {
-                mouse_state: pr.mouse(&format!("card:{id}")),
-                on_click: std::rc::Rc::new(move |ctx| {
-                    ctx.dispatch_typed_action(CodeReviewAction::Pr(PrAction::ToggleDoubt(
-                        id.clone(),
-                    )))
-                }),
-            };
-            let resolve = pr.pill(
-                &format!("card-resolve:{}", doubt.id),
-                text(
-                    if doubt.resolved {
-                        "Resolved ✓"
-                    } else {
-                        "Resolve"
-                    },
-                    SMALL + 1.,
-                    fg,
-                    appearance,
-                ),
-                PrAction::Resolve(doubt.id.clone()),
-                appearance,
-            );
-            let body = open.then(|| {
-                let mut body = Flex::column()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_child(
-                        Text::new(
-                            doubt.question.clone(),
-                            appearance.ui_font_family(),
-                            appearance.ui_font_size(),
-                        )
-                        .with_color(muted)
-                        .finish(),
-                    );
-                let answer: Box<dyn Element> = match pr.answers.get(&doubt.id) {
-                    Some(editor) => ChildView::new(editor).finish(),
-                    None => text(
-                        pr.state(doubt),
-                        appearance.ui_font_size(),
-                        muted,
-                        appearance,
-                    ),
-                };
-                body.add_child(Container::new(answer).with_margin_top(8.).finish());
-                body.finish()
-            });
-            column.add_child(render_note_card(
-                &title,
-                Some(resolve),
-                Some(&click),
-                body,
+            column.add_child(self.render_pr_ask(
+                pr,
+                doubt,
+                open.then(|| pr.answers.get(&doubt.id)),
+                "card",
+                PrAction::ToggleDoubt(doubt.id.clone()),
                 app,
             ));
         }
@@ -2185,251 +1990,240 @@ impl CodeReviewView {
         )
     }
 
-    /// The doubt box: where, the code, the question and where it goes.
-    pub(super) fn render_pr_composer(&self, app: &AppContext) -> Option<Box<dyn Element>> {
-        let pr = self.pr.as_ref()?;
-        let composer = pr.composer.as_ref()?;
+    /// An ask: you → the session, the question, and the session's answer beneath it in a block
+    /// marked as the agent's own text. `answer` is `None` while the card is collapsed.
+    fn render_pr_ask(
+        &self,
+        pr: &PrReview,
+        doubt: &Doubt,
+        answer: Option<Option<&ViewHandle<RichTextEditorView>>>,
+        key: &str,
+        on_header: PrAction,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let fg = theme.active_ui_text_color().into_solid();
         let muted = theme.nonactive_ui_text_color().into_solid();
         let size = appearance.ui_font_size();
-        let mut column = Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(text(
-                format!(
-                    "Your doubt on {}. The file, lines and code go with it.",
-                    doubts::place(&composer.path, composer.start, composer.end)
-                ),
-                size,
-                muted,
-                appearance,
-            ));
-        if !composer.snippet.is_empty() {
-            column.add_child(
-                Container::new(
-                    ConstrainedBox::new(
-                        Clipped::new(
-                            Text::new(
-                                composer.snippet.clone(),
-                                appearance.monospace_font_family(),
-                                SMALL,
-                            )
-                            .with_color(muted)
-                            .finish(),
-                        )
-                        .finish(),
-                    )
-                    .with_max_height(120.)
-                    .finish(),
-                )
-                .with_margin_top(6.)
-                .with_uniform_padding(6.)
-                .with_background(theme.background())
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                .finish(),
-            );
-        }
-        column.add_child(
-            Container::new(
-                ConstrainedBox::new(ChildView::new(&composer.question).finish())
-                    .with_min_height(54.)
-                    .finish(),
-            )
-            .with_margin_top(6.)
-            .with_uniform_padding(6.)
-            .with_background(theme.background())
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-            .finish(),
-        );
-        column.add_child(
-            Container::new(
-                Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(8.)
-                    .with_child(text("Send to", size, muted, appearance))
-                    .with_child(pr.pill(
-                        "pick",
-                        text(
-                            format!("{} ▾", composer.target.title(&pr.pr)),
-                            size,
-                            fg,
-                            appearance,
-                        ),
-                        PrAction::Pick,
-                        appearance,
-                    ))
-                    .finish(),
-            )
-            .with_margin_top(8.)
-            .finish(),
-        );
-        if composer.picking {
-            column.add_child(self.render_pr_targets(pr, composer, appearance));
-        }
-        if let Some((note, warn)) = note(&composer.target, &pr.sessions) {
-            let color = if warn {
-                theme.ui_warning_color()
-            } else {
-                muted
-            };
-            column.add_child(
-                Container::new(
-                    Text::new(note, appearance.ui_font_family(), SMALL + 1.)
-                        .with_color(color)
-                        .finish(),
-                )
-                .with_margin_top(4.)
-                .finish(),
-            );
-        }
-        let send = if composer.target == Target::New {
-            "Start session and send"
-        } else {
-            "Send"
+        let fresh = !doubt.answer.is_empty() && !doubt.seen;
+        let state = if fresh { "new answer" } else { pr.state(doubt) };
+        let title = format!("you → {} · {} · {state}", doubt.title, when(doubt.at));
+        let click = HeaderClickHandler {
+            mouse_state: pr.mouse(&format!("{key}:{}", doubt.id)),
+            on_click: std::rc::Rc::new(move |ctx| {
+                ctx.dispatch_typed_action(CodeReviewAction::Pr(on_header.clone()))
+            }),
         };
-        column.add_child(
-            Container::new(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(6.)
-                    .with_child(
-                        Expanded::new(
-                            1.,
-                            text(
-                                "enter sends · shift enter for a new line · esc cancels",
-                                SMALL + 1.,
-                                muted,
-                                appearance,
-                            ),
-                        )
-                        .finish(),
-                    )
-                    .with_child(pr.pill(
-                        "cancel",
-                        text("Cancel", size, fg, appearance),
-                        PrAction::Cancel,
-                        appearance,
-                    ))
-                    .with_child(pr.pill(
-                        "send",
-                        text(send, size, fg, appearance),
-                        PrAction::Send,
-                        appearance,
-                    ))
-                    .finish(),
-            )
-            .with_margin_top(8.)
-            .finish(),
+        let resolve = pr.pill(
+            &format!("{key}-resolve:{}", doubt.id),
+            text(
+                if doubt.resolved {
+                    "Resolved ✓"
+                } else {
+                    "Resolve"
+                },
+                SMALL + 1.,
+                fg,
+                appearance,
+            ),
+            PrAction::Resolve(doubt.id.clone()),
+            appearance,
         );
-        Some(
-            ConstrainedBox::new(
-                Container::new(column.finish())
-                    .with_uniform_padding(12.)
-                    .with_background(theme.surface_1())
-                    .with_border(Border::all(1.).with_border_fill(theme.outline()))
-                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-                    .finish(),
-            )
-            .with_max_width(560.)
-            .finish(),
-        )
+        let body = answer.map(|answer| {
+            let agent: Box<dyn Element> = match answer {
+                Some(editor) => ChildView::new(editor).finish(),
+                None => text(pr.state(doubt), size, muted, appearance),
+            };
+            let agent = Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(text(
+                    format!("agent · {} · unverified", doubt.title),
+                    SMALL + 1.,
+                    muted,
+                    appearance,
+                ))
+                .with_child(Container::new(agent).with_margin_top(4.).finish())
+                .finish();
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_child(self.render_pr_place(
+                    pr,
+                    &format!("{key}-place:{}", doubt.id),
+                    &doubt.path,
+                    doubt.line_start,
+                    doubt.line_end,
+                    appearance,
+                ))
+                .with_child(
+                    Text::new(doubt.question.clone(), appearance.ui_font_family(), size)
+                        .with_color(fg)
+                        .finish(),
+                )
+                .with_child(
+                    Container::new(agent)
+                        .with_margin_top(8.)
+                        .with_uniform_padding(8.)
+                        .with_background(theme.surface_2())
+                        .with_border(Border::left(2.).with_border_fill(theme.outline()))
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                        .finish(),
+                )
+                .finish()
+        });
+        render_note_card(&title, Some(resolve), Some(&click), body, app)
     }
 
-    /// The Send to choices, grouped by what each session will see when it reads files.
-    fn render_pr_targets(
+    /// `path:Lx–Ly`, jumping there on click.
+    fn render_pr_place(
         &self,
         pr: &PrReview,
-        composer: &Composer,
+        key: &str,
+        path: &str,
+        start: i32,
+        end: i32,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
+        let color = appearance.theme().active_ui_text_color().into_solid();
+        Container::new(pr.row(
+            key,
+            text(lines_label(path, start, end), SMALL + 1., color, appearance),
+            PrAction::JumpTo {
+                path: path.to_string(),
+                line: start.max(1) as u32,
+            },
+            appearance,
+        ))
+        .with_margin_bottom(4.)
+        .finish()
+    }
+
+    fn render_pr_note(&self, pr: &PrReview, entry: &Entry, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let fg = appearance.theme().active_ui_text_color().into_solid();
+        let to = match entry.target.as_str() {
+            "" => String::new(),
+            ALL => " → all sessions (Instruct)".to_string(),
+            name => format!(" → {name}"),
+        };
+        let title = format!("{}{to} · {}", entry.author_name, when(entry.created));
+        let body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(self.render_pr_place(
+                pr,
+                &format!("note-place:{}", entry.entry_id),
+                &entry.path,
+                entry.line_start,
+                entry.line_end,
+                appearance,
+            ))
+            .with_child(
+                Text::new(
+                    entry.body.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size(),
+                )
+                .with_color(fg)
+                .finish(),
+            )
+            .finish();
+        render_note_card(&title, None, None, Some(body), app)
+    }
+
+    /// The conversation's filter row and its cards, for the comment list in a PR review.
+    pub(crate) fn render_pr_thread(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, Box<dyn Element>)> {
+        let pr = self.pr.as_ref()?;
+        let review = pr.review.as_ref()?;
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let fg = theme.active_ui_text_color().into_solid();
         let muted = theme.nonactive_ui_text_color().into_solid();
         let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let mut group = |label: &str, options: Vec<(String, Target, bool)>| {
-            if options.is_empty() {
-                return;
-            }
-            column.add_child(
-                Container::new(text(label.to_string(), SMALL, muted, appearance))
-                    .with_margin_top(6.)
-                    .finish(),
-            );
-            for (label, target, disabled) in options {
-                let color = if disabled { muted } else { fg };
-                let mut row = text(label, size, color, appearance);
-                if target == composer.target {
-                    row = Container::new(row)
-                        .with_background(theme.surface_2())
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                        .finish();
-                }
-                if disabled {
-                    column.add_child(Container::new(row).with_horizontal_padding(8.).finish());
-                } else {
-                    column.add_child(pr.row(
-                        &format!("target:{}", target.key()),
-                        row,
-                        PrAction::Target(target),
-                        appearance,
-                    ));
-                }
-            }
-        };
-        let label = |s: &Session| {
-            let summary: String = s.title.chars().take(60).collect();
-            let date = s
-                .modified
-                .map_or(String::new(), |at| format!(" · {}", at.format("%b %-d")));
-            let gone = if s.missing { " · folder gone" } else { "" };
-            format!("{summary}{date}{gone}")
-        };
-        group(
-            "Open in coconut",
-            pr.sessions
-                .iter()
-                .filter(|s| s.terminal.is_some())
-                .map(|s| (s.title.clone(), Target::of(s), false))
-                .collect(),
-        );
-        for (relation, name) in [
-            (Relation::ThisPr, "This PR"),
-            (Relation::OtherPr, "Other PRs in this repo"),
-            (Relation::Clone, "Your clone of this repo"),
-        ] {
-            group(
-                name,
-                pr.sessions
+        let items = pr.thread_items();
+        let filter =
+            |on: bool, label: String| text(label, size, if on { fg } else { muted }, appearance);
+        let commit = pr
+            .thread
+            .commit
+            .as_ref()
+            .map_or("Commit ▾".to_string(), |sha| {
+                let subject = review
+                    .commits
                     .iter()
-                    .filter(|s| s.terminal.is_none() && s.relation == relation)
-                    .map(|s| (label(s), Target::of(s), s.missing))
-                    .collect(),
-            );
+                    .find(|commit| &commit.sha == sha)
+                    .map_or("", |commit| commit.subject.as_str());
+                format!("{} {subject} ▾", short(sha))
+            });
+        let header = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(6.)
+            .with_child(text(
+                format!("Conversation {}", items.len()),
+                size,
+                fg,
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-pr",
+                filter(pr.thread.commit.is_none(), "Whole PR".to_string()),
+                PrAction::ThreadCommit(None),
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-commit",
+                filter(pr.thread.commit.is_some(), commit),
+                PrAction::PickThreadCommit,
+                appearance,
+            ))
+            .with_child(pr.pill(
+                "thread-asks",
+                filter(pr.thread.asks, "Asks".to_string()),
+                PrAction::ThreadAsks,
+                appearance,
+            ))
+            .finish();
+        let mut body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(8.);
+        if pr.thread.picking_commit {
+            for commit in &review.commits {
+                body.add_child(pr.row(
+                    &format!("thread-commit:{}", commit.sha),
+                    text(
+                        format!("{} {}", short(&commit.sha), commit.subject),
+                        size,
+                        fg,
+                        appearance,
+                    ),
+                    PrAction::ThreadCommit(Some(commit.sha.clone())),
+                    appearance,
+                ));
+            }
         }
-        group(
-            "New",
-            vec![(
-                "New session in this PR's checkout".to_string(),
-                Target::New,
-                false,
-            )],
-        );
-        if pr.loading_sessions {
-            column.add_child(text("loading sessions…", SMALL, muted, appearance));
+        if items.is_empty() {
+            body.add_child(text(
+                "Press + in the gutter to comment; type @ to ask a session.",
+                size,
+                muted,
+                appearance,
+            ));
         }
-        Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_max_height(260.)
-                .finish(),
-        )
-        .with_margin_top(4.)
-        .with_uniform_padding(6.)
-        .with_border(Border::all(1.).with_border_fill(theme.outline()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish()
+        for item in items {
+            body.add_child(match item {
+                ThreadItem::Ask(doubt) => self.render_pr_ask(
+                    pr,
+                    doubt,
+                    Some(pr.thread_answers.get(&doubt.id)),
+                    "thread",
+                    PrAction::Jump(doubt.id.clone()),
+                    app,
+                ),
+                ThreadItem::Note(entry) => self.render_pr_note(pr, entry, app),
+            });
+        }
+        Some((header, body.finish()))
     }
 }

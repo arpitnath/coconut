@@ -67,6 +67,25 @@ fn store_keeps_doubts_per_review() {
     assert_eq!(loaded[0].id, d.id);
     store.save(&review).unwrap();
     assert_eq!(store.doubts(&review.pr).len(), 1);
+
+    let note = Entry::by_user(
+        "n1".to_string(),
+        "src/b.rs".to_string(),
+        (2, 2),
+        "h".to_string(),
+        "nit".to_string(),
+        String::new(),
+    );
+    store.save_entry(&review.pr, &note).unwrap();
+    store.save_entry(&review.pr, &Entry::ask(&d)).unwrap();
+    store.save_entry(&review.pr, &Entry::answer(&d)).unwrap();
+    let thread = store.entries(&review.pr);
+    assert_eq!(thread.len(), 3);
+    let answer = thread.iter().find(|e| e.is_agent()).unwrap();
+    assert_eq!(answer.reply_to.as_deref(), Some(d.id.as_str()));
+    assert_eq!(answer.body, "because");
+    store.delete_entry(&review.pr, "n1").unwrap();
+    assert_eq!(store.entries(&review.pr).len(), 2);
 }
 
 #[test]

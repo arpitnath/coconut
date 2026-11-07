@@ -13,13 +13,14 @@ use warpui::keymap::Keystroke;
 use warpui::text_layout::ClipConfig;
 use warpui::units::Pixels;
 use warpui::{
-    AppContext, Element, Entity, FocusContext, ModelHandle, SingletonEntity, TypedActionView, View,
-    ViewContext, ViewHandle,
+    AppContext, Element, Entity, EntityId, FocusContext, ModelHandle, SingletonEntity,
+    TypedActionView, View, ViewContext, ViewHandle,
 };
 
 use crate::code::editor::comments::{EditorCommentsModel, PendingCommentEvent};
 use crate::code::editor::line::EditorLineLocation;
 use crate::code_review::comments::{CommentId, CommentOrigin};
+use crate::code_review::pr_entry::{EntryTarget, EntryTargetEvent};
 use crate::editor::InteractionState;
 use crate::notebooks::editor::model::NotebooksEditorModel;
 use crate::notebooks::editor::rich_text_styles;
@@ -69,6 +70,10 @@ pub struct CommentEditor {
     save_button_disabled: bool,
     laid_out_size: RefCell<Option<Vector2F>>,
     is_imported_comment: bool,
+    id: EntityId,
+    entry_target: Option<ViewHandle<EntryTarget>>,
+    /// `@`s and length of the text after the last edit, to spot an `@` just typed.
+    typed: (usize, usize),
 }
 
 impl CommentEditor {
@@ -99,6 +104,9 @@ impl CommentEditor {
             save_button_disabled: true,
             laid_out_size: RefCell::new(None),
             is_imported_comment: false,
+            id: ctx.view_id(),
+            entry_target: None,
+            typed: (0, 0),
         };
         me.update_save_button_state(ctx);
         me
@@ -136,9 +144,57 @@ impl CommentEditor {
             save_button_disabled: true,
             laid_out_size: RefCell::new(None),
             is_imported_comment: false,
+            id: ctx.view_id(),
+            entry_target: None,
+            typed: (0, 0),
         };
         me.update_save_button_state(ctx);
         me
+    }
+
+    /// Puts `target` above the text whenever it is attached to this box.
+    pub fn set_entry_target(
+        &mut self,
+        target: ViewHandle<EntryTarget>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.entry_target.as_ref() == Some(&target) {
+            return;
+        }
+        ctx.subscribe_to_view(&target, |me, _, event, ctx| match event {
+            EntryTargetEvent::Closed => {
+                if me.attached_target(ctx).is_some() {
+                    ctx.focus(&me.editor);
+                }
+            }
+        });
+        self.entry_target = Some(target);
+    }
+
+    fn attached_target(&self, app: &AppContext) -> Option<&ViewHandle<EntryTarget>> {
+        self.entry_target
+            .as_ref()
+            .filter(|target| target.as_ref(app).owner() == Some(self.id))
+    }
+
+    /// Opens the target's session list when the edit was an `@` typed, taking the `@` back out.
+    fn open_target_on_at(&mut self, ctx: &mut ViewContext<Self>) {
+        let typed = self.measure(ctx);
+        let (ats, len) = std::mem::replace(&mut self.typed, typed);
+        if typed != (ats + 1, len + 1) {
+            return;
+        }
+        let Some(target) = self.attached_target(ctx).cloned() else {
+            return;
+        };
+        self.typed = (ats, len);
+        self.editor.update(ctx, |editor, ctx| editor.backspace(ctx));
+        target.update(ctx, |target, ctx| target.open(ctx));
+    }
+
+    fn measure(&self, app: &AppContext) -> (usize, usize) {
+        let text = self.comment_text(app);
+        (text.matches('@').count(), text.len())
     }
 
     #[cfg_attr(not(feature = "local_fs"), allow(unused))]
@@ -232,6 +288,7 @@ impl CommentEditor {
     fn handle_editor_event(&mut self, event: &EditorViewEvent, ctx: &mut ViewContext<Self>) {
         match event {
             EditorViewEvent::Edited => {
+                self.open_target_on_at(ctx);
                 self.update_save_button_state(ctx);
                 ctx.emit(CommentEditorEvent::ContentChanged);
             }
@@ -256,6 +313,7 @@ impl CommentEditor {
             editor.reset_with_markdown("", ctx);
         });
         self.line = Some(line.clone());
+        self.typed = self.measure(ctx);
         self.update_save_button_state(ctx);
     }
 
@@ -275,6 +333,7 @@ impl CommentEditor {
 
         self.comment_id = Some(*id);
         self.line = line;
+        self.typed = self.measure(ctx);
         self.show_remove_button = true;
         self.is_imported_comment = origin.is_imported_from_github();
 
@@ -294,6 +353,7 @@ impl CommentEditor {
         });
         self.comment_id = None;
         self.line = None;
+        self.typed = self.measure(ctx);
         self.show_remove_button = false;
         self.is_imported_comment = false;
 
@@ -408,10 +468,13 @@ impl View for CommentEditor {
         let border_color = blended_colors::neutral_4(theme);
 
         let footer_row = self.render_footer_row(appearance, background);
+        let target = self.attached_target(ctx);
+        let max_height = if target.is_some() { 480. } else { 200. };
 
         Container::new(
             ConstrainedBox::new(
                 Flex::column()
+                    .with_children(target.map(|target| ChildView::new(target).finish()))
                     .with_child(
                         Shrinkable::new(
                             1.,
@@ -434,7 +497,7 @@ impl View for CommentEditor {
                     )
                     .finish(),
             )
-            .with_max_height(200.)
+            .with_max_height(max_height)
             .with_max_width(DEFAULT_COMMENT_MAX_WIDTH)
             .finish(),
         )
