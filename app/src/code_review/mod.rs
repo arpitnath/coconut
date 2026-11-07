@@ -13,6 +13,7 @@ pub mod git_repo_model;
 mod git_repo_models;
 pub mod github_repo_model;
 mod hidden_lines;
+pub mod pr_entry;
 pub mod telemetry_event;
 
 pub(crate) mod code_review_header;
@@ -105,6 +106,7 @@ pub fn init(app: &mut AppContext) {
     diff_menu::init(app);
     diff_selector::init(app);
     git_dialog::init(app);
+    code_review_view::init_pr_review(app);
 }
 
 /// Uses heuristics to determine if a file is auto-generated.

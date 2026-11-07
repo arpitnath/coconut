@@ -3,7 +3,7 @@
 /// It also handles applying an optional diff to the file content that will be applied
 /// when the file is loaded.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -303,6 +303,15 @@ pub(super) enum HoverContentSegment {
 }
 
 /// State for the LSP hover tooltip.
+pub(super) struct HoverIntel {
+    pub(super) root: PathBuf,
+    pub(super) changed: Arc<HashSet<String>>,
+    pub(super) seq: u64,
+    pub(super) note: Option<String>,
+    pub(super) touched: Option<String>,
+    pub(super) touched_cache: std::collections::HashMap<(String, usize), String>,
+}
+
 pub(super) enum LspHoverState {
     None,
     Loading(Option<AbortHandle>),
@@ -379,8 +388,9 @@ struct SentLspRequest {
 /// Pause after a crashed server is back before its unanswered request is re-issued.
 const REPLAY_DELAY: Duration = Duration::from_millis(500);
 
-pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 400.;
-pub(super) const HOVER_TOOLTIP_MAX_HEIGHT: f32 = 100.;
+pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 560.;
+pub(super) const HOVER_TOOLTIP_MAX_HEIGHT_FRACTION: f32 = 0.4;
+pub(super) const HOVER_TOOLTIP_FALLBACK_MAX_HEIGHT: f32 = 240.;
 
 pub struct LocalCodeEditorView {
     pub(super) editor: ViewHandle<CodeEditorView>,
@@ -389,6 +399,7 @@ pub struct LocalCodeEditorView {
     is_new_file: bool,
     diff_type: Option<DiffType>,
     selection_as_context_tooltip: Option<SelectionAsContextTooltip>,
+    pub(super) hover_intel: Option<HoverIntel>,
     /// A marker for when the backing file has first been loaded. This is used to prevent applying
     /// a diff before it can be properly calculated.
     file_loaded: Condition,
@@ -749,6 +760,7 @@ impl LocalCodeEditorView {
             enable_diff_nav_by_default,
             file_loaded: Condition::new(),
             selection_as_context_tooltip: None,
+            hover_intel: None,
             was_edited: false,
             base_content_version: None,
             has_remote_conflict: false,
@@ -3064,6 +3076,19 @@ impl LocalCodeEditorView {
         self
     }
 
+    /// Adds where the hovered symbol is declared and used to its hover card; `changed` holds the
+    /// pull request's changed files, relative to `root`.
+    pub(crate) fn enable_hover_intel(&mut self, root: PathBuf, changed: Arc<HashSet<String>>) {
+        self.hover_intel = Some(HoverIntel {
+            root,
+            changed,
+            seq: 0,
+            note: None,
+            touched: None,
+            touched_cache: Default::default(),
+        });
+    }
+
     /// Sets the find references card provider on the underlying editor.
     pub(crate) fn with_find_references_provider(
         self,
@@ -3200,7 +3225,7 @@ impl LocalCodeEditorView {
     /// and the user has not disabled it for that project. Servers that are not installed, or whose
     /// installation check is still running, are left to the footer; the check's completion retries.
     #[cfg(feature = "local_fs")]
-    fn start_lsp_for_path(path: PathBuf, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn start_lsp_for_path<V: warpui::View>(path: PathBuf, ctx: &mut ViewContext<V>) {
         use crate::code::lsp_workspace::{EnablementState, LspRepoStatus, LspTask};
 
         let Some(language_id) = LanguageId::from_path(&path) else {
@@ -4116,6 +4141,7 @@ impl View for LocalCodeEditorView {
             .with_child(base_with_handler);
 
         let editor = self.editor().as_ref(app);
+        let mut tooltips = Vec::new();
         if self.selection_as_context_tooltip.is_some() {
             // When a single terminal exists in the window and the user has made a selection (but isn't currently selecting),
             // we render a tooltip that allows them to add the selected text to the terminal context.
@@ -4124,11 +4150,12 @@ impl View for LocalCodeEditorView {
                 && FeatureFlag::SelectionAsContext.is_enabled()
                 && !editor.is_selecting()
             {
-                let tooltip = self.render_selection_tooltip(app);
-                if let Some(tooltip) = tooltip {
-                    stack.add_positioned_child(tooltip, editor.selection_position_anchor(app))
-                }
+                tooltips.extend(self.render_selection_tooltip(app));
             }
+        }
+        if !tooltips.is_empty() {
+            let row = Flex::row().with_spacing(6.).with_children(tooltips).finish();
+            stack.add_positioned_child(row, editor.selection_position_anchor(app));
         }
 
         // Render context menu if open

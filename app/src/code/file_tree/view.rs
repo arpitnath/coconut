@@ -8,6 +8,7 @@ use itertools::Itertools;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use render::RenderState;
+pub use render::render_tree_row;
 use repo_metadata::file_tree_store::{
     FileTreeDirectoryEntryState, FileTreeEntryState, FileTreeFileMetadata,
 };
@@ -47,7 +48,7 @@ use crate::menu::{Menu, MenuItem, MenuItemFields};
 use crate::terminal::input::InputDropTargetData;
 use crate::terminal::view::{TerminalDropTargetData, TerminalView};
 use crate::ui_components::icons::Icon;
-use crate::ui_components::item_highlight::{ImageOrIcon, ItemHighlightState};
+use crate::ui_components::item_highlight::ItemHighlightState;
 #[cfg(feature = "local_fs")]
 use crate::util::file::external_editor::EditorSettings;
 use crate::util::openable_file_type::{
@@ -169,7 +170,7 @@ pub fn init(app: &mut AppContext) {
 }
 
 // Constants matching the Drive panel styling
-const ITEM_FONT_SIZE: f32 = 14.;
+pub const ITEM_FONT_SIZE: f32 = 14.;
 const FOLDER_INDENT: f32 = 16.; // Indentation per folder level
 const ITEM_PADDING: f32 = 4.;
 
@@ -1806,68 +1807,6 @@ impl FileTreeView {
         item_highlight_state: ItemHighlightState,
         editor_view: Option<&ViewHandle<EditorView>>,
     ) -> Box<dyn Element> {
-        // Create the folder header row
-        let mut header_row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-        // Add an indentation spacer based on the depth of the item in the file tree.
-        if render_state.depth > 0 {
-            header_row.add_child(
-                Container::new(
-                    ConstrainedBox::new(Empty::new().finish())
-                        .with_width(render_state.depth as f32 * FOLDER_INDENT)
-                        .finish(),
-                )
-                .finish(),
-            );
-        }
-
-        // Add expand/collapse button if the item is expandable.
-        let expand_icon = render_state.is_expanded.map(|expanded| {
-            if expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            }
-        });
-
-        let expand_icon = match expand_icon {
-            Some(icon) => {
-                let chevron_icon_color = item_highlight_state.text_and_icon_color(appearance);
-                icon.to_warpui_icon(chevron_icon_color.into()).finish()
-            }
-            None => Empty::new().finish(),
-        };
-
-        header_row.add_child(
-            Container::new(
-                ConstrainedBox::new(expand_icon)
-                    .with_width(FOLDER_INDENT)
-                    .with_height(FOLDER_INDENT)
-                    .finish(),
-            )
-            .with_margin_right(4.)
-            .finish(),
-        );
-
-        // Add the icon for the item.
-        let icon_color = item_highlight_state.text_and_icon_color(appearance);
-        let icon = match render_state.icon {
-            ImageOrIcon::Icon(icon) => icon.to_warpui_icon(icon_color.into()).finish(),
-            ImageOrIcon::Image(image) => image,
-        };
-        header_row.add_child(
-            Container::new(
-                ConstrainedBox::new(icon)
-                    .with_width(FOLDER_INDENT)
-                    .with_height(FOLDER_INDENT)
-                    .finish(),
-            )
-            .with_margin_right(8.)
-            .finish(),
-        );
-
         let text_color = item_highlight_state.text_and_icon_color(appearance);
         let text_style = if render_state.is_ignored {
             Properties::default()
@@ -1876,53 +1815,32 @@ impl FileTreeView {
         } else {
             Properties::default()
         };
-        match editor_view {
+        let label = match editor_view {
             Some(editor_view) => {
-                header_row.add_child(
-                    Shrinkable::new(
-                        1.,
-                        Dismiss::new(Clipped::new(ChildView::new(editor_view).finish()).finish())
-                            .on_dismiss(|ctx, _app| {
-                                ctx.dispatch_typed_action(FileTreeAction::DismissEditor);
-                            })
-                            .finish(),
-                    )
-                    .finish(),
-                );
+                Dismiss::new(Clipped::new(ChildView::new(editor_view).finish()).finish())
+                    .on_dismiss(|ctx, _app| {
+                        ctx.dispatch_typed_action(FileTreeAction::DismissEditor);
+                    })
+                    .finish()
             }
-            None => {
-                header_row.add_child(
-                    Shrinkable::new(
-                        1.,
-                        Text::new_inline(
-                            render_state.display_name,
-                            appearance.ui_font_family(),
-                            ITEM_FONT_SIZE,
-                        )
-                        .with_color(text_color)
-                        .with_style(text_style)
-                        .finish(),
-                    )
-                    .finish(),
-                );
-            }
-        }
-
-        let mut container = Container::new(header_row.finish())
-            .with_padding_top(ITEM_PADDING)
-            .with_padding_bottom(ITEM_PADDING)
-            .with_padding_left(8.)
-            .with_padding_right(8.);
-
-        if let Some(background_color) = item_highlight_state.background_color(appearance) {
-            container = container.with_background(background_color);
-        }
-
-        if let Some(corner_radius) = item_highlight_state.corner_radius() {
-            container = container.with_corner_radius(corner_radius);
-        }
-
-        container.finish()
+            None => Text::new_inline(
+                render_state.display_name,
+                appearance.ui_font_family(),
+                ITEM_FONT_SIZE,
+            )
+            .with_color(text_color)
+            .with_style(text_style)
+            .finish(),
+        };
+        render_tree_row(
+            render_state.icon,
+            render_state.is_expanded,
+            render_state.depth,
+            label,
+            Vec::new(),
+            item_highlight_state,
+            appearance,
+        )
     }
 
     fn is_item_expanded(&self, root_path: &StandardizedPath, item: &FileTreeItem) -> Option<bool> {

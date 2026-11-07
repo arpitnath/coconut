@@ -155,6 +155,46 @@ fn render_comment_file_path_header(
     }
 }
 
+/// A comment card with a title header over an arbitrary body; collapsed without one.
+pub(crate) fn render_note_card(
+    title: &str,
+    header_trailing_element: Option<Box<dyn Element>>,
+    on_header_click: Option<&HeaderClickHandler>,
+    body: Option<Box<dyn Element>>,
+    app: &AppContext,
+) -> Box<dyn Element> {
+    let Some(body) = body else {
+        return render_collapsed_comment_card(
+            title,
+            false,
+            header_trailing_element,
+            on_header_click,
+            app,
+        );
+    };
+    let appearance = Appearance::as_ref(app);
+    let theme = appearance.theme();
+    let card = Flex::column()
+        .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+        .with_child(render_comment_file_path_header(
+            title,
+            false,
+            header_trailing_element,
+            CornerRadius::with_top(Radius::Pixels(8.)),
+            on_header_click,
+            appearance,
+        ))
+        .with_child(
+            Container::new(body)
+                .with_background(Fill::Solid(neutral_1(theme)))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                .with_uniform_padding(8.)
+                .finish(),
+        )
+        .finish();
+    comment_card_container(card, theme)
+}
+
 fn render_comment_text_section(
     comment_editor: &ViewHandle<RichTextEditorView>,
     last_updated_duration: Duration,

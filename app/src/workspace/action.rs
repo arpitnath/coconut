@@ -211,6 +211,11 @@ pub enum WorkspaceAction {
     AddTerminalTab {
         hide_homepage: bool,
     },
+    /// Opens a terminal tab in `dir`, in the active tab's group, with `input` typed but not run.
+    AddTerminalTabIn {
+        dir: std::path::PathBuf,
+        input: String,
+    },
     AddTabWithShell {
         shell: AvailableShell,
     },
@@ -502,8 +507,10 @@ pub enum WorkspaceAction {
     NewProject,
     /// Open a project's tab group, creating it with the project's default tabs if needed.
     OpenProject(crate::projects::ProjectId),
-    /// Open the project whose git remote matches a GitHub pull request URL.
-    OpenPrUrl(String),
+    /// `workspace:open_review <url>`: open a GitHub pull request in its own review project.
+    OpenReview(String),
+    /// Open the "Open a pull request" modal.
+    OpenPullRequestModal,
     /// Tail a language server's log file in a new terminal pane.
     OpenLspLogs { log_path: std::path::PathBuf },
     /// Open a new window holding a new group for the project.
@@ -626,6 +633,7 @@ impl WorkspaceAction {
             | ToggleTabGroupColor { .. }
             | AddDefaultTab
             | AddTerminalTab { .. }
+            | AddTerminalTabIn { .. }
             | AddTabWithShell { .. }
             | AddGetStartedTab
             | AddDockerSandboxTab
@@ -639,7 +647,7 @@ impl WorkspaceAction {
             | OpenRepository { .. }
             | SelectTabConfig(_)
             | OpenProject(_)
-            | OpenPrUrl(_)
+            | OpenReview(_)
             | OpenLspLogs { .. }
             | ToggleVerticalTabsPanel
             | OpenVerticalTabsPanel => true, // actions that actually change a state of the state of user's
@@ -711,6 +719,7 @@ impl WorkspaceAction {
             | OpenTabConfigRepoPicker { .. }
             | OpenNewWorktreeModal
             | NewProject
+            | OpenPullRequestModal
             | OpenProjectInNewWindow(_)
             | AddProjectRoot(_)
             | RemoveProjectRoot(..)

@@ -17,7 +17,7 @@ use super::edit_log::LogLocation;
 use super::editor_management::CommitSha;
 use schema::{objects, turn_files, turns};
 
-mod schema;
+pub(crate) mod schema;
 
 #[cfg(test)]
 #[path = "mod_tests.rs"]
@@ -126,13 +126,7 @@ impl TrailStore {
         if let Some(store) = open.get(&db) {
             return Some(store.clone());
         }
-        let store = match Self::open(&db) {
-            Ok(store) => Arc::new(store),
-            Err(err) => {
-                log::warn!("Failed to open the agent trail at {}: {err:#}", db.display());
-                return None;
-            }
-        };
+        let store = Self::open_logged(&db)?;
         if let Some(log) = location.log_path(repo_root)
             && let Err(err) = store.import(&log)
         {
@@ -140,6 +134,27 @@ impl TrailStore {
         }
         open.insert(db, store.clone());
         Some(store)
+    }
+
+    /// The store at `db`, opened once per database.
+    pub fn at(db: &Path) -> Option<Arc<Self>> {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = open.get(db) {
+            return Some(store.clone());
+        }
+        let store = Self::open_logged(db)?;
+        open.insert(db.to_path_buf(), store.clone());
+        Some(store)
+    }
+
+    fn open_logged(db: &Path) -> Option<Arc<Self>> {
+        match Self::open(db) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(err) => {
+                log::warn!("Failed to open the agent trail at {}: {err:#}", db.display());
+                None
+            }
+        }
     }
 
     pub fn open(db: &Path) -> Result<Self> {
@@ -158,7 +173,7 @@ impl TrailStore {
         })
     }
 
-    fn conn(&self) -> MutexGuard<'_, SqliteConnection> {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, SqliteConnection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -228,7 +243,6 @@ impl TrailStore {
     }
 
     /// One line per session that changed files in the repo, latest first.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn sessions_summary(&self, repo_root: &Path) -> Vec<SessionSummary> {
         let loaded: Vec<(Turn, String)> = turns::table
             .inner_join(turn_files::table)

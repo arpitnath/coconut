@@ -992,6 +992,67 @@ impl CommentListView {
         }
     }
 
+    fn resizable(&self, panel: Box<dyn Element>) -> Box<dyn Element> {
+        Resizable::new(self.view_state.resizable_state.clone(), panel)
+            .with_dragbar_side(DragBarSide::Top)
+            .with_dragbar_color(warpui::elements::Fill::Solid(
+                warpui::color::ColorU::transparent_black(),
+            ))
+            .with_bounds_callback(Box::new(|window_size| {
+                (100.0, (window_size.y() * 0.8).max(100.0))
+            }))
+            .on_resize(|ctx, _| {
+                ctx.notify();
+            })
+            .finish()
+    }
+
+    /// A pull request review's conversation in place of the comment batch, whose Send stays.
+    fn render_thread(
+        &self,
+        filters: Box<dyn Element>,
+        thread: Box<dyn Element>,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(self.render_visibility_toggle(appearance))
+            .with_child(Expanded::new(1., Clipped::new(filters).finish()).finish());
+        if self.has_non_outdated_comments() {
+            row.add_child(self.render_header_right(appearance));
+        }
+        let header = Container::new(row.finish())
+            .with_background(neutral_3(theme))
+            .with_vertical_padding(8.)
+            .with_horizontal_padding(16.)
+            .with_corner_radius(CornerRadius::with_top(Radius::Pixels(8.)))
+            .finish();
+        if self.is_collapsed {
+            return header;
+        }
+        let scrollable = NewScrollable::vertical(
+            SingleAxisConfig::Clipped {
+                handle: self.view_state.scroll_state.clone(),
+                child: Container::new(thread).with_uniform_padding(16.).finish(),
+            },
+            theme.nonactive_ui_detail().into(),
+            theme.active_ui_detail().into(),
+            warpui::elements::Fill::None,
+        )
+        .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
+        .with_propagate_mousewheel_if_not_handled(true)
+        .finish();
+        self.resizable(
+            Flex::column()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_child(header)
+                .with_child(Expanded::new(1., scrollable).finish())
+                .finish(),
+        )
+    }
+
     fn close_overflow_menu(&mut self, ctx: &mut ViewContext<Self>) {
         self.active_overflow_comment_id.take();
         ctx.notify();
@@ -1053,11 +1114,16 @@ impl Entity for CommentListView {
 
 impl View for CommentListView {
     fn render(&self, ctx: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(ctx);
+        if let Some(parent) = self.parent.upgrade(ctx)
+            && let Some((filters, thread)) = parent.as_ref(ctx).render_pr_thread(ctx)
+        {
+            return self.render_thread(filters, thread, appearance);
+        }
+
         if self.comments_by_id.is_empty() {
             return Empty::new().finish();
         }
-
-        let appearance = Appearance::as_ref(ctx);
 
         if self.is_collapsed {
             self.render_header(appearance)
@@ -1088,18 +1154,7 @@ impl View for CommentListView {
                 panel = stack.finish();
             }
 
-            Resizable::new(self.view_state.resizable_state.clone(), panel)
-                .with_dragbar_side(DragBarSide::Top)
-                .with_dragbar_color(warpui::elements::Fill::Solid(
-                    warpui::color::ColorU::transparent_black(),
-                ))
-                .with_bounds_callback(Box::new(|window_size| {
-                    (100.0, (window_size.y() * 0.8).max(100.0))
-                }))
-                .on_resize(|ctx, _| {
-                    ctx.notify();
-                })
-                .finish()
+            self.resizable(panel)
         }
     }
 

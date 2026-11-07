@@ -169,9 +169,10 @@ use crate::pane_group::{
     PaneId, PanesLayout, ProcessPanelPane, TabBarHoverIndex, TerminalPaneId,
 };
 use crate::persistence::ModelEvent;
+use crate::reviews::open_modal::{OpenPrModal, OpenPrModalEvent};
 use crate::projects::{
-    NewProjectModal, NewProjectModalEvent, ProjectId, ProjectManagementModel, ProjectsModel,
-    ProjectsModelEvent,
+    NewProjectModal, NewProjectModalEvent, ProjectConfig, ProjectId, ProjectManagementModel,
+    ProjectsModel, ProjectsModelEvent, ReviewSection, Role,
 };
 use crate::prompt::editor_modal::{
     EditorModal as PromptEditorModal, EditorModalEvent as PromptEditorModalEvent,
@@ -726,6 +727,7 @@ pub struct Workspace {
     pending_session_config_replacement: Option<PendingSessionConfigReplacement>,
     new_worktree_modal: ModalViewState<Modal<NewWorktreeModal>>,
     new_project_modal: ModalViewState<Modal<NewProjectModal>>,
+    open_pr_modal: ModalViewState<Modal<OpenPrModal>>,
     /// Group whose project configures the next tab's terminal, for tabs that join a group only
     /// after they are created.
     next_tab_group: Option<TabGroupId>,
@@ -1478,6 +1480,36 @@ impl Workspace {
         ModalViewState::new(modal)
     }
 
+    fn build_open_pr_modal(ctx: &mut ViewContext<Self>) -> ModalViewState<Modal<OpenPrModal>> {
+        let body = ctx.add_typed_action_view(OpenPrModal::new);
+        ctx.subscribe_to_view(&body, |me, _, event, ctx| match event {
+            OpenPrModalEvent::Close => me.close_open_pr_modal(ctx),
+            OpenPrModalEvent::Open(url) => {
+                me.close_open_pr_modal(ctx);
+                let url = url.clone();
+                me.open_review(&url, ctx);
+            }
+        });
+        let modal = ctx.add_typed_action_view(|ctx| {
+            Modal::new(Some("Open a pull request".to_string()), body, ctx).with_modal_style(
+                UiComponentStyles {
+                    width: Some(460.),
+                    ..Default::default()
+                },
+            )
+        });
+        ctx.subscribe_to_view(&modal, |me, _, event, ctx| match event {
+            ModalEvent::Close => me.close_open_pr_modal(ctx),
+        });
+        ModalViewState::new(modal)
+    }
+
+    fn close_open_pr_modal(&mut self, ctx: &mut ViewContext<Self>) {
+        self.current_workspace_state.is_open_pr_modal_open = false;
+        self.open_pr_modal.close();
+        ctx.notify();
+    }
+
     fn close_new_project_modal(&mut self, ctx: &mut ViewContext<Self>) {
         self.current_workspace_state.is_new_project_modal_open = false;
         self.new_project_modal.close();
@@ -1967,6 +1999,7 @@ impl Workspace {
         let tab_config_params_modal = Self::build_tab_config_params_modal(ctx);
         let new_worktree_modal = Self::build_new_worktree_modal(ctx);
         let new_project_modal = Self::build_new_project_modal(ctx);
+        let open_pr_modal = Self::build_open_pr_modal(ctx);
 
         let session_config_modal = Self::build_session_config_modal(ctx);
 
@@ -2224,6 +2257,7 @@ impl Workspace {
             pending_session_config_replacement: None,
             new_worktree_modal,
             new_project_modal,
+            open_pr_modal,
             next_tab_group: None,
             next_tab_directory: None,
             command_search_view,
@@ -4561,7 +4595,11 @@ impl Workspace {
                     .into_item(),
             );
             ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.reload(ctx));
-            for (id, config) in ProjectsModel::as_ref(ctx).projects_by_last_opened() {
+            for (id, config) in ProjectsModel::as_ref(ctx)
+                .projects_by_last_opened()
+                .into_iter()
+                .filter(|(_, config)| !config.is_review())
+            {
                 menu_items.push(
                     MenuItemFields::new(format!("Open project: {}", config.name))
                         .with_on_select_action(WorkspaceAction::OpenProject(id.clone()))
@@ -4952,50 +4990,33 @@ impl Workspace {
         self.create_project_group(id, ctx);
     }
 
-    fn open_pr_url(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
-        let window_id = ctx.window_id();
-        let mut toast = |toast: DismissibleToast<WorkspaceAction>, ctx: &mut ViewContext<Self>| {
+    /// Opens the pull request in a review project of its own, creating the project the first time.
+    fn open_review(&mut self, url: &str, ctx: &mut ViewContext<Self>) {
+        let pr = crate::reviews::PrRef::parse(url);
+        let Some((pr, checkout)) = pr.and_then(|pr| Some((pr.clone(), pr.checkout_dir()?))) else {
+            let window_id = ctx.window_id();
             ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+                let toast = DismissibleToast::error("Not a GitHub pull request URL".to_owned());
                 toast_stack.add_ephemeral_toast(toast, window_id, ctx);
             });
-        };
-        let mut segments = url.split("github.com/").nth(1).unwrap_or_default().split('/');
-        let (Some(owner), Some(repo), Some("pull"), Some(number)) = (
-            segments.next(),
-            segments.next(),
-            segments.next(),
-            segments.next(),
-        ) else {
-            toast(
-                DismissibleToast::error("Not a GitHub pull request URL".to_owned()),
-                ctx,
-            );
             return;
         };
-        let slug = format!("{owner}/{repo}");
-        let project = ProjectsModel::as_ref(ctx)
-            .projects_by_last_opened()
-            .into_iter()
-            .find(|(_, config)| {
-                config.canonical_roots().iter().any(|root| {
-                    std::fs::read_to_string(root.join(".git/config"))
-                        .is_ok_and(|git_config| git_config.contains(&slug))
-                })
-            })
-            .map(|(id, _)| id.clone());
-        match project {
-            Some(id) => {
-                self.open_project(id, ctx);
-                toast(
-                    DismissibleToast::default(format!("Run: gh pr checkout {number}")),
-                    ctx,
-                );
+        let name = pr.project_name();
+        let id = pr.project_id();
+        if ProjectsModel::as_ref(ctx).get(&id).is_none() {
+            let mut config = ProjectConfig::new(name, vec![checkout], Role::Review);
+            config.review = Some(ReviewSection {
+                pr: Some(pr.url()),
+                ..Default::default()
+            });
+            if let Err(err) =
+                ProjectsModel::handle(ctx).update(ctx, |model, ctx| model.save(id.clone(), config, ctx))
+            {
+                log::warn!("Failed to create the review project {}: {err:#}", id.as_str());
+                return;
             }
-            None => toast(
-                DismissibleToast::error(format!("No project has a {slug} remote")),
-                ctx,
-            ),
         }
+        self.open_project(id, ctx);
     }
 
     /// Creates a group for the project in this window with its default tabs, even when the
@@ -5027,7 +5048,10 @@ impl Workspace {
         for tab in &tabs {
             self.open_project_default_tab(group_id, tab, ctx);
         }
-        if let Some(index) = self.view_index_in_group(group_id, ViewKind::Editor) {
+        let first = self
+            .view_index_in_group(group_id, ViewKind::Editor)
+            .or_else(|| self.view_index_in_group(group_id, ViewKind::Review));
+        if let Some(index) = first {
             self.activate_tab(index, ctx);
         }
         self.sync_tab_projects(ctx);
@@ -13397,7 +13421,20 @@ impl Workspace {
                     self.render_left_toggle_button(appearance, ctx)
                 }
             }
-            HeaderToolbarItemKind::CodeReview => self.render_right_panel_button(appearance, ctx),
+            HeaderToolbarItemKind::CodeReview => {
+                let in_review_group = self
+                    .tabs
+                    .get(self.active_tab_index)
+                    .and_then(|tab| tab.group_id)
+                    .and_then(|id| self.tab_groups.get(&id))
+                    .and_then(|group| group.project.as_ref())
+                    .and_then(|project| crate::projects::ProjectsModel::as_ref(ctx).get(project))
+                    .is_some_and(|config| config.is_review());
+                if in_review_group {
+                    return None;
+                }
+                self.render_right_panel_button(appearance, ctx)
+            }
             HeaderToolbarItemKind::NotificationsMailbox => {
                 self.render_notifications_mailbox_button(appearance, ctx)
             }
@@ -15650,8 +15687,17 @@ impl TypedActionView for Workspace {
                 );
                 ctx.notify();
             }
+            AddTerminalTabIn { dir, input } => {
+                self.next_tab_directory = Some(dir.clone());
+                match self.tabs.get(self.active_tab_index).and_then(|tab| tab.group_id) {
+                    Some(group_id) => self.new_tab_in_group(group_id, ctx),
+                    None => self.add_terminal_tab(false, ctx),
+                }
+                self.next_tab_directory = None;
+                self.insert_in_input(input, true, false, ctx);
+            }
             AddTabWithShell { shell } => self.add_tab_with_shell(shell.clone(), ctx),
-            AddGetStartedTab => self.add_get_started_tab(ctx),
+            AddGetStartedTab =>self.add_get_started_tab(ctx),
             AddDockerSandboxTab => self.add_docker_sandbox_tab(ctx),
             OpenNewSessionMenu { anchor } => self.open_new_session_dropdown_menu(*anchor, ctx),
             ToggleTabConfigsMenu => self.toggle_tab_configs_menu(ctx),
@@ -15698,7 +15744,15 @@ impl TypedActionView for Workspace {
                 ctx.notify();
             }
             OpenProject(id) => self.open_project(id.clone(), ctx),
-            OpenPrUrl(url) => self.open_pr_url(url, ctx),
+            OpenReview(url) => self.open_review(url, ctx),
+            OpenPullRequestModal => {
+                self.open_pr_modal.view.update(ctx, |modal, ctx| {
+                    modal.body().update(ctx, |body, ctx| body.on_open(ctx));
+                });
+                self.open_pr_modal.open();
+                self.current_workspace_state.is_open_pr_modal_open = true;
+                ctx.notify();
+            }
             OpenLspLogs { log_path } => self.open_lsp_logs(log_path, ctx),
             AddProjectRoot(id) => self.add_project_root(id.clone(), ctx),
             RemoveProjectRoot(id, root) => {
@@ -17514,6 +17568,9 @@ impl View for Workspace {
 
         if self.new_project_modal.is_open() {
             stack.add_child(self.new_project_modal.render());
+        }
+        if self.open_pr_modal.is_open() {
+            stack.add_child(self.open_pr_modal.render());
         }
         if self.new_worktree_modal.is_open() {
             stack.add_child(self.new_worktree_modal.render());

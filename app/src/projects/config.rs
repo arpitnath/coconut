@@ -15,7 +15,8 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 3] = [Role::Develop, Role::Review, Role::Terminal];
+    /// The roles a new project can pick; review projects are made by opening a pull request.
+    pub const PICKABLE: [Role; 2] = [Role::Develop, Role::Terminal];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -76,6 +77,12 @@ pub struct ReviewSection {
     /// Files holding review rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<PathBuf>,
+    /// The pull request a review project reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    /// That pull request's title, as last fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +143,11 @@ impl ProjectConfig {
             review: None,
             trail: None,
         }
+    }
+
+    /// A review project: one pull request, listed under Reviews rather than among projects.
+    pub fn is_review(&self) -> bool {
+        self.review.as_ref().is_some_and(|review| review.pr.is_some())
     }
 
     pub fn trail_enabled(&self) -> bool {

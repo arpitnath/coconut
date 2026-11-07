@@ -5,7 +5,7 @@ mod new_project_modal;
 mod recent;
 mod state;
 
-pub use config::{ProjectConfig, Role, root_for_path};
+pub use config::{ProjectConfig, ReviewSection, Role, root_for_path, slugify};
 pub(crate) use confirm_dialog::init as init_confirm_dialog;
 pub use confirm_dialog::{ConfirmDialog, ConfirmDialogEvent};
 pub use model::{ProjectId, ProjectsModel, ProjectsModelEvent};

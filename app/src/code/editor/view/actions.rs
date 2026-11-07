@@ -770,6 +770,10 @@ pub enum CodeEditorViewAction {
     NewCommentOnLine {
         line: EditorLineLocation,
     },
+    /// Stretches the open comment box's range to `line`.
+    ExtendCommentRange {
+        line: EditorLineLocation,
+    },
     RequestOpenSavedComment {
         uuid: CommentId,
     },
@@ -933,6 +937,7 @@ impl CodeEditorViewAction {
             | Self::RevertDiffHunk { .. }
             | Self::ToggleStagedDiffHunk { .. }
             | Self::NewCommentOnLine { .. }
+            | Self::ExtendCommentRange { .. }
             | Self::RequestOpenSavedComment { .. }
             | Self::MouseHovered { .. }
             | Self::MaybeClickOnHoveredLink(_)
@@ -1253,9 +1258,19 @@ impl TypedActionView for CodeEditorView {
                         model.open_comment_line(line_info, ctx);
                     });
                     ctx.emit(CodeEditorEvent::CommentEditorOpened);
+                    if let Some(target) = &self.entry_target {
+                        let owner = self.active_comment_editor.id();
+                        let line = line_info.line_number().map_or(1, |line| line.as_u32() + 1);
+                        target.update(ctx, |target, ctx| target.attach(owner, line, ctx));
+                    }
 
                     ctx.focus(&self.active_comment_editor);
                     ctx.notify();
+                }
+            }
+            ExtendCommentRange { line } => {
+                if let (Some(target), Some(line)) = (&self.entry_target, line.line_number()) {
+                    target.update(ctx, |target, ctx| target.extend(line.as_u32() + 1, ctx));
                 }
             }
             RequestOpenSavedComment { uuid } => {

@@ -15,14 +15,14 @@ use warp_editor::render::model::Decoration;
 use warpui::elements::{
     Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container,
     CornerRadius, CrossAxisAlignment, Flex, FormattedTextElement, HighlightedHyperlink, Hoverable,
-    MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth,
+    MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth, Text,
 };
 use warpui::{AppContext, Element, ModelHandle, SingletonEntity, ViewContext};
 
 use super::editor::view::{CodeEditorRenderOptions, CodeEditorView};
 use crate::code::local_code_editor::{
-    HOVER_TOOLTIP_MAX_HEIGHT, HOVER_TOOLTIP_MAX_WIDTH, HoverContentSegment, LocalCodeEditorView,
-    LspHoverState, ReplayableRequest,
+    HOVER_TOOLTIP_FALLBACK_MAX_HEIGHT, HOVER_TOOLTIP_MAX_HEIGHT_FRACTION, HOVER_TOOLTIP_MAX_WIDTH,
+    HoverContentSegment, LocalCodeEditorView, LspHoverState, ReplayableRequest,
 };
 use crate::editor::InteractionState;
 
@@ -393,6 +393,154 @@ impl LocalCodeEditorView {
             .collect()
     }
 
+    /// Where the hovered symbol is declared and who uses it, measured against a pull request's
+    /// changed files.
+    fn request_hover_intel(&mut self, position: lsp::types::Location, ctx: &mut ViewContext<Self>) {
+        let Some(intel) = self.hover_intel.as_mut() else {
+            return;
+        };
+        intel.note = None;
+        intel.seq += 1;
+        let seq = intel.seq;
+        let (root, changed) = (intel.root.clone(), intel.changed.clone());
+        let Some(path) = self.file_path().map(|path| path.to_path_buf()) else {
+            return;
+        };
+        let definition = self
+            .lsp_server_with(LspCapability::Definition, ctx)
+            .and_then(|server| server.as_ref(ctx).goto_definition(path.clone(), position.clone()).ok());
+        let references = self
+            .lsp_server_with(LspCapability::References, ctx)
+            .and_then(|server| server.as_ref(ctx).find_references(path, position).ok());
+        if definition.is_none() && references.is_none() {
+            return;
+        }
+        ctx.spawn(
+            async move {
+                let definition = match definition {
+                    Some(future) => future.await.ok().and_then(|found| found.into_iter().next()),
+                    None => None,
+                };
+                let references = match references {
+                    Some(future) => future.await.ok(),
+                    None => None,
+                };
+                (definition, references)
+            },
+            move |me, (definition, references), ctx| {
+                let Some(intel) = me.hover_intel.as_mut().filter(|intel| intel.seq == seq) else {
+                    return;
+                };
+                let relative = |path: &std::path::Path| {
+                    path.strip_prefix(&root)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let mut parts = Vec::new();
+                if let Some(definition) = definition {
+                    let file = relative(&definition.target.path);
+                    let changed_here = if changed.contains(&file) { "yes" } else { "no" };
+                    parts.push(format!(
+                        "declared in {file}:{} · changed in this PR: {changed_here}",
+                        definition.target.location.line + 1
+                    ));
+                }
+                if let Some(references) = references {
+                    let in_pr = references
+                        .iter()
+                        .filter(|reference| changed.contains(&relative(&reference.file_path)))
+                        .count();
+                    parts.push(format!(
+                        "used in {} places, {in_pr} in this PR",
+                        references.len()
+                    ));
+                }
+                intel.note = (!parts.is_empty()).then(|| parts.join("\n"));
+                ctx.notify();
+            },
+        );
+    }
+
+    /// The last commits to touch the hovered line, with the pull request each belongs to.
+    fn request_hover_touched(&mut self, line: usize, ctx: &mut ViewContext<Self>) {
+        let Some(file) = self.file_path().map(|path| path.to_path_buf()) else {
+            return;
+        };
+        let Some(intel) = self.hover_intel.as_mut() else {
+            return;
+        };
+        intel.touched = None;
+        let root = intel.root.clone();
+        let Ok(relative) = file.strip_prefix(&root) else {
+            return;
+        };
+        let key = (relative.to_string_lossy().into_owned(), line + 1);
+        if let Some(cached) = intel.touched_cache.get(&key) {
+            intel.touched = Some(cached.clone());
+            return;
+        }
+        let Some(pr) = crate::reviews::pr_for_checkout(&root, ctx) else {
+            return;
+        };
+        let seq = intel.seq;
+        #[cfg(feature = "local_tty")]
+        let path_env = crate::terminal::local_shell::LocalShellState::handle(ctx)
+            .update(ctx, |shell, ctx| shell.get_interactive_path_env_var(ctx));
+        #[cfg(not(feature = "local_tty"))]
+        let path_env = futures::future::ready(None);
+        let range = format!("-L{0},{0}:{1}", key.1, key.0);
+        ctx.spawn(
+            async move {
+                use crate::reviews::git;
+                let auth = git::Auth {
+                    path_env: path_env.await,
+                    token: String::new(),
+                };
+                let args = ["log", "-n", "10", &range, "-s", "--format=%H%x09%s%x09%ar"];
+                let out = git::git(&root, &args, &auth).await.ok()?;
+                let mut have_gh = true;
+                let mut parts = Vec::new();
+                for entry in out.lines() {
+                    let mut fields = entry.splitn(3, '\t');
+                    let (sha, subject, ago) = (fields.next()?, fields.next()?, fields.next()?);
+                    let number = if have_gh {
+                        match git::pr_for_commit(&pr, sha, &auth).await {
+                            Ok(number) => number,
+                            Err(_) => {
+                                have_gh = false;
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let mut tags = Vec::new();
+                    if let Some(number) = number {
+                        tags.push(format!("#{number}"));
+                    }
+                    tags.push(ago.to_string());
+                    if number == Some(pr.number) {
+                        tags.push("this PR".to_string());
+                    }
+                    let short: String = sha.chars().take(7).collect();
+                    parts.push(format!("{short} {subject} ({})", tags.join(", ")));
+                }
+                (!parts.is_empty()).then(|| format!("touched by {}", parts.join(" · ")))
+            },
+            move |me, touched, ctx| {
+                let Some(intel) = me.hover_intel.as_mut().filter(|intel| intel.seq == seq) else {
+                    return;
+                };
+                if let Some(touched) = &touched {
+                    intel.touched_cache.insert(key, touched.clone());
+                }
+                intel.touched = touched;
+                ctx.notify();
+            },
+        );
+    }
+
     /// Request hover information (documentation, type info) for a given offset.
     pub fn hover_for_offset(&mut self, offset: CharOffset, ctx: &mut ViewContext<Self>) {
         if matches!(self.lsp_hover_state, LspHoverState::None) {
@@ -427,6 +575,8 @@ impl LocalCodeEditorView {
             return;
         }
         self.record_lsp_request(&requested, ReplayableRequest::Hover(offset), ctx);
+        self.request_hover_intel(lsp_position.clone(), ctx);
+        self.request_hover_touched(lsp_position.line, ctx);
 
         let abort_handle = ctx
             .spawn(
@@ -634,6 +784,20 @@ impl LocalCodeEditorView {
                 }
             }
         }
+        let touched = self.hover_intel.as_ref().and_then(|intel| intel.touched.clone());
+        let note = self.hover_intel.as_ref().and_then(|intel| intel.note.clone());
+        let note = match (note, touched) {
+            (Some(note), Some(touched)) => Some(format!("{note}\n{touched}")),
+            (note, touched) => note.or(touched),
+        };
+        if let Some(note) = note {
+            content_column.add_child(Self::render_separator(theme));
+            content_column.add_child(
+                Text::new(note, appearance.ui_font_family(), appearance.ui_font_size())
+                    .with_color(theme.nonactive_ui_text_color().into())
+                    .finish(),
+            );
+        }
 
         // Make content scrollable if it exceeds max height.
         let scrollable_content = ClippedScrollable::vertical(
@@ -646,9 +810,17 @@ impl LocalCodeEditorView {
         )
         .finish();
 
+        let max_height = self
+            .editor()
+            .as_ref(app)
+            .viewport_height(app)
+            .map_or(HOVER_TOOLTIP_FALLBACK_MAX_HEIGHT, |height| {
+                height * HOVER_TOOLTIP_MAX_HEIGHT_FRACTION
+            });
         let constrained_content = ConstrainedBox::new(scrollable_content)
             .with_width(HOVER_TOOLTIP_MAX_WIDTH)
-            .with_max_height(HOVER_TOOLTIP_MAX_HEIGHT)
+            .with_min_height(appearance.ui_font_size() * 1.4)
+            .with_max_height(max_height)
             .finish();
 
         let tooltip = Container::new(constrained_content)

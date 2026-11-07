@@ -56,7 +56,7 @@ use warpui::prelude::RectF;
 use warpui::text::point::Point;
 use warpui::units::Pixels;
 use warpui::{
-    AppContext, BlurContext, CursorInfo, Element, Entity, FocusContext, ModelHandle,
+    AppContext, BlurContext, CursorInfo, Element, Entity, EntityId, FocusContext, ModelHandle,
     SingletonEntity, View, ViewContext, ViewHandle, WeakViewHandle, WindowId,
 };
 
@@ -88,6 +88,7 @@ use crate::code::{
     ShowFindReferencesCardProvider,
 };
 use crate::code_review::comments::{CommentId, CommentOrigin};
+use crate::code_review::pr_entry::EntryTarget;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
@@ -315,6 +316,7 @@ pub struct CodeEditorView {
     // Track the most recent Vim search direction to determine how to cycle (n/N) thereafter.
     last_search_direction: Direction,
     active_comment_editor: ViewHandle<CommentEditor>,
+    entry_target: Option<ViewHandle<EntryTarget>>,
     /// TODO: maybe turn into a map for fast UUID or range lookup
     comment_locations: Vec<SavedComment>,
     /// Save position of the comment button rendered within this code editor view.
@@ -483,6 +485,7 @@ impl CodeEditorView {
             vim_model,
             last_search_direction: Direction::Forward,
             active_comment_editor: comment_editor,
+            entry_target: None,
             comment_save_position_id: format!("code_editor_comment_{}", ctx.view_id()),
             show_comment_editor_provider: render_options.show_comment_editor_provider,
             find_references_save_position_id: format!(
@@ -529,6 +532,23 @@ impl CodeEditorView {
     /// Hides the hunk "Revert" control while keeping the others.
     pub fn hide_revert_diff_hunk_button(&mut self) {
         self.display_options.revert_diff_hunk = Some(RevertHunkButton::new(false));
+    }
+
+    /// Gives new comment boxes a target row, and lets shift-click on another line's "+" stretch
+    /// the open box over a range.
+    pub fn set_entry_target(
+        &mut self,
+        target: ViewHandle<EntryTarget>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.active_comment_editor.update(ctx, |editor, ctx| {
+            editor.set_entry_target(target.clone(), ctx)
+        });
+        self.entry_target = Some(target);
+    }
+
+    pub fn comment_editor_id(&self) -> EntityId {
+        self.active_comment_editor.id()
     }
 
     /// Enables the "comment" button on diff hunks. Only enable this for code review views.
@@ -1728,7 +1748,12 @@ impl CodeEditorView {
         });
     }
 
-    fn jump_to_line_column(&self, line: usize, column: Option<usize>, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn jump_to_line_column(
+        &self,
+        line: usize,
+        column: Option<usize>,
+        ctx: &mut ViewContext<Self>,
+    ) {
         self.model.update(ctx, |model, ctx| {
             model.jump_to_line_column(line, column, ctx)
         })
@@ -1899,6 +1924,23 @@ impl CodeEditorView {
                 .or(starts.last())
         };
         if let Some(line) = target.copied() {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
+    }
+
+    pub(crate) fn diff_hunk_count(&self, app: &AppContext) -> usize {
+        self.model.as_ref(app).diff().as_ref(app).diff_hunk_count()
+    }
+
+    /// Moves the cursor to the first line of the change at `index`.
+    pub(crate) fn jump_to_diff_hunk(&self, index: usize, ctx: &mut ViewContext<Self>) {
+        let start = {
+            let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+            diff.line_range_by_diff_hunk_index(index)
+                .map(|range| range.start)
+        };
+        if let Some(line) = start {
             self.model
                 .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
         }
@@ -2264,6 +2306,22 @@ impl CodeEditorView {
         let start_line = start_offset.to_buffer_point(buffer).row;
         let end_line = end_offset.to_buffer_point(buffer).row;
         Some((start_line, end_line))
+    }
+
+    /// The single selection's offsets, start before end.
+    pub fn selected_range(&self, app: &AppContext) -> Option<std::ops::Range<CharOffset>> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        if !selection_model.is_single_selection() {
+            return None;
+        }
+        let offsets = selection_model.selection_offsets();
+        let offsets = offsets.first();
+        (offsets.head != offsets.tail)
+            .then(|| offsets.head.min(offsets.tail)..offsets.head.max(offsets.tail))
+    }
+
+    pub fn go_to_line(&self, line: usize, ctx: &mut ViewContext<Self>) {
+        self.jump_to_line_column(line, None, ctx);
     }
 
     /// If vim keybindings are enabled, return the [`VimMode`]. Otherwise, return None.
@@ -2816,6 +2874,9 @@ impl CodeEditorView {
             return;
         }
 
+        if let Some(target) = &self.entry_target {
+            target.update(ctx, |target, ctx| target.detach(ctx));
+        }
         self.active_comment_editor
             .update(ctx, |comment_editor, ctx| {
                 comment_editor.reopen_saved_comment(
@@ -2955,6 +3016,9 @@ impl View for CodeEditorView {
         // Check if there's an open comment in the model and set the comment box
         if let PendingComment::Open { line, .. } = pending_comment {
             code_editor.set_comment_box(line.clone(), app);
+        }
+        if self.entry_target.is_some() {
+            code_editor.extend_comment_ranges();
         }
 
         // Set find references anchor if there's an active request

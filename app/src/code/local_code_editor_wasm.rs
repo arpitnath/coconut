@@ -82,6 +82,13 @@ impl LocalCodeEditorView {
         self
     }
 
+    pub fn enable_hover_intel(
+        &mut self,
+        _root: std::path::PathBuf,
+        _changed: std::sync::Arc<std::collections::HashSet<String>>,
+    ) {
+    }
+
     pub fn reset_with_state(&mut self, _state: InitialBufferState, _ctx: &mut ViewContext<Self>) {}
 
     pub fn editor(&self) -> &ViewHandle<CodeEditorView> {

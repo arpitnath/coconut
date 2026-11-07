@@ -10,6 +10,9 @@ use crate::code::editor_management::CodeSource;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
 use crate::pane_group::{CodePane, PaneGroup};
+use crate::reviews::PrRef;
+use crate::view_components::DismissibleToast;
+use crate::workspace::toast_stack::ToastStack;
 use crate::projects::{
     ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
 };
@@ -40,23 +43,74 @@ impl Workspace {
                 self.new_tab_in_group(group_id, ctx);
                 self.close_left_panel_of_active_tab(ctx);
             }
+            ViewKind::Review if self.add_pr_review_view(group_id, ctx) => {}
             ViewKind::Review => {
                 let root = self.project_root_for_group(group_id, ctx);
-                self.next_tab_directory = root.clone();
-                self.new_tab_in_group(group_id, ctx);
-                self.next_tab_directory = None;
-                self.close_left_panel_of_active_tab(ctx);
-                let index = self.active_tab_index;
-                self.tabs[index].kind = ViewKind::Review;
-                let pane_group = self.tabs[index].pane_group.clone();
-                if !pane_group.as_ref(ctx).right_panel_open {
-                    match root {
-                        Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
-                        None => self.toggle_right_panel(&pane_group, ctx),
-                    }
-                }
+                self.add_review_tab(group_id, root, false, ctx);
             }
         }
+    }
+
+    /// A terminal tab in `root` with the review panel open on it; `maximized` makes the panel
+    /// the whole view.
+    fn add_review_tab(
+        &mut self,
+        group_id: TabGroupId,
+        root: Option<PathBuf>,
+        maximized: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.next_tab_directory = root.clone();
+        self.new_tab_in_group(group_id, ctx);
+        self.next_tab_directory = None;
+        self.close_left_panel_of_active_tab(ctx);
+        let index = self.active_tab_index;
+        self.tabs[index].kind = ViewKind::Review;
+        let pane_group = self.tabs[index].pane_group.clone();
+        if maximized {
+            pane_group.update(ctx, |pane_group, _| pane_group.is_right_panel_maximized = true);
+        }
+        if !pane_group.as_ref(ctx).right_panel_open {
+            match root {
+                Some(root) => self.open_review_panel_at(&pane_group, root, ctx),
+                None => self.toggle_right_panel(&pane_group, ctx),
+            }
+        }
+    }
+
+    /// Opens the review of the pull request the group's project reads, checking it out first when
+    /// its checkout is gone; false when the project reads none.
+    fn add_pr_review_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) -> bool {
+        let Some((_, config)) = self.group_project(group_id, ctx) else {
+            return false;
+        };
+        let Some((pr, dir)) = config
+            .review
+            .as_ref()
+            .and_then(|review| review.pr.as_deref())
+            .and_then(PrRef::parse)
+            .and_then(|pr| Some((pr.clone(), pr.checkout_dir()?)))
+        else {
+            return false;
+        };
+        if dir.join(".git").exists() {
+            self.add_review_tab(group_id, Some(dir), true, ctx);
+            return true;
+        }
+        let window_id = ctx.window_id();
+        ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+            let toast = DismissibleToast::default(format!("Checking out #{}…", pr.number));
+            stack.add_ephemeral_toast(toast, window_id, ctx);
+        });
+        let open = crate::reviews::open_for(pr, ctx);
+        ctx.spawn(open, move |me, result, ctx| match result {
+            Ok(_) => me.add_review_tab(group_id, Some(dir), true, ctx),
+            Err(err) => ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                let toast = DismissibleToast::error(format!("{err:#}"));
+                stack.add_ephemeral_toast(toast, window_id, ctx);
+            }),
+        });
+        true
     }
 
     /// Opens the review panel on the repo at `root`, without waiting for the shell to report it.

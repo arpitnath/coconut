@@ -45,6 +45,7 @@ mod prefix;
 #[cfg(target_os = "macos")]
 mod profiling;
 mod projects;
+mod reviews;
 mod prompt;
 mod quit_warning;
 #[allow(dead_code)]
@@ -1116,6 +1117,7 @@ pub(crate) fn initialize_app(
     });
 
     ctx.add_singleton_model(crate::projects::ProjectsModel::new);
+    ctx.add_singleton_model(crate::reviews::ReviewSweeper::new);
     ctx.add_singleton_model(|_| crate::code::edit_log::EditNotifier);
     ctx.add_singleton_model(crate::code::session_names::SessionNames::new);
 

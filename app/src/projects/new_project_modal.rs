@@ -31,7 +31,7 @@ pub struct NewProjectModal {
     primary_root: Option<PathBuf>,
     extra_roots: Vec<PathBuf>,
     role: Role,
-    role_mouse_states: [MouseStateHandle; 3],
+    role_mouse_states: [MouseStateHandle; 2],
     add_root_mouse_state: MouseStateHandle,
     cancel_mouse_state: MouseStateHandle,
     create_mouse_state: MouseStateHandle,
@@ -196,7 +196,7 @@ impl NewProjectModal {
     fn render_roles(&self, appearance: &Appearance) -> Box<dyn Element> {
         let theme = appearance.theme();
         let mut row = Flex::row().with_spacing(8.);
-        for (role, mouse_state) in Role::ALL.into_iter().zip(&self.role_mouse_states) {
+        for (role, mouse_state) in Role::PICKABLE.into_iter().zip(&self.role_mouse_states) {
             let selected = role == self.role;
             let (text_color, border_color) = if selected {
                 (
