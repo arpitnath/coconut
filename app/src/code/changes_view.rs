@@ -3,6 +3,7 @@ use std::future::Future;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use pathfinder_color::ColorU;
 use settings::Setting as _;
@@ -981,6 +982,7 @@ impl View for ChangesView {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        let started = Instant::now();
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let multi_root = self.sections.len() > 1;
@@ -988,9 +990,10 @@ impl View for ChangesView {
         let rows = self.rows.clone();
         let selected = self.selected.clone();
         let build_items = move |range: Range<usize>, app: &AppContext| {
+            let started = Instant::now();
             let appearance = Appearance::as_ref(app);
             let len = rows.len();
-            rows[range.start.min(len)..range.end.min(len)]
+            let built = rows[range.start.min(len)..range.end.min(len)]
                 .iter()
                 .map(|row| match row {
                     Row::Root(name) => Self::render_root_header(name, appearance),
@@ -1001,8 +1004,13 @@ impl View for ChangesView {
                         appearance,
                     ),
                 })
-                .collect::<Vec<_>>()
-                .into_iter()
+                .collect::<Vec<_>>();
+            log::debug!(
+                "[perf] ChangesView rows {range:?} built {:?} ({} items)",
+                started.elapsed(),
+                built.len()
+            );
+            built.into_iter()
         };
 
         let Some(target) = self.commit_section(app) else {
@@ -1031,7 +1039,7 @@ impl View for ChangesView {
             .finish()
         };
 
-        Container::new(
+        let element = Container::new(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_child(self.render_commit_box(branch, root_name, app))
@@ -1040,7 +1048,13 @@ impl View for ChangesView {
         )
         .with_horizontal_padding(8.)
         .with_padding_bottom(12.)
-        .finish()
+        .finish();
+        log::debug!(
+            "[perf] ChangesView::render {:?} ({} rows)",
+            started.elapsed(),
+            self.rows.len()
+        );
+        element
     }
 }
 

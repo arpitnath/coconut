@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use editing::sort_entries_for_file_tree;
+use instant::Instant;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use render::RenderState;
@@ -1544,6 +1545,7 @@ impl FileTreeView {
         root_path: &StandardizedPath,
         folder_path: &StandardizedPath,
     ) -> bool {
+        let started = Instant::now();
         let Some(root_dir) = self.root_directories.get(root_path) else {
             return false;
         };
@@ -1597,6 +1599,7 @@ impl FileTreeView {
         if selection_removed {
             self.selected_item = None;
         }
+        log::debug!("[perf] file tree folder reflatten {:?}", started.elapsed());
         true
     }
 
@@ -1699,6 +1702,7 @@ impl FileTreeView {
         path_to_remove: Option<&StandardizedPath>,
         target_root: Option<&StandardizedPath>,
     ) -> bool {
+        let started = Instant::now();
         let mut any_item_removed = false;
 
         // Clone the ID to preserve so we don't hold a borrow on self.selected_item
@@ -1758,6 +1762,7 @@ impl FileTreeView {
             any_item_removed = any_item_removed || removed_item;
         }
 
+        log::debug!("[perf] file tree flatten {:?}", started.elapsed());
         any_item_removed
     }
     /// Recursively flattens entries for a specific root.

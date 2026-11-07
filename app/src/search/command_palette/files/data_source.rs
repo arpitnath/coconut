@@ -279,6 +279,7 @@ impl FileDataSource {
         Box::pin(async move {
             let mut results: Vec<QueryResult<CommandPaletteItemAction>> =
                 on_background(&executor, move |cancelled| {
+                    let started = Instant::now();
                     let mut items = Vec::new();
                     for root in &roots {
                         for FileMatch { file, mut result } in
@@ -299,6 +300,11 @@ impl FileDataSource {
                             });
                         }
                     }
+                    log::debug!(
+                        "[perf] Cmd+P filter {query_file_content:?}: {} matches in {:?}",
+                        items.len(),
+                        started.elapsed()
+                    );
                     items
                         .into_iter()
                         .k_largest_relaxed_by_key(MAX_RESULTS, |item| item.match_result.score)
