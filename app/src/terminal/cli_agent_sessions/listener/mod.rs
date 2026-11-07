@@ -183,6 +183,19 @@ fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionLi
         SessionNames::handle(ctx)
             .update(ctx, |names, ctx| names.register(session_id, agent, project, ctx));
     }
+    if let (Some(session_id), Some(transcript)) =
+        (&event.session_id, &event.payload.transcript_path)
+        && matches!(
+            event.event,
+            CLIAgentEventType::SessionStart | CLIAgentEventType::Stop
+        )
+        && ctx.has_singleton_model::<SessionNames>()
+    {
+        let (session_id, transcript) = (session_id.clone(), transcript.clone());
+        SessionNames::handle(ctx).update(ctx, |names, ctx| {
+            names.read_title_from_transcript(session_id, transcript, ctx)
+        });
+    }
     edit_log::observe(event, location, ctx);
 }
 
