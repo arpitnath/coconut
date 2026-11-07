@@ -213,6 +213,7 @@ impl CodeReviewView {
                     me.on_scroll_settled(offset, ctx);
                 }
                 me.mount_editors_near(offset.list_item_index(), ctx);
+                me.pr_track_top_change(offset, ctx);
             },
             |_, _| {},
         );
