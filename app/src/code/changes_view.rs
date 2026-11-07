@@ -30,7 +30,9 @@ use crate::code::edit_log::EditNotifier;
 use crate::code::git_stage::{self, Discard};
 use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
-use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
+use crate::editor::{
+    EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent, TextOptions,
+};
 use crate::view_components::action_button::{ActionButton, AdjoinedSide, PrimaryTheme};
 use crate::settings::CodeSettings;
 use crate::workspace::Workspace;
@@ -177,6 +179,10 @@ impl ChangesView {
                 single_line: false,
                 autogrow: true,
                 soft_wrap: true,
+                enter_settings: EnterSettings {
+                    enter: EnterAction::InsertNewLineIfMultiLine,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut editor = EditorView::new(options, ctx);
@@ -186,6 +192,7 @@ impl ChangesView {
         ctx.subscribe_to_view(&message_editor, |me, _, event, ctx| match event {
             EditorEvent::Edited(_) => me.update_buttons(ctx),
             EditorEvent::CmdEnter => me.commit(false, ctx),
+            EditorEvent::Escape => ctx.focus_self(),
             _ => {}
         });
         let commit_button = ctx.add_typed_action_view(|_| {
