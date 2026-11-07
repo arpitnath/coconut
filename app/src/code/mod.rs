@@ -149,6 +149,7 @@ pub mod view;
 pub fn init(app: &mut AppContext) {
     self::view::init(app);
     self::file_tree::init(app);
+    self::changes_view::init(app);
     #[cfg(not(target_family = "wasm"))]
     self::find_references_view::init(app);
     #[cfg(not(target_family = "wasm"))]
