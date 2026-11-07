@@ -90,6 +90,18 @@ impl FileTreeEntry {
         self.state_map.children(path)
     }
 
+    /// Children of `path` ordered by `compare`. The order is cached per directory and dropped
+    /// when that directory's children change, so every caller of one tree must pass the same
+    /// ordering.
+    pub fn sorted_child_paths(
+        &self,
+        path: &StandardizedPath,
+        compare: fn(&StandardizedPath, &StandardizedPath, &FileTreeEntry) -> std::cmp::Ordering,
+    ) -> Arc<Vec<Arc<StandardizedPath>>> {
+        self.state_map
+            .sorted_children(path, |children| children.sort_by(|a, b| compare(a, b, self)))
+    }
+
     pub fn get_mut(&mut self, path: &StandardizedPath) -> Option<&mut FileTreeEntryState> {
         Arc::make_mut(&mut self.state_map).get_mut(path)
     }

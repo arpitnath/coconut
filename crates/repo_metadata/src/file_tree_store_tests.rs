@@ -29,6 +29,30 @@ fn create_dir_entry(path: &str) -> Entry {
 }
 
 #[test]
+fn sorted_child_paths_follow_changes_to_the_directory() {
+    fn by_path(a: &StandardizedPath, b: &StandardizedPath, _: &FileTreeEntry) -> std::cmp::Ordering {
+        a.to_string().cmp(&b.to_string())
+    }
+    let root = std_path("/repo");
+    let mut tree = FileTreeEntry::new_for_directory(Arc::new(root.clone()));
+    let names = |tree: &FileTreeEntry| -> Vec<String> {
+        tree.sorted_child_paths(&root, by_path)
+            .iter()
+            .map(|path| path.to_string())
+            .collect()
+    };
+
+    tree.insert_entry_at_path(Arc::new(std_path("/repo/b")), create_file_entry("/repo/b"));
+    assert_eq!(names(&tree), ["/repo/b"]);
+
+    tree.insert_entry_at_path(Arc::new(std_path("/repo/a")), create_file_entry("/repo/a"));
+    assert_eq!(names(&tree), ["/repo/a", "/repo/b"]);
+
+    tree.remove(&std_path("/repo/a"));
+    assert_eq!(names(&tree), ["/repo/b"]);
+}
+
+#[test]
 fn test_remove_file() {
     let root = std_path("/repo");
     let mut tree = FileTreeEntry::new_for_directory(Arc::new(root.clone()));

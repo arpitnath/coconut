@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use editing::sort_entries_for_file_tree;
-use itertools::Itertools;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use render::RenderState;
@@ -200,6 +199,14 @@ impl FileTreeItem {
         match self {
             FileTreeItem::File { metadata, .. } => &metadata.path,
             FileTreeItem::DirectoryHeader { directory, .. } => &directory.path,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            FileTreeItem::File { depth, .. } | FileTreeItem::DirectoryHeader { depth, .. } => {
+                *depth
+            }
         }
     }
 }
@@ -1524,8 +1531,73 @@ impl FileTreeView {
             }
         }
 
-        self.rebuild_flattened_items();
+        if !self.reflatten_folder(root_path, folder_path) {
+            self.rebuild_flattened_items();
+        }
         ctx.notify();
+    }
+
+    /// Re-flattens only `folder_path`'s subtree in place. Returns `false` when the folder is not
+    /// among the root's flattened items.
+    fn reflatten_folder(
+        &mut self,
+        root_path: &StandardizedPath,
+        folder_path: &StandardizedPath,
+    ) -> bool {
+        let Some(root_dir) = self.root_directories.get(root_path) else {
+            return false;
+        };
+        let Some(index) = root_dir.items.iter().position(|item| {
+            matches!(item, FileTreeItem::DirectoryHeader { .. }) && item.path() == folder_path
+        }) else {
+            return false;
+        };
+        let depth = root_dir.items[index].depth();
+        let subtree_end = index
+            + 1
+            + root_dir.items[index + 1..]
+                .iter()
+                .take_while(|item| item.depth() > depth)
+                .count();
+        let entry = root_dir.entry.clone();
+
+        let mut subtree = Vec::new();
+        if self.is_folder_expanded(root_path, folder_path) {
+            let children = entry.sorted_child_paths(folder_path, sort_entries_for_file_tree);
+            for child in children.iter() {
+                self.flatten_entry_for_root(
+                    root_path,
+                    child,
+                    &entry,
+                    depth + 1,
+                    None,
+                    None,
+                    &mut subtree,
+                );
+            }
+        }
+
+        let Some(root_dir) = self.root_directories.get_mut(root_path) else {
+            return false;
+        };
+        let removed = subtree_end - (index + 1);
+        let added = subtree.len();
+        root_dir.items.splice(index + 1..subtree_end, subtree);
+
+        let mut selection_removed = false;
+        if let Some(selected) = &mut self.selected_item
+            && selected.root == *root_path
+        {
+            if selected.index >= subtree_end {
+                selected.index = selected.index - removed + added;
+            } else {
+                selection_removed = selected.index > index;
+            }
+        }
+        if selection_removed {
+            self.selected_item = None;
+        }
+        true
     }
 
     fn is_folder_expanded(&self, root_path: &StandardizedPath, path: &StandardizedPath) -> bool {
@@ -1770,10 +1842,8 @@ impl FileTreeView {
 
                 // Add children if expanded
                 if is_expanded {
-                    for child in entry_map
-                        .child_paths(&dir.path)
-                        .sorted_by(|a, b| sort_entries_for_file_tree(a, b, entry_map))
-                    {
+                    let children = entry_map.sorted_child_paths(&dir.path, sort_entries_for_file_tree);
+                    for child in children.iter() {
                         let (child_selected_index, child_removed) = self.flatten_entry_for_root(
                             root_path,
                             child,
@@ -1903,8 +1973,7 @@ impl FileTreeView {
         let is_expanded = self.is_item_expanded(&id.root, item);
         let render_state = item.to_render_state(is_expanded, appearance);
 
-        let item_display_name = render_state.display_name.clone();
-        let item_position_id = format!("file_tree_item:{item_display_name}");
+        let item_position_id = format!("file_tree_item:{}", render_state.display_name);
 
         let position_id = self.position_id.clone();
         let draggable_state = render_state.draggable_state.clone();
