@@ -25,6 +25,7 @@ pub struct AgentSessionLocation {
 #[derive(Debug, Clone)]
 pub struct AgentSessionEntry {
     pub terminal_view_id: EntityId,
+    pub session_id: Option<String>,
     pub agent: CLIAgent,
     pub status: CLIAgentSessionStatus,
     pub status_since: Instant,
@@ -62,6 +63,7 @@ pub fn agent_sessions(app: &AppContext) -> Vec<AgentSessionEntry> {
                 let context = &session.session_context;
                 entries.push(AgentSessionEntry {
                     terminal_view_id,
+                    session_id: context.session_id.clone(),
                     agent: session.agent,
                     status: session.status.clone(),
                     status_since: model

@@ -2,6 +2,7 @@ use warpui::{EntityId, ModelContext, ModelHandle, SingletonEntity};
 
 use super::{CLIAgentEvent, CLIAgentSessionsModel};
 use crate::code::edit_log::{self, LogLocation};
+use crate::code::session_names::SessionNames;
 use crate::features::FeatureFlag;
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{
@@ -164,9 +165,25 @@ fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionLi
     if event.agent != CLIAgent::Claude {
         return;
     }
-    if let Some(location) = LogLocation::current(ctx) {
-        edit_log::observe(event, location, ctx);
+    let Some(location) = LogLocation::current(ctx) else {
+        return;
+    };
+    if let Some(session_id) = &event.session_id
+        && matches!(
+            event.event,
+            CLIAgentEventType::PromptSubmit | CLIAgentEventType::SessionStart
+        )
+        && ctx.has_singleton_model::<SessionNames>()
+    {
+        let project = event
+            .cwd
+            .as_deref()
+            .and_then(|cwd| location.project_for(std::path::Path::new(cwd)));
+        let agent = event.agent.command_prefix();
+        SessionNames::handle(ctx)
+            .update(ctx, |names, ctx| names.register(session_id, agent, project, ctx));
     }
+    edit_log::observe(event, location, ctx);
 }
 
 /// Per-agent listener that subscribes to PTY events and forwards them to the

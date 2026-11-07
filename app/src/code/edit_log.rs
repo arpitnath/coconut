@@ -80,6 +80,13 @@ impl LogLocation {
         })
     }
 
+    pub fn project_for(&self, path: &Path) -> Option<String> {
+        self.projects
+            .iter()
+            .find(|(_, roots)| root_for_path(roots, path).is_some())
+            .map(|(slug, _)| slug.clone())
+    }
+
     pub fn log_path(&self, repo_root: &Path) -> Option<PathBuf> {
         let project = self
             .projects

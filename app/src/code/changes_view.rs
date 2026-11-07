@@ -11,7 +11,7 @@ use warpui::elements::{
     Align, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle, ConstrainedBox,
     Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable,
     MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Radius, ScrollbarWidth, Stack, Text,
+    ParentElement, ParentOffsetBounds, Radius, Rect, ScrollbarWidth, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::{self, FixedBinding};
@@ -28,7 +28,8 @@ use warpui::{
 use crate::appearance::Appearance;
 use crate::code::editor_management::DiffKind;
 use crate::code::active_file::ActiveFileModel;
-use crate::code::edit_log::EditNotifier;
+use crate::code::agent_touch::{self, Touch};
+use crate::code::edit_log::{EditNotifier, LogLocation};
 use crate::code::git_stage::{self, Discard};
 use crate::projects::root_for_path;
 use crate::code::icon_from_file_path;
@@ -50,6 +51,7 @@ const LETTER_COLUMN_WIDTH: f32 = 16.;
 const ICON_SIZE: f32 = 16.;
 const BUTTON_ICON_SIZE: f32 = 14.;
 const BADGE_FONT_SIZE: f32 = 11.;
+const AGENT_DOT_SIZE: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -120,6 +122,9 @@ struct ChangeRow {
     mouse_state: MouseStateHandle,
     /// Open file, discard, and stage or unstage.
     button_states: [MouseStateHandle; 3],
+    /// Set when an agent session changed the file since its last commit.
+    agent: Option<Touch>,
+    dot_mouse: MouseStateHandle,
 }
 
 #[derive(Default)]
@@ -425,12 +430,20 @@ impl ChangesView {
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        let roots = self.roots.clone();
+        let location = LogLocation::current(ctx);
+        let roots: Vec<(PathBuf, Option<PathBuf>)> = self
+            .roots
+            .iter()
+            .map(|root| {
+                let log = location.as_ref().and_then(|location| location.log_path(root));
+                (root.clone(), log)
+            })
+            .collect();
         ctx.spawn(
             async move {
                 let mut sections = Vec::new();
-                for root in roots {
-                    if let Ok(section) = load_root(root).await {
+                for (root, log) in roots {
+                    if let Ok(section) = load_root(root, log).await {
                         sections.push(section);
                     }
                 }
@@ -518,6 +531,7 @@ impl ChangesView {
     ) -> Box<dyn Element> {
         let rows = section.rows(group);
         let count = rows.len();
+        let by_agents = rows.iter().filter(|row| row.agent.is_some()).count();
         let title = group.title();
         let index = Group::ALL.iter().position(|g| *g == group).unwrap_or_default();
         let (mouse_state, button_states) = &section.header_states[index];
@@ -570,6 +584,21 @@ impl ChangesView {
             .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
             .finish();
             right.add_child(Container::new(badge).with_margin_left(4.).finish());
+            if by_agents > 0 {
+                right.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            format!("\u{b7} {by_agents} by agents"),
+                            appearance.ui_font_family(),
+                            BADGE_FONT_SIZE,
+                        )
+                        .with_color(theme.disabled_ui_text_color().into())
+                        .finish(),
+                    )
+                    .with_margin_left(6.)
+                    .finish(),
+                );
+            }
             Container::new(
                 Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
@@ -611,6 +640,8 @@ impl ChangesView {
             path: row.path.clone(),
         };
         let letter = row.letter;
+        let agent = row.agent.clone();
+        let dot_mouse = row.dot_mouse.clone();
         let name = row.name.clone();
         let parent = row.parent.clone();
         let tooltip_text = row
@@ -696,6 +727,9 @@ impl ChangesView {
                         appearance,
                     ));
                 }
+            }
+            if let Some(touch) = &agent {
+                line.add_child(render_agent_dot(touch, dot_mouse.clone(), appearance));
             }
             line.add_child(
                 ConstrainedBox::new(
@@ -1187,6 +1221,50 @@ fn render_row_button(
     .finish()
 }
 
+fn render_agent_dot(
+    touch: &Touch,
+    mouse_state: MouseStateHandle,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let green = ColorU::from(appearance.theme().terminal_colors().normal.green);
+    let tooltip_text = touch.tooltip();
+    Hoverable::new(mouse_state, move |state| {
+        let dot = Container::new(
+            ConstrainedBox::new(
+                Rect::new()
+                    .with_background_color(green)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                    .finish(),
+            )
+            .with_width(AGENT_DOT_SIZE)
+            .with_height(AGENT_DOT_SIZE)
+            .finish(),
+        )
+        .with_margin_right(6.)
+        .finish();
+        if !state.is_hovered() {
+            return dot;
+        }
+        let tooltip = appearance
+            .ui_builder()
+            .tool_tip(tooltip_text.clone())
+            .build()
+            .finish();
+        let mut stack = Stack::new().with_child(dot);
+        stack.add_positioned_overlay_child(
+            tooltip,
+            OffsetPositioning::offset_from_parent(
+                vec2f(0., 4.),
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::BottomMiddle,
+                ChildAnchor::TopRight,
+            ),
+        );
+        stack.finish()
+    })
+    .finish()
+}
+
 fn root_name(root: &Path) -> String {
     root.file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1230,10 +1308,12 @@ fn make_row(top: &Path, rel: &str, letter: char) -> ChangeRow {
         path,
         mouse_state: Default::default(),
         button_states: Default::default(),
+        agent: None,
+        dot_mouse: Default::default(),
     }
 }
 
-async fn load_root(root: PathBuf) -> anyhow::Result<RootChanges> {
+async fn load_root(root: PathBuf, log: Option<PathBuf>) -> anyhow::Result<RootChanges> {
     let top = warp_util::git::run_git_command(&root, &["rev-parse", "--show-toplevel"]).await?;
     let top = PathBuf::from(top.trim());
     let output = warp_util::git::run_git_command(
@@ -1243,6 +1323,35 @@ async fn load_root(root: PathBuf) -> anyhow::Result<RootChanges> {
     .await?;
     let mut changes = parse_status(root, &top, &output);
     changes.branch = git_stage::current_branch(&changes.root).await.ok();
+    if let Some(log) = log {
+        let relative = |row: &ChangeRow| {
+            row.path
+                .strip_prefix(&top)
+                .ok()
+                .map(|rel| rel.to_string_lossy().to_string())
+        };
+        let rels: Vec<String> = [
+            &changes.conflicts,
+            &changes.staged,
+            &changes.changes,
+            &changes.untracked,
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(relative)
+        .collect();
+        let touched = agent_touch::touched(&top, &log, &rels).await;
+        for rows in [
+            &mut changes.conflicts,
+            &mut changes.staged,
+            &mut changes.changes,
+            &mut changes.untracked,
+        ] {
+            for row in rows {
+                row.agent = relative(row).and_then(|rel| touched.get(&rel).cloned());
+            }
+        }
+    }
     Ok(changes)
 }
 

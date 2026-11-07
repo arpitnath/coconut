@@ -85,7 +85,7 @@ use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
 use crate::code::editor_management::{CommitSha, DiffKind};
 use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
-use crate::code::{blame, blame_card, edit_log, git_base, git_stage};
+use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage};
 use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -457,6 +457,10 @@ pub struct LocalCodeEditorView {
     commit_diff_path: Option<PathBuf>,
     /// The diff tab's side-by-side view, while it shows one in place of inline changes.
     split_diff: Option<ViewHandle<SplitDiffView>>,
+    /// Which lines of a diff tab's file agent turns wrote, as of the last save.
+    agent_blame: Option<blame::FileBlame>,
+    /// Set when an agent session changed the file since its last commit.
+    agent_touch: Option<agent_touch::Touch>,
     diff_layout_mouse_states: [MouseStateHandle; 2],
     /// The committed text last set as the diff base.
     git_base: Option<String>,
@@ -781,6 +785,8 @@ impl LocalCodeEditorView {
             git_diff: None,
             commit_diff_path: None,
             split_diff: None,
+            agent_blame: None,
+            agent_touch: None,
             diff_layout_mouse_states: Default::default(),
             git_base: None,
             git_index: None,
@@ -2753,6 +2759,7 @@ impl LocalCodeEditorView {
             self.split_diff = Some(ctx.add_typed_action_view(|ctx| {
                 SplitDiffView::new(live, path.as_deref(), anchor_id, show_revert, ctx)
             }));
+            self.push_agent_lines(ctx);
         } else if let Some(split) = self.split_diff.take() {
             split.update(ctx, |split, ctx| split.detach(ctx));
         }
@@ -2801,14 +2808,37 @@ impl LocalCodeEditorView {
 
     /// Blames the saved file in the background; the buffer's lines follow once it's done.
     fn refresh_blame(&mut self, repo_root: PathBuf, path: String, ctx: &mut ViewContext<Self>) {
-        if self.git_diff.is_some() {
-            return;
-        }
         if let Some(previous) = self.blame_request.take() {
             previous.abort();
         }
         let edit_log = edit_log::LogLocation::current(ctx)
             .and_then(|location| location.log_path(&repo_root));
+        if let Some(log) = edit_log.clone() {
+            let (root, rel) = (repo_root.clone(), path.clone());
+            ctx.spawn(
+                async move { agent_touch::touched(&root, &log, &[rel.clone()]).await.remove(&rel) },
+                |me, touch, ctx| {
+                    if me.agent_touch != touch {
+                        me.agent_touch = touch;
+                        ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
+                    }
+                },
+            );
+        }
+        if self.git_diff.is_some() {
+            let Some(log) = edit_log else {
+                return;
+            };
+            self.blame_request = Some(ctx.spawn(
+                async move { blame::load_agent_lines(&repo_root, &path, &log).await },
+                |me, loaded, ctx| {
+                    me.blame_request = None;
+                    me.agent_blame = loaded;
+                    me.push_agent_lines(ctx);
+                },
+            ));
+            return;
+        }
         let handle = ctx.spawn(
             async move {
                 let remote = blame::remote_url(&repo_root).await;
@@ -2825,6 +2855,23 @@ impl LocalCodeEditorView {
             },
         );
         self.blame_request = Some(handle);
+    }
+
+    pub fn is_agent_touched(&self) -> bool {
+        self.agent_touch.is_some()
+    }
+
+    /// Tells the side-by-side diff which of the buffer's lines agents wrote.
+    fn push_agent_lines(&mut self, ctx: &mut ViewContext<Self>) {
+        let (Some(split), Some(blame)) = (self.split_diff.clone(), &self.agent_blame) else {
+            return;
+        };
+        let text = self.editor.as_ref(ctx).text(ctx);
+        let lines = blame::remap(&blame.lines, &blame.text, text.as_str())
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        split.update(ctx, |split, ctx| split.set_agent_lines(lines, ctx));
     }
 
     /// The annotation of the cursor's line (`None` inside for an uncommitted one) and the end of
