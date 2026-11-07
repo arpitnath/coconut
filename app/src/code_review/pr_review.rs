@@ -150,6 +150,8 @@ pub enum PrAction {
     ToggleDescription,
     Sync,
     ShowSince,
+    /// Flips between the PR diff and the since-your-read view, landing on this file.
+    ToggleSince(String),
     BackToPr,
     ToggleCommit(String),
     OpenCommitFile { sha: String, path: String },
@@ -735,11 +737,18 @@ impl CodeReviewView {
         ctx.notify();
     }
 
-    /// Reading order for the loaded files in a PR review.
-    pub(super) fn pr_sort(&self, files: &mut [FileState]) {
-        let Some(review) = self.pr.as_ref().and_then(|pr| pr.review.as_ref()) else {
+    /// Reading order for the loaded files in a PR review; the since-your-read view keeps only the
+    /// files whose blobs changed since the read, each against the blob read.
+    pub(super) fn pr_sort(&self, files: &mut Vec<FileState>) {
+        let Some(pr) = self.pr.as_ref() else {
             return;
         };
+        let Some(review) = pr.review.as_ref() else {
+            return;
+        };
+        if pr.base == Base::Since {
+            files.retain(|file| review.changed_since.contains(&file.file_diff.file_path));
+        }
         let rank: HashMap<&str, usize> = reading_order(&review.files)
             .into_iter()
             .enumerate()
@@ -841,6 +850,18 @@ impl CodeReviewView {
                 self.pr_open(true, ctx);
             }
             PrAction::ShowSince => self.pr_set_base(Base::Since, ctx),
+            PrAction::ToggleSince(path) => {
+                let Some(pr) = self.pr.as_mut() else {
+                    return;
+                };
+                let base = if pr.base == Base::Since {
+                    Base::Pr
+                } else {
+                    Base::Since
+                };
+                pr.pending = Some((path.clone(), None));
+                self.pr_set_base(base, ctx);
+            }
             PrAction::BackToPr => self.pr_set_base(Base::Pr, ctx),
             PrAction::ToggleCommit(sha) => {
                 if let Some(pr) = self.pr.as_mut()
@@ -2006,6 +2027,31 @@ impl CodeReviewView {
             &["mark", path],
             text(label, appearance.ui_font_size(), color, appearance),
             PrAction::MarkFile(path.to_string()),
+            appearance,
+        ))
+    }
+
+    /// "since your read" on a file that changed since it was read, "PR diff" in that view.
+    pub(super) fn render_pr_since_toggle(
+        &self,
+        path: &str,
+        appearance: &Appearance,
+    ) -> Option<Box<dyn Element>> {
+        let pr = self.pr.as_ref()?;
+        let review = pr.review.as_ref()?;
+        if review.prev_head_sha.is_none() || !review.changed_since.contains(path) {
+            return None;
+        }
+        let theme = appearance.theme();
+        let (label, color) = match pr.base {
+            Base::Since => ("PR diff", theme.active_ui_text_color().into_solid()),
+            Base::Pr => ("since your read", theme.ui_warning_color()),
+            Base::Commit { .. } => return None,
+        };
+        Some(pr.pill(
+            &["since", path],
+            text(label, appearance.ui_font_size(), color, appearance),
+            PrAction::ToggleSince(path.to_string()),
             appearance,
         ))
     }

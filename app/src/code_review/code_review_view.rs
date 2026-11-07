@@ -5062,9 +5062,11 @@ impl CodeReviewView {
         if let Some(label) = self.render_pr_change_label(&file.file_diff.file_path, appearance) {
             right_row.add_child(Container::new(label).with_margin_left(8.).finish());
         }
-        if let Some(mark) = self.render_pr_mark_button(&file.file_diff.file_path, appearance) {
+        let since = self.render_pr_since_toggle(&file.file_diff.file_path, appearance);
+        let mark = self.render_pr_mark_button(&file.file_diff.file_path, appearance);
+        for pill in since.into_iter().chain(mark) {
             right_row.add_child(
-                EventHandler::new(Container::new(mark).with_margin_left(4.).finish())
+                EventHandler::new(Container::new(pill).with_margin_left(4.).finish())
                     .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
                     .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
                     .finish(),
