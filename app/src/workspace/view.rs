@@ -2816,7 +2816,6 @@ impl Workspace {
                     self.right_panel_view.update(ctx, |rp, ctx| {
                         rp.set_maximized(is_right_panel_maximized, ctx);
                     });
-                    self.setup_code_review_panel(None, ctx);
                 }
                 self.pending_pane_group_transfer = true;
             }
@@ -6640,7 +6639,7 @@ impl Workspace {
         &mut self,
         context: Option<&CodeReviewPaneContext>,
         ctx: &mut ViewContext<Self>,
-    ) {
+    ) -> bool {
         // If context is provided, use it directly. Otherwise, derive from active pane group.
         let context_data: Option<(Option<LocalOrRemotePath>, ModelHandle<DiffStateModel>)> =
             if let Some(context) = context {
@@ -6676,10 +6675,12 @@ impl Workspace {
             self.right_panel_view.update(ctx, |right_pane_view, ctx| {
                 right_pane_view.open_code_review(repo, diff_state_model, ctx);
             });
+            true
         } else {
             self.right_panel_view.update(ctx, |right_panel_view, ctx| {
                 right_panel_view.close_code_review(ctx);
-            })
+            });
+            false
         }
     }
 
@@ -18315,6 +18316,12 @@ impl Workspace {
             pg.detach_panes_for_close(&working_directories_model, ctx);
         });
         self.pending_pane_group_transfer = false;
+        #[cfg(feature = "local_fs")]
+        if new_pane_group.as_ref(ctx).right_panel_open
+            && !self.setup_code_review_panel(None, ctx)
+        {
+            self.close_right_panel(&new_pane_group, ctx);
+        }
         ctx.dispatch_global_action("workspace:save_app", ());
         ctx.notify();
     }
