@@ -1,6 +1,8 @@
 //! Doubts: a question about lines of the PR, handed to an agent session and answered from its
 //! transcript.
 
+use std::path::{Path, PathBuf};
+
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
@@ -111,6 +113,83 @@ fn base36(mut n: u64) -> String {
     }
     out.reverse();
     String::from_utf8(out).unwrap_or_default()
+}
+
+/// Claude Code's folder of transcripts for sessions started in `cwd`.
+pub fn project_dir(cwd: &Path) -> Option<PathBuf> {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::home_dir()?.join(".claude"),
+    };
+    let encoded: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(config.join("projects").join(encoded))
+}
+
+enum Turn {
+    User(String),
+    Assistant(String),
+    End,
+}
+
+fn turns(transcript: &str) -> Vec<Turn> {
+    transcript
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|record| {
+            let kind = record.get("type")?.as_str()?;
+            if kind == "system" && record.get("subtype")?.as_str()? == "turn_duration" {
+                return Some(Turn::End);
+            }
+            let content = record.get("message").and_then(|message| message.get("content"));
+            let text = match content {
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(serde_json::Value::Array(blocks)) => blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(|t| t.as_str()) == Some("text"))
+                    .filter_map(|block| block.get("text")?.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            match kind {
+                "user" => Some(Turn::User(text)),
+                "assistant" => Some(Turn::Assistant(text)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The assistant's reply to the user turn carrying `marker`, and whether that turn has ended;
+/// `None` until the turn exists.
+pub fn answer_to(transcript: &str, marker: &str) -> Option<(String, bool)> {
+    let all = turns(transcript);
+    let asked = all
+        .iter()
+        .position(|turn| matches!(turn, Turn::User(text) if text.contains(marker)))?;
+    let mut parts = Vec::new();
+    let mut done = false;
+    for turn in &all[asked + 1..] {
+        match turn {
+            Turn::End => {
+                done = true;
+                break;
+            }
+            // Tool results come back as user turns too; only prose from the user ends the answer.
+            Turn::User(text) if !text.trim().is_empty() && !text.starts_with('<') => {
+                done = true;
+                break;
+            }
+            Turn::User(_) => {}
+            Turn::Assistant(text) if !text.is_empty() => parts.push(text.as_str()),
+            Turn::Assistant(_) => {}
+        }
+    }
+    Some((parts.join("\n\n").trim().to_string(), done))
 }
 
 impl ReviewStore {

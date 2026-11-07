@@ -68,3 +68,27 @@ fn store_keeps_doubts_per_review() {
     store.save(&review).unwrap();
     assert_eq!(store.doubts(&review.pr).len(), 1);
 }
+
+#[test]
+fn reads_the_answer_to_the_marked_turn() {
+    let transcript = [
+        r#"{"type":"user","message":{"content":"earlier"}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"old"}]}}"#,
+        r#"{"type":"user","message":{"content":"Review comment on a.rs:1 [doubt k1]\nwhy?"}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Because "}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"it is."}]}}"#,
+        "{\"type\":\"assistant\"",
+    ]
+    .join("\n");
+    assert_eq!(
+        answer_to(&transcript, "[doubt k1]"),
+        Some(("Because \n\nit is.".to_string(), false))
+    );
+    let ended = format!("{transcript}\n{}", r#"{"type":"system","subtype":"turn_duration"}"#);
+    assert_eq!(answer_to(&ended, "[doubt k1]").map(|(_, done)| done), Some(true));
+    let next = format!("{transcript}\n{}", r#"{"type":"user","message":{"content":"thanks"}}"#);
+    assert_eq!(answer_to(&next, "[doubt k1]").map(|(_, done)| done), Some(true));
+    assert_eq!(answer_to(&transcript, "[doubt nope]"), None);
+}
