@@ -123,6 +123,14 @@ impl Workspace {
         true
     }
 
+    pub(super) fn is_review_group(&self, group_id: TabGroupId, app: &AppContext) -> bool {
+        self.tab_groups
+            .get(&group_id)
+            .and_then(|group| group.project.as_ref())
+            .and_then(|project| ProjectsModel::as_ref(app).get(project))
+            .is_some_and(|config| config.is_review())
+    }
+
     /// After a restart, rebuilds each review group as its one Review tab on the checkout, checking
     /// the pull request out again when its checkout was swept; extra tabs saved with the group go.
     pub(super) fn restore_review_groups(&mut self, ctx: &mut ViewContext<Self>) {

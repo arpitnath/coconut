@@ -9203,6 +9203,31 @@ impl Workspace {
         } else {
             None
         };
+        // A review group keeps its one tab: a new tab lands in the last used project group, or
+        // outside every group.
+        if let Some(review) = active_group_id
+            .filter(|id| self.next_tab_group != Some(*id) && self.is_review_group(*id, ctx))
+        {
+            let project_group = self.tab_mru_order.iter().find_map(|pane_group_id| {
+                let group_id = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.pane_group.id() == *pane_group_id)?
+                    .group_id?;
+                let project = self.tab_groups.get(&group_id)?.project.as_ref()?;
+                (!ProjectsModel::as_ref(ctx).get(project)?.is_review()).then_some(group_id)
+            });
+            return match project_group {
+                Some(group_id) => (
+                    self.index_after_group(group_id).unwrap_or(self.tab_count()),
+                    Some(group_id),
+                ),
+                None => {
+                    let after = self.index_after_group(review).unwrap_or(self.tab_count());
+                    (self.clamp_to_unpinned_region(&self.tabs, after), None)
+                }
+            };
+        }
 
         match TabSettings::as_ref(ctx).new_tab_placement {
             // End of the bar, outside any group.
@@ -15619,6 +15644,9 @@ impl TypedActionView for Workspace {
                 self.toggle_tab_group_right_click_menu(*group_id, *anchor, ctx)
             }
             UngroupTabs(group_id) => self.ungroup_tabs(*group_id, ctx),
+            NewTabInGroup(group_id) if self.is_review_group(*group_id, ctx) => {
+                self.open_view_in_group(*group_id, ViewKind::Review, ctx)
+            }
             NewTabInGroup(group_id) => self.new_tab_in_group(*group_id, ctx),
             MoveTabGroupUp(group_id) => self.move_tab_group(*group_id, TabMovement::Left, ctx),
             MoveTabGroupDown(group_id) => self.move_tab_group(*group_id, TabMovement::Right, ctx),
