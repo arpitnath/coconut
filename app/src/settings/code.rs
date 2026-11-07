@@ -32,6 +32,37 @@ pub struct LspSettings(pub BTreeMap<String, serde_json::Value>);
 
 impl settings_value::SettingsValue for LspSettings {}
 
+/// Which editors wrap long lines at the window edge.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SoftWrap {
+    #[default]
+    Markdown,
+    On,
+    Off,
+}
+
+impl SoftWrap {
+    pub fn wraps(self, is_markdown: bool) -> bool {
+        match self {
+            SoftWrap::Markdown => is_markdown,
+            SoftWrap::On => true,
+            SoftWrap::Off => false,
+        }
+    }
+}
+
 define_settings_group!(CodeSettings, settings: [
     code_as_default_editor: CodeAsDefaultEditor {
         type: bool,
@@ -210,6 +241,16 @@ define_settings_group!(CodeSettings, settings: [
         private: false,
         toml_path: "code.editor.side_by_side_diff",
         description: "Whether diff tabs show the old and new file side by side instead of inline.",
+    },
+    soft_wrap: SoftWrapSetting {
+        type: SoftWrap,
+        default: SoftWrap::Markdown,
+        supported_platforms: SupportedPlatforms::DESKTOP,
+        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
+        surface: settings::SettingSurfaces::GUI,
+        private: false,
+        toml_path: "code.editor.soft_wrap",
+        description: "Which editors wrap long lines: \"markdown\" (Markdown files only), \"on\" or \"off\". Side by side diffs never wrap so their rows stay aligned.",
     },
     follow_agent_worktree: FollowAgentWorktree {
         type: bool,

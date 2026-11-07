@@ -30,10 +30,11 @@ use crate::code::lsp_workspace::PersistedWorkspaceEvent;
 use crate::code::lsp_workspace::{
     LSPEnablementResultForFile, LspRepoStatus, PersistedWorkspace,
 };
-use crate::settings::{AISettings, AppEditorSettings, CodeSettings};
+use crate::settings::{AISettings, AppEditorSettings, CodeSettings, SoftWrap};
 use crate::settings_view::code_editor_toggles::CodeEditorToggle;
-use warp_core::settings::ToggleableSetting as _;
+use warp_core::settings::{Setting as _, ToggleableSetting as _};
 use warp_errors::report_if_error;
+use warp_util::file_type::is_markdown_file;
 use crate::ui_components::blended_colors;
 #[cfg(feature = "local_fs")]
 use crate::user_config::is_tab_config_toml;
@@ -158,6 +159,7 @@ pub enum CodeFooterViewAction {
     ManageServers,
     ToggleVimKeymap,
     ToggleBlameGutter,
+    ToggleSoftWrap,
 }
 
 enum LSPServerRenderStatus {
@@ -217,6 +219,7 @@ pub struct CodeFooterView {
     show_border: bool,
     keymap_mouse_state: MouseStateHandle,
     blame_mouse_state: MouseStateHandle,
+    wrap_mouse_state: MouseStateHandle,
 }
 
 /// Wraps the per-server-type status map and enforces a single invariant on
@@ -363,6 +366,7 @@ impl CodeFooterView {
                 show_border: true,
                 keymap_mouse_state: Default::default(),
                 blame_mouse_state: Default::default(),
+                wrap_mouse_state: Default::default(),
             };
             footer.sync_tab_config_skill_button(ctx);
             ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, _, ctx| {
@@ -462,6 +466,7 @@ impl CodeFooterView {
             show_border: true,
             keymap_mouse_state: Default::default(),
             blame_mouse_state: Default::default(),
+            wrap_mouse_state: Default::default(),
         }
     }
 
@@ -599,6 +604,7 @@ impl CodeFooterView {
             show_border: false,
             keymap_mouse_state: Default::default(),
             blame_mouse_state: Default::default(),
+            wrap_mouse_state: Default::default(),
         };
 
         // Populate initial servers from the manager
@@ -608,6 +614,12 @@ impl CodeFooterView {
 
     /// Refreshes the server list from the LspManagerModel for workspace mode.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// Whether this file's editor wraps long lines under the current setting.
+    fn wraps(&self, app: &AppContext) -> bool {
+        let is_markdown = is_markdown_file(self.mode.path());
+        CodeSettings::as_ref(app).soft_wrap.wraps(is_markdown)
+    }
+
     fn refresh_workspace_servers(&mut self, ctx: &mut ViewContext<Self>) {
         let FooterMode::Workspace { root_path, .. } = &self.mode else {
             return;
@@ -1915,6 +1927,38 @@ impl View for CodeFooterView {
                 .with_cursor(Cursor::PointingHand)
                 .finish(),
             );
+            let wrap_label = if self.wraps(app) {
+                "·  Wrap: On"
+            } else {
+                "·  Wrap: Off"
+            };
+            footer_content.add_child(
+                Hoverable::new(self.wrap_mouse_state.clone(), move |_| {
+                    Container::new(
+                        appearance
+                            .ui_builder()
+                            .span(wrap_label)
+                            .with_style(UiComponentStyles {
+                                font_family_id: Some(appearance.ui_font_family()),
+                                font_color: Some(internal_colors::text_sub(
+                                    theme,
+                                    theme.background(),
+                                )),
+                                font_size: Some(12.0),
+                                ..Default::default()
+                            })
+                            .build()
+                            .finish(),
+                    )
+                    .with_margin_left(ICON_MARGIN)
+                    .finish()
+                })
+                .on_click(|ctx, _, _| {
+                    ctx.dispatch_typed_action(CodeFooterViewAction::ToggleSoftWrap)
+                })
+                .with_cursor(Cursor::PointingHand)
+                .finish(),
+            );
         }
 
         let mut container = Container::new(
@@ -2075,6 +2119,14 @@ impl TypedActionView for CodeFooterView {
             CodeFooterViewAction::ToggleBlameGutter => {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
                     CodeEditorToggle::BlameGutter.toggle(settings, ctx)
+                });
+                ctx.notify();
+            }
+            CodeFooterViewAction::ToggleSoftWrap => {
+                let wraps = self.wraps(ctx);
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    let value = if wraps { SoftWrap::Off } else { SoftWrap::On };
+                    report_if_error!(settings.soft_wrap.set_value(value, ctx));
                 });
                 ctx.notify();
             }
