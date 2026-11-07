@@ -1032,23 +1032,11 @@ impl CommentListView {
         if self.is_collapsed {
             return header;
         }
-        let scrollable = NewScrollable::vertical(
-            SingleAxisConfig::Clipped {
-                handle: self.view_state.scroll_state.clone(),
-                child: Container::new(thread).with_uniform_padding(16.).finish(),
-            },
-            theme.nonactive_ui_detail().into(),
-            theme.active_ui_detail().into(),
-            warpui::elements::Fill::None,
-        )
-        .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
-        .with_propagate_mousewheel_if_not_handled(true)
-        .finish();
         self.resizable(
             Flex::column()
                 .with_main_axis_size(MainAxisSize::Max)
                 .with_child(header)
-                .with_child(Expanded::new(1., scrollable).finish())
+                .with_child(Expanded::new(1., thread).finish())
                 .finish(),
         )
     }

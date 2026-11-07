@@ -199,15 +199,22 @@ impl CodeReviewView {
     }
 
     /// Sets up scroll tracking from a scroll event receiver.
-    /// Calls [`Self::on_scroll_settled`] on every scroll event so the
-    /// scroll context is always up-to-date.
-    /// No-op when [`FeatureFlag::CodeReviewScrollPreservation`] is disabled.
+    /// Creates the editors near each new scroll position, and calls
+    /// [`Self::on_scroll_settled`] on every scroll event so the scroll context is
+    /// always up-to-date when [`FeatureFlag::CodeReviewScrollPreservation`] is enabled.
     pub(super) fn setup_scroll_tracking(
         scroll_rx: async_channel::Receiver<ScrollOffset>,
         ctx: &mut ViewContext<Self>,
     ) {
-        if FeatureFlag::CodeReviewScrollPreservation.is_enabled() {
-            ctx.spawn_stream_local(scroll_rx, Self::on_scroll_settled, |_, _| {});
-        }
+        ctx.spawn_stream_local(
+            scroll_rx,
+            |me, offset, ctx| {
+                if FeatureFlag::CodeReviewScrollPreservation.is_enabled() {
+                    me.on_scroll_settled(offset, ctx);
+                }
+                me.mount_editors_near(offset.list_item_index(), ctx);
+            },
+            |_, _| {},
+        );
     }
 }

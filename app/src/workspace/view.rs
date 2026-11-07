@@ -5042,6 +5042,10 @@ impl Workspace {
         let group_id = group.id;
         self.tab_groups.insert(group_id, group);
         let mut tabs = config.default_tabs();
+        if config.is_review() {
+            // The review tab's own terminal is the shell in the checkout.
+            tabs = vec!["review".to_string()];
+        }
         if tabs.is_empty() {
             tabs.push("terminal".to_string());
         }

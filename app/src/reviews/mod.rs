@@ -315,10 +315,6 @@ impl Review {
         self.read_files.contains_key(path)
     }
 
-    pub fn file(&self, path: &str) -> Option<&PrFile> {
-        self.files.iter().find(|file| file.path == path)
-    }
-
     /// Recomputes `read_files` from the chunk verdicts: a file is read when every chunk of it is.
     pub fn recompute_read(&mut self) {
         let mut by_path: HashMap<&str, Vec<Verdict>> = HashMap::new();

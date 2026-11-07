@@ -258,8 +258,6 @@ fn make_pending_comment(
     pending
 }
 
-use crate::view_components::action_button::{ActionButton, NakedTheme};
-
 /// Test context that holds all common test state
 struct TestContext {
     repo_path: PathBuf,
@@ -279,8 +277,7 @@ impl TestContext {
         let repo_path = PathBuf::from("/repo");
 
         let (window_id, _) = app.add_window(WindowStyle::NotStealFocus, |_| TestView);
-        let state =
-            create_loaded_state_with_editors(app, window_id, vec![(file_path.into(), editor)]);
+        let state = create_loaded_state_with_editors(vec![(file_path.into(), editor)]);
 
         let diff_state_model = app.add_model(DiffStateModel::new_for_test);
 
@@ -312,21 +309,12 @@ impl TestContext {
 }
 
 /// Creates a minimal LoadedState with file states containing editors.
-/// Must be called within an App context.
 fn create_loaded_state_with_editors(
-    app: &mut App,
-    window_id: warpui::WindowId,
     file_editors: Vec<(String, ViewHandle<LocalCodeEditorView>)>,
 ) -> LoadedState {
     let file_states = file_editors
         .into_iter()
         .map(|(file_path, editor)| {
-            let chevron_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let open_in_tab_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let discard_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let add_context_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let copy_path_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-
             let state = FileState {
                 file_diff: FileDiff {
                     file_path: file_path.clone(),
@@ -339,14 +327,11 @@ fn create_loaded_state_with_editors(
                     size: DiffSize::Normal,
                 },
                 editor_state: Some(CodeReviewEditorState::new_loaded(editor)),
+                unmounted: None,
                 is_expanded: true,
                 sidebar_mouse_state: MouseStateHandle::default(),
                 header_mouse_state: MouseStateHandle::default(),
-                chevron_button,
-                open_in_tab_button,
-                discard_button,
-                add_context_button,
-                copy_path_button,
+                buttons: HeaderButtons::default(),
             };
             (file_path, state)
         })
