@@ -974,13 +974,14 @@ impl CodeEditorView {
         let point = head.to_buffer_point(buffer);
         let line_len = buffer.line_len(point.row) as usize;
         let end = head.as_usize() + line_len - (point.column as usize).min(line_len);
-        let (x, bounds) = match self.character_bounds_in_viewport(CharOffset::from(end), app) {
-            Some(bounds) => (bounds.origin_x(), bounds),
-            None if line_len > 0 => {
-                let bounds = self.character_bounds_in_viewport(CharOffset::from(end - 1), app)?;
-                (bounds.max_x(), bounds)
-            }
-            None => return None,
+        // The offset at `end` is the newline, which lays out on the next row; measure the last
+        // character of the line instead.
+        let (x, bounds) = if line_len > 0 {
+            let bounds = self.character_bounds_in_viewport(CharOffset::from(end - 1), app)?;
+            (bounds.max_x(), bounds)
+        } else {
+            let bounds = self.character_bounds_in_viewport(CharOffset::from(end), app)?;
+            (bounds.origin_x(), bounds)
         };
         let line = point.row.saturating_sub(1) as usize;
         Some((line, RectF::new(vec2f(x, bounds.origin_y()), vec2f(0., bounds.height()))))

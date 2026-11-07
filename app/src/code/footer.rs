@@ -1884,9 +1884,9 @@ impl View for CodeFooterView {
                 .finish(),
             );
             let blame_label = if CodeEditorToggle::BlameGutter.is_on(CodeSettings::as_ref(app)) {
-                "Blame: On"
+                "·  Blame: On"
             } else {
-                "Blame: Off"
+                "·  Blame: Off"
             };
             footer_content.add_child(
                 Hoverable::new(self.blame_mouse_state.clone(), move |_| {

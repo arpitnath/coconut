@@ -112,6 +112,24 @@ pub async fn load(repo_root: &Path, path: &str) -> Option<FileBlame> {
 }
 
 /// The full message of a commit.
+/// The GitHub web URL of the repo's `origin`, when it is one.
+pub async fn remote_url(repo_root: &Path) -> Option<String> {
+    let url = run_git_command(repo_root, &["remote", "get-url", "origin"])
+        .await
+        .ok()?;
+    github_web_url(url.trim())
+}
+
+/// `git@github.com:o/r.git` or `https://github.com/o/r.git` → `https://github.com/o/r`.
+pub fn github_web_url(remote: &str) -> Option<String> {
+    let rest = remote
+        .strip_prefix("git@github.com:")
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| remote.strip_prefix("https://github.com/"))?;
+    let rest = rest.trim_end_matches('/').trim_end_matches(".git");
+    (!rest.is_empty()).then(|| format!("https://github.com/{rest}"))
+}
+
 pub fn parse_porcelain(output: &str) -> LineAnnotations {
     struct Pending {
         author: String,

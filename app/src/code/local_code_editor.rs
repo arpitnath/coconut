@@ -277,6 +277,8 @@ pub enum LocalCodeEditorAction {
     },
     /// Shows diff tabs side by side, or inline when `false`.
     SetSideBySideDiff(bool),
+    /// Opens the blamed commit on the browser.
+    OpenBlameCommitUrl(String),
 }
 
 #[derive(Default)]
@@ -475,6 +477,12 @@ pub struct LocalCodeEditorView {
     blame_resting: bool,
     blame_rest_tx: async_channel::Sender<()>,
     blame_text_mouse: MouseStateHandle,
+    blame_tip_mouse: MouseStateHandle,
+    /// GitHub web URL of the repo, for the commit link in the blame tip.
+    blame_remote: Option<String>,
+    /// Last scroll fraction seen while rendering; the inline blame hides until scrolling rests.
+    blame_scroll: std::cell::Cell<f32>,
+    blame_scrolling: std::cell::Cell<bool>,
 }
 
 impl LocalCodeEditorView {
@@ -695,6 +703,7 @@ impl LocalCodeEditorView {
             debounce(BLAME_REST_PERIOD, blame_rest_rx),
             |me, (), ctx| {
                 me.blame_resting = true;
+                me.blame_scrolling.set(false);
                 me.remap_blame(ctx);
                 ctx.notify();
             },
@@ -774,6 +783,10 @@ impl LocalCodeEditorView {
             blame_resting: true,
             blame_rest_tx,
             blame_text_mouse: Default::default(),
+            blame_tip_mouse: Default::default(),
+            blame_remote: None,
+            blame_scroll: std::cell::Cell::new(0.),
+            blame_scrolling: std::cell::Cell::new(false),
         };
 
         if let Some(display_mode) = display_mode {
@@ -2780,10 +2793,14 @@ impl LocalCodeEditorView {
             previous.abort();
         }
         let handle = ctx.spawn(
-            async move { blame::load(&repo_root, &path).await },
-            |me, loaded, ctx| {
+            async move {
+                let remote = blame::remote_url(&repo_root).await;
+                (blame::load(&repo_root, &path).await, remote)
+            },
+            |me, (loaded, remote), ctx| {
                 me.blame_request = None;
                 me.blame = loaded;
+                me.blame_remote = remote;
                 me.blame_version = None;
                 me.blame_lines = Default::default();
                 me.remap_blame(ctx);
@@ -2804,6 +2821,15 @@ impl LocalCodeEditorView {
             || !self.blame_resting
             || self.blame_version != Some(editor.buffer_version(app))
         {
+            return None;
+        }
+        let scroll = editor.scroll_fraction(app);
+        if scroll != self.blame_scroll.get() {
+            self.blame_scroll.set(scroll);
+            self.blame_scrolling.set(true);
+            let _ = self.blame_rest_tx.try_send(());
+        }
+        if self.blame_scrolling.get() {
             return None;
         }
         let (line, end) = editor.cursor_line_end(app)?;
@@ -2832,8 +2858,8 @@ impl LocalCodeEditorView {
             end.origin() + pathfinder_geometry::vector::vec2f(GAP, 0.),
             end.size(),
         );
-        let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 200);
-        vec![
+        let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 60);
+        let mut overlays = vec![
             Anchored::new(
                 blame_card::render_inline(text, max_width, self.blame_text_mouse.clone(), app),
                 anchor,
@@ -2842,7 +2868,29 @@ impl LocalCodeEditorView {
             .relative_to(self.overlay_anchor_id())
             .with_margin(OVERLAY_MARGIN)
             .finish(),
-        ]
+        ];
+        let hovered = [&self.blame_text_mouse, &self.blame_tip_mouse]
+            .iter()
+            .any(|mouse| mouse.lock().ok().is_some_and(|state| state.is_hovered()));
+        if let (true, Some(annotation)) = (hovered, annotation) {
+            let url = self
+                .blame_remote
+                .as_ref()
+                .map(|remote| format!("{remote}/commit/{}", annotation.sha()));
+            let tip = blame_card::render_tooltip(
+                annotation.short_sha(),
+                url,
+                self.blame_tip_mouse.clone(),
+                app,
+            );
+            overlays.push(
+                Anchored::new(tip, anchor, AnchoredPlacement::AboveStart)
+                    .relative_to(self.overlay_anchor_id())
+                    .with_margin(OVERLAY_MARGIN)
+                    .finish(),
+            );
+        }
+        overlays
     }
 
     /// Carries the saved blame over to the buffer as it is now.
@@ -4136,6 +4184,12 @@ impl TypedActionView for LocalCodeEditorView {
             }
             LocalCodeEditorAction::ShowCallHierarchy { incoming } => {
                 self.show_call_hierarchy(None, *incoming, ctx);
+            }
+            LocalCodeEditorAction::OpenBlameCommitUrl(url) => {
+                self.blame_text_mouse = Default::default();
+                self.blame_tip_mouse = Default::default();
+                ctx.open_url(url);
+                ctx.notify();
             }
             LocalCodeEditorAction::SetSideBySideDiff(side_by_side) => {
                 CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
