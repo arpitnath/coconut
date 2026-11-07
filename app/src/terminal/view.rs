@@ -1,5 +1,4 @@
 mod action;
-pub(crate) mod agent_input_footer;
 mod block_banner;
 pub mod block_onboarding;
 mod bookmarks;
@@ -28,7 +27,6 @@ mod tab_metadata;
 #[cfg(test)]
 mod testing;
 mod tooltips;
-pub mod use_agent_footer;
 mod zero_state_block;
 
 use std::any::Any;
