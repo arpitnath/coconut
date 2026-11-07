@@ -165,7 +165,7 @@ fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionLi
         return;
     }
     if let Some(location) = LogLocation::current(ctx) {
-        edit_log::observe(event, location);
+        edit_log::observe(event, location, ctx);
     }
 }
 

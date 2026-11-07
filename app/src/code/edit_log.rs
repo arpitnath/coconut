@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use warp_util::git::run_git_command;
 
-use warpui::{AppContext, SingletonEntity};
+use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 use crate::projects::{ProjectsModel, root_for_path};
 use crate::terminal::CLIAgent;
@@ -102,14 +102,28 @@ pub fn records_for(log: &Path, repo_root: &str, path: &str) -> Vec<EditRecord> {
     records
 }
 
+/// Sent after an agent turn ends and its records, if any, are written.
+pub struct TurnEnded {
+    /// The session's working directory and every repo root the turn touched.
+    pub paths: Vec<PathBuf>,
+}
+
+/// Tells views that an agent turn has finished.
+pub struct EditNotifier;
+
+impl Entity for EditNotifier {
+    type Event = TurnEnded;
+}
+
+impl SingletonEntity for EditNotifier {}
+
 enum Observed {
     Prompt(String),
-    Edit {
-        tool: String,
-        file: Option<String>,
+    Stop {
         transcript: Option<String>,
+        query: Option<String>,
+        done: async_channel::Sender<Vec<PathBuf>>,
     },
-    Stop,
 }
 
 struct Job {
@@ -120,8 +134,9 @@ struct Job {
     at: DateTime<Utc>,
 }
 
-/// Feeds a Claude Code hook event to the edit recorder.
-pub fn observe(event: &CLIAgentEvent, location: LogLocation) {
+/// Feeds a Claude Code hook event to the edit recorder. The files a turn edited are read from
+/// the transcript when it stops, since `tool_complete` carries no path.
+pub fn observe<T: Entity>(event: &CLIAgentEvent, location: LogLocation, ctx: &mut ModelContext<T>) {
     if event.agent != CLIAgent::Claude {
         return;
     }
@@ -129,26 +144,25 @@ pub fn observe(event: &CLIAgentEvent, location: LogLocation) {
         return;
     };
     let payload = &event.payload;
+    let mut notified = None;
     let observed = match &event.event {
-        CLIAgentEventType::PromptSubmit => Observed::Prompt(first_line(
-            payload.query.as_deref().unwrap_or_default(),
-        )),
-        CLIAgentEventType::ToolComplete => {
-            let Some(tool) = payload
-                .tool_name
-                .clone()
-                .filter(|tool| EDIT_TOOLS.contains(&tool.as_str()))
-            else {
+        CLIAgentEventType::PromptSubmit => {
+            Observed::Prompt(first_line(payload.query.as_deref().unwrap_or_default()))
+        }
+        CLIAgentEventType::Stop => {
+            if payload.has_pending_background_work() {
                 return;
-            };
-            Observed::Edit {
-                tool,
-                file: payload.tool_input_preview.clone(),
+            }
+            let (done, finished) = async_channel::bounded(1);
+            notified = Some(finished);
+            Observed::Stop {
                 transcript: payload.transcript_path.clone(),
+                query: payload.query.clone(),
+                done,
             }
         }
-        CLIAgentEventType::Stop => Observed::Stop,
-        CLIAgentEventType::SessionStart
+        CLIAgentEventType::ToolComplete
+        | CLIAgentEventType::SessionStart
         | CLIAgentEventType::StopFailure
         | CLIAgentEventType::PermissionRequest
         | CLIAgentEventType::PermissionReplied
@@ -175,6 +189,16 @@ pub fn observe(event: &CLIAgentEvent, location: LogLocation) {
         observed,
         at: Utc::now(),
     });
+    if let Some(finished) = notified {
+        ctx.spawn(
+            async move { finished.recv().await.unwrap_or_default() },
+            |_, paths, ctx| {
+                if ctx.has_singleton_model::<EditNotifier>() {
+                    EditNotifier::handle(ctx).update(ctx, |_, ctx| ctx.emit(TurnEnded { paths }));
+                }
+            },
+        );
+    }
 }
 
 struct Touched {
@@ -188,100 +212,99 @@ struct Turn {
     id: String,
     prompt: String,
     started: DateTime<Utc>,
-    location: LogLocation,
-    touched: Vec<Touched>,
 }
 
 async fn work(jobs: async_channel::Receiver<Job>) {
     let mut turns: HashMap<String, Turn> = HashMap::new();
+    let mut last_stop: HashMap<String, DateTime<Utc>> = HashMap::new();
     while let Ok(job) = jobs.recv().await {
         match job.observed {
             Observed::Prompt(prompt) => {
-                if let Some(open) = turns.remove(&job.session_id) {
-                    flush(&job.session_id, open, job.at);
-                }
                 let short: String = job.session_id.chars().take(8).collect();
                 turns.insert(
-                    job.session_id.clone(),
+                    job.session_id,
                     Turn {
                         id: format!("{short}-{}", job.at.timestamp_millis()),
                         prompt,
                         started: job.at,
-                        location: job.location,
-                        touched: Vec::new(),
                     },
                 );
             }
-            Observed::Edit {
-                tool,
-                file,
+            Observed::Stop {
                 transcript,
+                query,
+                done,
             } => {
-                let Some(turn) = turns.get_mut(&job.session_id) else {
-                    continue;
-                };
-                let file = match file {
-                    Some(file) => Some(file),
-                    None => file_from_transcript(transcript.as_deref(), &tool),
-                };
-                let Some(file) = file else {
-                    continue;
-                };
-                record_touch(turn, &file, job.cwd.as_deref()).await;
-            }
-            Observed::Stop => {
-                if let Some(turn) = turns.remove(&job.session_id) {
-                    flush(&job.session_id, turn, job.at);
+                let previous_stop = last_stop.insert(job.session_id.clone(), job.at);
+                let turn = turns.remove(&job.session_id).or_else(|| {
+                    let started = previous_stop?;
+                    let short: String = job.session_id.chars().take(8).collect();
+                    Some(Turn {
+                        id: format!("{short}-{}", started.timestamp_millis()),
+                        prompt: first_line(query.as_deref().unwrap_or_default()),
+                        started,
+                    })
+                });
+                let mut paths: Vec<PathBuf> = job.cwd.iter().map(PathBuf::from).collect();
+                if let Some(turn) = turn {
+                    let files = transcript_files(transcript.as_deref(), turn.started);
+                    if files.is_empty() {
+                        log::info!("[edit-log] turn {} edited no files in the transcript", turn.id);
+                    }
+                    for file in files {
+                        let Some(touched) =
+                            touch(&job.location, &file, job.cwd.as_deref()).await
+                        else {
+                            continue;
+                        };
+                        paths.push(touched.repo_root.clone());
+                        let record = record_for(&job.session_id, &turn, &touched, job.at);
+                        log::info!(
+                            "[edit-log] turn {} file {} before {} after {}",
+                            turn.id,
+                            touched.path,
+                            touched.before.as_deref().unwrap_or("none"),
+                            touched.after
+                        );
+                        if touched.before.as_deref() == Some(touched.after.as_str()) {
+                            continue;
+                        }
+                        if let Err(err) = append(&job.location, &record) {
+                            log::warn!("Failed to record an agent edit: {err:#}");
+                        }
+                    }
+                } else {
+                    log::info!("[edit-log] stop for session {} without a known turn start", job.session_id);
                 }
+                let _ = done.send(paths).await;
             }
         }
     }
 }
 
-async fn record_touch(turn: &mut Turn, file: &str, cwd: Option<&str>) {
+async fn touch(location: &LogLocation, file: &str, cwd: Option<&str>) -> Option<Touched> {
     let mut absolute = PathBuf::from(file);
     if absolute.is_relative() {
-        let Some(cwd) = cwd else {
-            return;
-        };
-        absolute = Path::new(cwd).join(absolute);
+        absolute = Path::new(cwd?).join(absolute);
     }
-    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
-        return;
-    };
-    let Ok(parent) = dunce::canonicalize(parent) else {
-        return;
-    };
-    let Ok(top) = run_git_command(&parent, &["rev-parse", "--show-toplevel"]).await else {
-        return;
-    };
+    let parent = dunce::canonicalize(absolute.parent()?).ok()?;
+    let absolute = parent.join(absolute.file_name()?);
+    let top = run_git_command(&parent, &["rev-parse", "--show-toplevel"])
+        .await
+        .ok()?;
     let repo_root = PathBuf::from(top.trim());
-    let absolute = parent.join(name);
-    let Some(path) = absolute
+    let path = absolute
         .strip_prefix(&repo_root)
         .ok()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-    else {
-        return;
-    };
-    let Some(after) = snapshot(&repo_root, &absolute).await else {
-        return;
-    };
-    if let Some(touched) = turn
-        .touched
-        .iter_mut()
-        .find(|touched| touched.repo_root == repo_root && touched.path == path)
-    {
-        touched.after = after;
-        return;
-    }
-    let before = previous_blob(&turn.location, &repo_root, &path).await;
-    turn.touched.push(Touched {
+        .map(|path| path.to_string_lossy().replace('\\', "/"))?;
+    let after = snapshot(&repo_root, &absolute).await?;
+    let before = previous_blob(location, &repo_root, &path).await;
+    Some(Touched {
         repo_root,
         path,
         before,
         after,
-    });
+    })
 }
 
 async fn snapshot(repo_root: &Path, file: &Path) -> Option<String> {
@@ -307,28 +330,23 @@ async fn previous_blob(location: &LogLocation, repo_root: &Path, path: &str) -> 
     Some(sha.trim().to_string())
 }
 
-fn flush(session_id: &str, turn: Turn, ended: DateTime<Utc>) {
-    let records: Vec<_> = turn
-        .touched
-        .iter()
-        .filter(|touched| touched.before.as_deref() != Some(touched.after.as_str()))
-        .map(|touched| EditRecord {
-            turn_id: turn.id.clone(),
-            session_id: session_id.to_string(),
-            agent: AGENT_CLAUDE.to_string(),
-            prompt: turn.prompt.clone(),
-            started: turn.started,
-            ended,
-            repo_root: touched.repo_root.to_string_lossy().into_owned(),
-            path: touched.path.clone(),
-            before: touched.before.clone(),
-            after: touched.after.clone(),
-        })
-        .collect();
-    for record in records {
-        if let Err(err) = append(&turn.location, &record) {
-            log::warn!("Failed to record an agent edit: {err:#}");
-        }
+fn record_for(
+    session_id: &str,
+    turn: &Turn,
+    touched: &Touched,
+    ended: DateTime<Utc>,
+) -> EditRecord {
+    EditRecord {
+        turn_id: turn.id.clone(),
+        session_id: session_id.to_string(),
+        agent: AGENT_CLAUDE.to_string(),
+        prompt: turn.prompt.clone(),
+        started: turn.started,
+        ended,
+        repo_root: touched.repo_root.to_string_lossy().into_owned(),
+        path: touched.path.clone(),
+        before: touched.before.clone(),
+        after: touched.after.clone(),
     }
 }
 
@@ -347,20 +365,52 @@ fn append(location: &LogLocation, record: &EditRecord) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The file the newest `tool` call in the transcript edited.
-fn file_from_transcript(transcript: Option<&str>, tool: &str) -> Option<String> {
-    let text = std::fs::read_to_string(transcript?).ok()?;
-    text.lines().rev().find_map(|line| {
-        let entry: serde_json::Value = serde_json::from_str(line).ok()?;
-        let parts = entry.pointer("/message/content")?.as_array()?;
-        parts.iter().rev().find_map(|part| {
-            (part.get("type")?.as_str()? == "tool_use" && part.get("name")?.as_str()? == tool)
-                .then(|| {
-                    let input = part.get("input")?;
-                    let file = input.get("file_path").or_else(|| input.get("notebook_path"))?;
-                    Some(file.as_str()?.to_string())
-                })
-                .flatten()
-        })
-    })
+/// Files the transcript's edit-tool calls changed after `since`, without repeats, in order.
+pub fn files_since(transcript: &str, since: DateTime<Utc>) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for line in transcript.lines() {
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let at = entry
+            .get("timestamp")
+            .and_then(|at| at.as_str())
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+        if at.is_none_or(|at| at <= since) {
+            continue;
+        }
+        let Some(parts) = entry.pointer("/message/content").and_then(|c| c.as_array()) else {
+            continue;
+        };
+        for part in parts {
+            let is_edit = part.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                && part
+                    .get("name")
+                    .and_then(|name| name.as_str())
+                    .is_some_and(|name| EDIT_TOOLS.contains(&name));
+            let file = part
+                .get("input")
+                .and_then(|input| input.get("file_path").or_else(|| input.get("notebook_path")))
+                .and_then(|file| file.as_str());
+            if let (true, Some(file)) = (is_edit, file)
+                && !files.iter().any(|seen| seen == file)
+            {
+                files.push(file.to_string());
+            }
+        }
+    }
+    files
+}
+
+fn transcript_files(transcript: Option<&str>, since: DateTime<Utc>) -> Vec<String> {
+    let Some(path) = transcript else {
+        return Vec::new();
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => files_since(&text, since),
+        Err(err) => {
+            log::info!("[edit-log] cannot read transcript {path}: {err}");
+            Vec::new()
+        }
+    }
 }
