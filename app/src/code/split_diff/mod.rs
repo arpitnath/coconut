@@ -17,9 +17,10 @@ use pathfinder_geometry::vector::vec2f;
 use warp_editor::render::model::{LineCount, RenderLineLocation};
 use warpui::elements::{
     Align, Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
-    CrossAxisAlignment, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    CrossAxisAlignment, DragBarSide, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
-    Rect, SavePosition, ScrollbarWidth, Stack, Text,
+    Rect, Resizable, ResizableStateHandle, SavePosition, ScrollbarWidth, Stack, Text,
+    resizable_state_handle,
 };
 use warpui::platform::Cursor;
 use warpui::units::IntoPixels;
@@ -40,6 +41,9 @@ use crate::editor::InteractionState;
 const OVERVIEW_WIDTH: f32 = 10.;
 const DIVIDER_WIDTH: f32 = 1.;
 const FILLER_ALPHA: u8 = 18;
+const DEFAULT_BASE_RATIO: f32 = 0.4;
+const MIN_BASE_RATIO: f32 = 0.2;
+const MAX_BASE_RATIO: f32 = 0.8;
 const TOGGLE_FONT_SIZE: f32 = 12.;
 const REVERT_BUTTON_SIZE: f32 = 16.;
 
@@ -214,6 +218,7 @@ pub struct SplitDiffView {
     live: ViewHandle<CodeEditorView>,
     base: ViewHandle<CodeEditorView>,
     live_anchor_id: String,
+    base_width: ResizableStateHandle,
     base_text: Option<Arc<MultilineString<LF>>>,
     hunks: Vec<SideBySideHunk>,
     show_revert: bool,
@@ -283,6 +288,7 @@ impl SplitDiffView {
             live,
             base,
             live_anchor_id,
+            base_width: resizable_state_handle(0.),
             base_text: None,
             hunks: Vec::new(),
             show_revert,
@@ -432,8 +438,25 @@ impl View for SplitDiffView {
         .finish();
         let live = SavePosition::new(ChildView::new(&self.live).finish(), &self.live_anchor_id)
             .finish();
+        let width_state = self.base_width.clone();
+        let base = Resizable::new(self.base_width.clone(), ChildView::new(&self.base).finish())
+            .with_dragbar_side(DragBarSide::Right)
+            .on_resize(|ctx, _| ctx.notify())
+            .with_bounds_callback(Box::new(move |window| {
+                if let Ok(mut state) = width_state.lock()
+                    && state.size() == 0.
+                {
+                    state.set_size(window.x() * DEFAULT_BASE_RATIO);
+                }
+                (window.x() * MIN_BASE_RATIO, window.x() * MAX_BASE_RATIO)
+            }))
+            .finish();
+        let base_width = self
+            .base_width
+            .lock()
+            .map_or(0., |state| state.size());
         let row = Flex::row()
-            .with_child(Expanded::new(1., ChildView::new(&self.base).finish()).finish())
+            .with_child(base)
             .with_child(divider)
             .with_child(Expanded::new(1., live).finish())
             .with_child(overview)
@@ -465,10 +488,9 @@ impl View for SplitDiffView {
             stack.add_positioned_child(
                 render_revert_button(hunk.current.clone(), mouse_state.clone(), appearance),
                 OffsetPositioning::offset_from_parent(
-                    // The divider sits half the overview strip's width left of the middle.
-                    vec2f(-OVERVIEW_WIDTH / 2., top),
+                    vec2f(base_width + DIVIDER_WIDTH / 2., top),
                     ParentOffsetBounds::Unbounded,
-                    ParentAnchor::TopMiddle,
+                    ParentAnchor::TopLeft,
                     ChildAnchor::TopMiddle,
                 ),
             );
