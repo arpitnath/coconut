@@ -45,6 +45,7 @@ mod prefix;
 #[cfg(target_os = "macos")]
 mod profiling;
 mod projects;
+mod reviews;
 mod prompt;
 mod quit_warning;
 #[allow(dead_code)]
