@@ -216,7 +216,6 @@ impl TerminalView {
             self.pane_configuration.clone(),
             header,
             header_ctx.draggable_state.clone(),
-            app,
         )
     }
 }
