@@ -17,6 +17,8 @@ use string_offset::CharOffset;
 use vec1::Vec1;
 use warp_core::channel::{Channel, ChannelState};
 use warp_core::features::FeatureFlag;
+use warp_core::ui::color::ContrastingColor;
+use warp_core::ui::color::contrast::MinimumAllowedContrast;
 use warp_core::ui::theme::color::internal_colors;
 use warp_core::{SessionId, safe_error, safe_info};
 use warp_editor::content::buffer::{AutoScrollBehavior, InitialBufferState, SelectionOffsets};
@@ -39,7 +41,8 @@ use warpui::elements::{
     MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
     ParentOffsetBounds, Percentage, PositionedElementAnchor, PositionedElementOffsetBounds, Radius,
     Rect, Resizable, ResizableStateHandle, SavePosition, ScrollOffset, ScrollStateHandle,
-    ScrollbarWidth, Shrinkable, Stack, Text, resizable_state_handle,
+    Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Stack, Text, UniformList,
+    UniformListState, resizable_state_handle,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::Keystroke;
@@ -210,6 +213,93 @@ where
     .finish()
 }
 
+/// An icon-only button in a file header, drawn like a naked inline-header `ActionButton`; disabled
+/// without an action.
+fn render_header_button(
+    mouse_state: MouseStateHandle,
+    icon: Icon,
+    tooltip: Option<String>,
+    action: Option<CodeReviewAction>,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let icon_size = appearance.monospace_font_size();
+    let height = 10. + icon_size;
+    let disabled = action.is_none();
+    let hoverable = Hoverable::new(mouse_state.clone(), |state| {
+        let (background, color) = if disabled {
+            let background = internal_colors::neutral_4(theme);
+            let color = internal_colors::neutral_5(theme)
+                .on_background(background, MinimumAllowedContrast::Text);
+            (Some(background.into()), color)
+        } else {
+            let background = state
+                .is_hovered()
+                .then(|| internal_colors::fg_overlay_2(theme));
+            (background, theme.foreground().into_solid())
+        };
+        let row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_main_axis_alignment(MainAxisAlignment::Center)
+            .with_child(
+                ConstrainedBox::new(
+                    icon.to_warpui_icon(warp_core::ui::theme::Fill::Solid(color))
+                        .finish(),
+                )
+                .with_width(icon_size)
+                .with_height(icon_size)
+                .finish(),
+            )
+            .finish();
+        let mut container = Container::new(
+            ConstrainedBox::new(row)
+                .with_height(height)
+                .with_width(height)
+                .with_max_width(height)
+                .finish(),
+        )
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+        if let Some(background) = background {
+            container = container.with_background(background);
+        }
+        let button = container.finish();
+        match tooltip.filter(|_| state.is_hovered()) {
+            Some(tooltip) => {
+                let mut stack = Stack::new().with_child(button);
+                stack.add_positioned_overlay_child(
+                    ConstrainedBox::new(appearance.ui_builder().tool_tip(tooltip).build().finish())
+                        .with_max_width(300.)
+                        .finish(),
+                    OffsetPositioning::offset_from_parent(
+                        vec2f(0., -4.),
+                        ParentOffsetBounds::WindowByPosition,
+                        ParentAnchor::TopRight,
+                        ChildAnchor::BottomRight,
+                    ),
+                );
+                stack.finish()
+            }
+            None => button,
+        }
+    });
+    match action {
+        Some(action) => hoverable
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(action.clone());
+                if let Ok(mut state) = mouse_state.lock() {
+                    state.reset_interaction_state();
+                }
+            })
+            .finish(),
+        None => hoverable
+            .with_cursor(Cursor::Arrow)
+            .on_click(|_, _, _| {})
+            .finish(),
+    }
+}
+
 /// Determines which primary git action the code review header should present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrimaryGitActionMode {
@@ -341,15 +431,40 @@ pub enum CodeReviewAction {
 pub struct FileState {
     pub file_diff: FileDiff,
     pub editor_state: Option<CodeReviewEditorState>,
+    /// What the editor is built from, until the file comes near the viewport.
+    unmounted: Option<EditorSource>,
     pub is_expanded: bool,
     sidebar_mouse_state: MouseStateHandle,
     header_mouse_state: MouseStateHandle,
-    chevron_button: ViewHandle<ActionButton>,
-    open_in_tab_button: ViewHandle<ActionButton>,
-    discard_button: ViewHandle<ActionButton>,
-    add_context_button: ViewHandle<ActionButton>,
-    copy_path_button: ViewHandle<ActionButton>,
+    buttons: HeaderButtons,
 }
+
+#[derive(Default)]
+struct HeaderButtons {
+    chevron: MouseStateHandle,
+    open_in_tab: MouseStateHandle,
+    discard: MouseStateHandle,
+    add_context: MouseStateHandle,
+    copy_path: MouseStateHandle,
+}
+
+enum EditorSource {
+    Diffs(Arc<GitDiffWithBaseContent>, usize),
+    File(Arc<FileDiffAndContent>),
+}
+
+impl EditorSource {
+    fn file(&self) -> &FileDiffAndContent {
+        match self {
+            EditorSource::Diffs(diffs, index) => &diffs.files[*index],
+            EditorSource::File(file) => file,
+        }
+    }
+}
+
+/// Files around the scroll position that hold an editor when editors are created lazily.
+const EDITORS_BEHIND: usize = 4;
+const EDITORS_AHEAD: usize = 12;
 
 pub(crate) struct LoadedState {
     /// Repo-relative file paths keyed as Strings; absolute file identities use
@@ -396,6 +511,8 @@ enum CodeReviewViewState {
 
 struct UiStateHandles {
     sidebar_scroll_state: ClippedScrollStateHandle,
+    sidebar_list_state: UniformListState,
+    sidebar_list_scroll: ScrollStateHandle,
     sidebar_resizable_state: ResizableStateHandle,
     retry_button_mouse_state: MouseStateHandle,
 }
@@ -404,6 +521,8 @@ impl Default for UiStateHandles {
     fn default() -> Self {
         Self {
             sidebar_scroll_state: Default::default(),
+            sidebar_list_state: Default::default(),
+            sidebar_list_scroll: Default::default(),
             sidebar_resizable_state: resizable_state_handle(DEFAULT_FILE_SIDEBAR_WIDTH),
             retry_button_mouse_state: Default::default(),
         }
@@ -659,6 +778,7 @@ pub struct CodeReviewView {
     github_repo_model: Option<ModelHandle<GitHubRepoModel>>,
     /// Set when the repository is a pull request's review checkout.
     pr: Option<Box<pr_review::PrReview>>,
+    handle: WeakViewHandle<Self>,
 }
 
 impl CodeReviewView {
@@ -1334,6 +1454,7 @@ impl CodeReviewView {
             git_repo_status: None,
             github_repo_model: None,
             pr: None,
+            handle: ctx.handle(),
         };
         view.set_active_repo_comment_model(comment_batch_model, ctx);
         view.attach_pr_review(ctx);
@@ -1891,6 +2012,7 @@ impl CodeReviewView {
         buffer: f32,
         ctx: &mut ViewContext<Self>,
     ) {
+        self.mount_editors_near(editor_index, ctx);
         let CodeReviewViewState::Loaded(state) = self.state() else {
             return;
         };
@@ -2191,6 +2313,7 @@ impl CodeReviewView {
     }
 
     fn show_find_bar(&mut self, ctx: &mut ViewContext<Self>) {
+        self.mount_editors(0..usize::MAX, ctx);
         let selected_text = self.editor_handles().find_map(|editor_handle| {
             editor_handle
                 .as_ref(ctx)
@@ -2266,7 +2389,7 @@ impl CodeReviewView {
                 diffs,
                 load_duration,
             } => {
-                self.invalidate_all(diffs.as_ref().map(|d| d.as_ref()), *load_duration, ctx);
+                self.invalidate_all(diffs.as_ref(), *load_duration, ctx);
                 if FeatureFlag::GitOperationsInCodeReview.is_enabled() {
                     self.update_git_operations_ui(ctx);
                 }
@@ -2355,7 +2478,6 @@ impl CodeReviewView {
 
         match (existing_index, updated_diff) {
             (Some(index), Some(diff)) => {
-                let diff = diff.as_ref();
                 let status_changed = file_status_changed_deleted_state(
                     &diff_data.file_states[index].file_diff.status,
                     &diff.file_diff.status,
@@ -2365,7 +2487,8 @@ impl CodeReviewView {
                     diff_data.file_states.shift_remove_index(index);
                     self.viewported_list_state.remove(index);
                     let new_states =
-                        self.build_view_state_for_file_diffs(std::slice::from_ref(diff), ctx);
+                        self.build_view_state_for_file_diffs(vec![EditorSource::File(diff)], ctx);
+                    self.viewported_list_state.add_item();
                     diff_data.file_states.extend(
                         new_states
                             .into_iter()
@@ -2380,6 +2503,9 @@ impl CodeReviewView {
                         .unwrap_or(true);
                     if should_apply {
                         current.file_diff = diff.file_diff.clone();
+                        if current.unmounted.is_some() {
+                            current.unmounted = Some(EditorSource::File(diff));
+                        }
                     }
                     self.viewported_list_state
                         .invalidate_height_for_index(index);
@@ -2391,7 +2517,8 @@ impl CodeReviewView {
             }
             (None, Some(diff)) => {
                 let new_states =
-                    self.build_view_state_for_file_diffs(std::slice::from_ref(diff.as_ref()), ctx);
+                    self.build_view_state_for_file_diffs(vec![EditorSource::File(diff)], ctx);
+                self.viewported_list_state.add_item();
                 diff_data.file_states.extend(
                     new_states
                         .into_iter()
@@ -2415,7 +2542,7 @@ impl CodeReviewView {
     /// Updates state for the view when new git diffs come in.
     fn invalidate_all(
         &mut self,
-        diff_data: Option<&GitDiffWithBaseContent>,
+        diff_data: Option<&Arc<GitDiffWithBaseContent>>,
         _load_duration: Option<Duration>,
         ctx: &mut ViewContext<Self>,
     ) {
@@ -2474,6 +2601,16 @@ impl CodeReviewView {
             return;
         };
 
+        let lazy = self.lazy_editors(ctx);
+        let mut previous = match self
+            .active_repo
+            .as_mut()
+            .and_then(RepositoryState::pop_loaded_state)
+        {
+            Some(state) if lazy => state.file_states,
+            Some(_) | None => IndexMap::new(),
+        };
+
         // Deallocate global buffers that are going to be invalidated.
         if let Some(repo) = self.active_repo.as_mut() {
             repo.state = CodeReviewViewState::None;
@@ -2482,11 +2619,60 @@ impl CodeReviewView {
             });
         }
 
-        // Create a new list state for this update
-        self.viewported_list_state = Self::create_list_state(ctx);
-
-        let mut file_states_vec = self.build_view_state_for_file_diffs(&diff_data.files, ctx);
+        let old_order: Vec<String> = previous.keys().cloned().collect();
+        let unchanged = |file: &FileDiffAndContent| {
+            previous
+                .get(&file.file_diff.file_path)
+                .is_some_and(|old| old.file_diff == file.file_diff)
+        };
+        let sources = (0..diff_data.files.len())
+            .filter(|index| !unchanged(&diff_data.files[*index]))
+            .map(|index| EditorSource::Diffs(diff_data.clone(), index))
+            .collect();
+        let mut fresh = self
+            .build_view_state_for_file_diffs(sources, ctx)
+            .into_iter();
+        let mut kept = std::collections::HashSet::new();
+        let mut file_states_vec = Vec::with_capacity(diff_data.files.len());
+        for file in &diff_data.files {
+            let path = &file.file_diff.file_path;
+            let reused = previous
+                .get(path)
+                .is_some_and(|old| old.file_diff == file.file_diff);
+            let state = if reused {
+                kept.insert(path.clone());
+                previous.swap_remove(path)
+            } else {
+                fresh.next()
+            };
+            file_states_vec.extend(state);
+        }
+        drop(previous);
         self.pr_sort(&mut file_states_vec);
+
+        let same_order = lazy
+            && file_states_vec
+                .iter()
+                .map(|file| &file.file_diff.file_path)
+                .eq(old_order.iter());
+        if same_order {
+            for (index, file) in file_states_vec.iter().enumerate() {
+                if !kept.contains(&file.file_diff.file_path) {
+                    self.viewported_list_state
+                        .invalidate_height_for_index(index);
+                }
+            }
+        } else {
+            self.viewported_list_state = Self::create_list_state(ctx);
+            for _ in &file_states_vec {
+                self.viewported_list_state.add_item();
+            }
+        }
+        if lazy {
+            GlobalBufferModel::handle(ctx).update(ctx, |model, ctx| {
+                model.remove_deallocated_buffers(ctx);
+            });
+        }
 
         if let Some(repo) = self.active_repo.as_mut() {
             repo.state = CodeReviewViewState::Loaded(LoadedState {
@@ -2499,6 +2685,7 @@ impl CodeReviewView {
                 files_changed: diff_data.files_changed,
             });
         }
+        self.mount_editors_near(self.viewported_list_state.get_scroll_index(), ctx);
 
         if self.all_editors_loaded() {
             let diff_mode = self.diff_state_model.as_ref(ctx).diff_mode(ctx);
@@ -2516,144 +2703,101 @@ impl CodeReviewView {
     }
 
     /// Builds view state for the given file diffs, returning the list of newly created file states.
+    /// The caller adds their rows to the list.
     fn build_view_state_for_file_diffs(
         &self,
-        files: &[FileDiffAndContent],
+        files: Vec<EditorSource>,
         ctx: &mut ViewContext<Self>,
     ) -> Vec<FileState> {
-        let git_operation_blocked = self
-            .diff_state_model
-            .as_ref(ctx)
-            .is_git_operation_blocked(ctx);
-        let discard_tooltip_text = if git_operation_blocked {
-            get_discard_button_disabled_tooltip(git_operation_blocked)
-        } else {
-            "Discard changes".to_string()
-        };
-
-        let mut file_states = vec![];
-        for file in files {
-            let editor_state = {
-                // `LocalCodeEditorView::new_with_global_buffer` natively
-                // supports both `LocalOrRemotePath::Local` and `Remote`
-                // (it sets language by extension and skips local-only
-                // wiring like LSP for remote files), so we always go
-                // through the global-buffer path when we have a repo.
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    if self.repo_path().is_some() {
-                        self.create_code_review_model_with_global_buffer(file, ctx)
-                    } else {
-                        self.create_code_review_model(file, ctx)
-                    }
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    self.create_code_review_model(file, ctx)
-                }
-            };
-            let is_expanded = self.should_auto_expand_file(&file.file_diff);
-
-            let file_path = file.file_diff.file_path.clone();
-            let file_line = file_line_for_open(&file.file_diff);
-
-            let chevron_path = file_path.clone();
-            let initial_icon = if is_expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            let chevron_button = ctx.add_typed_action_view(move |_ctx| {
-                ActionButton::new("", NakedTheme)
-                    .with_icon(initial_icon)
-                    .with_size(ButtonSize::InlineActionHeader)
-                    .on_click(move |ctx| {
-                        ctx.dispatch_typed_action(CodeReviewAction::ToggleFileExpanded(
-                            chevron_path.clone(),
-                        ))
-                    })
-            });
-
-            let open_tab_path = file_path.clone();
-            let open_in_tab_button = ctx.add_typed_action_view(move |_ctx| {
-                ActionButton::new("", NakedTheme)
-                    .with_icon(Icon::LinkExternal)
-                    .with_size(ButtonSize::InlineActionHeader)
-                    .with_tooltip("Open file")
-                    .on_click(move |ctx| {
-                        ctx.dispatch_typed_action(CodeReviewAction::OpenInNewTab {
-                            path: open_tab_path.clone(),
-                            line_and_column: file_line.map(|line| LineAndColumnArg {
-                                line_num: line,
-                                column_num: None,
-                            }),
-                        })
-                    })
-            });
-
-            let discard_path = file.file_diff.file_path.clone();
-            let discard_tooltip = discard_tooltip_text.clone();
-            let discard_button = ctx.add_typed_action_view(move |ctx| {
-                let mut button = ActionButton::new("", NakedTheme)
-                    .with_icon(Icon::ReverseLeft)
-                    .with_size(ButtonSize::InlineActionHeader)
-                    .with_tooltip(discard_tooltip);
-
-                if git_operation_blocked {
-                    button.set_disabled(true, ctx);
+        let lazy = self.lazy_editors(ctx);
+        files
+            .into_iter()
+            .map(|source| {
+                let file = source.file();
+                let file_diff = file.file_diff.clone();
+                let is_expanded = self.should_auto_expand_file(&file_diff);
+                let (editor_state, unmounted) = if lazy {
+                    (None, Some(source))
                 } else {
-                    button = button.on_click(move |ctx| {
-                        ctx.dispatch_typed_action(CodeReviewAction::ShowDiscardConfirmDialog(Some(
-                            discard_path.clone(),
-                        )))
-                    });
+                    (self.create_editor_state(file, ctx), None)
+                };
+                FileState {
+                    file_diff,
+                    editor_state,
+                    unmounted,
+                    is_expanded,
+                    sidebar_mouse_state: MouseStateHandle::default(),
+                    header_mouse_state: MouseStateHandle::default(),
+                    buttons: HeaderButtons::default(),
                 }
-                button
-            });
-
-            let context_path = file.file_diff.file_path.clone();
-            let add_context_button = ctx.add_typed_action_view(move |_ctx| {
-                ActionButton::new("", NakedTheme)
-                    .with_icon(Icon::Paperclip)
-                    .with_size(ButtonSize::InlineActionHeader)
-                    .with_tooltip("Add file diff as context")
-                    .on_click(move |ctx| {
-                        ctx.dispatch_typed_action(CodeReviewAction::AddDiffSetAsContext(
-                            DiffSetScope::File(context_path.clone()),
-                        ))
-                    })
-            });
-
-            let copy_path = file.file_diff.file_path.clone();
-            let copy_path_button = ctx.add_typed_action_view(move |_ctx| {
-                ActionButton::new("", NakedTheme)
-                    .with_icon(Icon::Copy)
-                    .with_size(ButtonSize::InlineActionHeader)
-                    .with_tooltip("Copy file path")
-                    .on_click(move |ctx| {
-                        ctx.dispatch_typed_action(CodeReviewAction::CopyFilePath(copy_path.clone()))
-                    })
-            });
-
-            file_states.push(FileState {
-                file_diff: file.file_diff.clone(),
-                editor_state,
-                is_expanded,
-                chevron_button,
-                open_in_tab_button,
-                discard_button,
-                add_context_button,
-                copy_path_button,
-                sidebar_mouse_state: MouseStateHandle::default(),
-                header_mouse_state: MouseStateHandle::default(),
             })
-        }
+            .collect()
+    }
 
-        // Populate the viewported list with file diffs
-        for _ in file_states.iter() {
-            self.viewported_list_state.add_item();
+    fn create_editor_state(
+        &self,
+        file: &FileDiffAndContent,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<CodeReviewEditorState> {
+        // `LocalCodeEditorView::new_with_global_buffer` natively
+        // supports both `LocalOrRemotePath::Local` and `Remote`
+        // (it sets language by extension and skips local-only
+        // wiring like LSP for remote files), so we always go
+        // through the global-buffer path when we have a repo.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.repo_path().is_some() {
+                self.create_code_review_model_with_global_buffer(file, ctx)
+            } else {
+                self.create_code_review_model(file, ctx)
+            }
         }
-        file_states
+        #[cfg(target_family = "wasm")]
+        {
+            self.create_code_review_model(file, ctx)
+        }
+    }
+
+    /// Editors are created only near the scroll position in a PR review, unless find needs them
+    /// all.
+    fn lazy_editors(&self, app: &AppContext) -> bool {
+        self.is_pr_review() && !self.find_model.as_ref(app).is_find_bar_open()
+    }
+
+    fn mount_editors_near(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        self.mount_editors(
+            index.saturating_sub(EDITORS_BEHIND)..index + EDITORS_AHEAD,
+            ctx,
+        );
+    }
+
+    /// Creates the editors of the files in `range` that have none yet.
+    fn mount_editors(&mut self, range: Range<usize>, ctx: &mut ViewContext<Self>) {
+        let mut mounted = false;
+        for index in range {
+            let Some(CodeReviewViewState::Loaded(state)) = self.state_mut() else {
+                return;
+            };
+            let Some((_, file)) = state.file_states.get_index_mut(index) else {
+                break;
+            };
+            let Some(source) = file.unmounted.take() else {
+                continue;
+            };
+            let editor_state = self.create_editor_state(source.file(), ctx);
+            if let Some(CodeReviewViewState::Loaded(state)) = self.state_mut()
+                && let Some((_, file)) = state.file_states.get_index_mut(index)
+            {
+                file.editor_state = editor_state;
+            }
+            self.viewported_list_state
+                .invalidate_height_for_index(index);
+            mounted = true;
+        }
+        if mounted {
+            self.update_editor_comment_markers(ctx);
+            ctx.notify();
+        }
     }
 
     fn render_diff_at_index(
@@ -3260,9 +3404,9 @@ impl CodeReviewView {
             return None;
         };
 
-        loaded_state.file_states.values().position(|file_state| {
-            file_location == &repo_path.join(&file_state.file_diff.file_path)
-        })
+        loaded_state
+            .file_states
+            .get_index_of(&repo_path.strip_repo_prefix(file_location)?)
     }
 
     /// Marks the editor for the given file location as loaded.
@@ -3435,6 +3579,16 @@ impl CodeReviewView {
                     AttachedReviewCommentTarget::General => None,
                 };
 
+                let unmounted = comment
+                    .target
+                    .absolute_file_path()
+                    .and_then(|path| repo_path.strip_repo_prefix(path))
+                    .and_then(|path| state.file_states.get(&path))
+                    .is_some_and(|file| file.unmounted.is_some());
+                if matching_editor.is_none() && unmounted {
+                    // Relocated once the file's editor is created and loads.
+                    return comment;
+                }
                 let Some(editor_view) = matching_editor else {
                     // If there's no matching editor, mark the comment as outdated.
                     // The comment retains its original content so it can still be displayed.
@@ -4370,57 +4524,72 @@ impl CodeReviewView {
         state: &LoadedState,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let mut column = Flex::column()
-            .with_main_axis_alignment(MainAxisAlignment::Start)
-            .with_cross_axis_alignment(CrossAxisAlignment::Start);
-
-        for (file_index, file_state) in state.file_states.values().enumerate() {
-            let file_row = self.render_file_sidebar_row(file_state, appearance);
-            column.add_child(
-                Hoverable::new(file_state.sidebar_mouse_state.clone(), |mouse_state| {
-                    let mut container = Container::new(Shrinkable::new(1., file_row).finish())
-                        .with_vertical_padding(5.)
-                        .with_horizontal_padding(8.)
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-
-                    if mouse_state.is_hovered() {
-                        container = container.with_background(warp_core::ui::theme::Fill::Solid(
-                            internal_colors::neutral_3(appearance.theme()),
-                        ))
-                    }
-                    container.finish()
-                })
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(CodeReviewAction::FileSelected(file_index));
-                })
-                .with_cursor(Cursor::PointingHand)
-                .finish(),
-            );
-        }
-
-        let content = self.render_pr_sidebar(column.finish(), appearance);
-        self.render_file_sidebar_frame(content, appearance)
-    }
-
-    fn render_file_sidebar_frame(
-        &self,
-        content: Box<dyn Element>,
-        appearance: &Appearance,
-    ) -> Box<dyn Element> {
-        let scrollable_content = NewScrollable::vertical(
-            SingleAxisConfig::Clipped {
-                handle: self.ui_state_handles.sidebar_scroll_state.clone(),
-                child: content,
-            },
+        let view = self.handle.clone();
+        let rows = move |range: Range<usize>, app: &AppContext| {
+            let rows: Vec<_> = match view.upgrade(app) {
+                Some(view) => {
+                    let me = view.as_ref(app);
+                    range
+                        .filter_map(|index| me.render_file_sidebar_item(index, app))
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            rows.into_iter()
+        };
+        let list = UniformList::new(
+            self.ui_state_handles.sidebar_list_state.clone(),
+            state.file_states.len(),
+            rows,
+        );
+        let files = Scrollable::vertical(
+            self.ui_state_handles.sidebar_list_scroll.clone(),
+            list.finish_scrollable(),
+            ScrollbarWidth::Auto,
             appearance.theme().nonactive_ui_detail().into(),
             appearance.theme().active_ui_detail().into(),
             warpui::elements::Fill::None,
         )
-        .with_vertical_scrollbar(ScrollableAppearance::new(ScrollbarWidth::Auto, false))
         .finish();
 
-        // We need an Align to ensure the Resizable takes up the full height of the sidebar.
-        // This way, the click target for resizing doesn't shrink with a short or empty file list.
+        let content = self.render_pr_sidebar(files, appearance);
+        self.render_file_sidebar_frame(content)
+    }
+
+    fn render_file_sidebar_item(
+        &self,
+        file_index: usize,
+        app: &AppContext,
+    ) -> Option<Box<dyn Element>> {
+        let CodeReviewViewState::Loaded(state) = self.state() else {
+            return None;
+        };
+        let (_, file_state) = state.file_states.get_index(file_index)?;
+        let appearance = Appearance::as_ref(app);
+        let file_row = self.render_file_sidebar_row(file_state, appearance);
+        Some(
+            Hoverable::new(file_state.sidebar_mouse_state.clone(), |mouse_state| {
+                let mut container = Container::new(Shrinkable::new(1., file_row).finish())
+                    .with_vertical_padding(5.)
+                    .with_horizontal_padding(8.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+
+                if mouse_state.is_hovered() {
+                    container = container.with_background(warp_core::ui::theme::Fill::Solid(
+                        internal_colors::neutral_3(appearance.theme()),
+                    ))
+                }
+                container.finish()
+            })
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(CodeReviewAction::FileSelected(file_index));
+            })
+            .with_cursor(Cursor::PointingHand)
+            .finish(),
+        )
+    }
+
+    fn render_file_sidebar_frame(&self, scrollable_content: Box<dyn Element>) -> Box<dyn Element> {
         let sidebar_on_right = FeatureFlag::GitOperationsInCodeReview.is_enabled();
         let sidebar_content = if sidebar_on_right {
             Container::new(scrollable_content)
@@ -4505,7 +4674,7 @@ impl CodeReviewView {
             .with_margin_right(4.)
             .finish(),
         );
-        for tag in tags {
+        for &tag in tags {
             file_and_directory.add_child(
                 Container::new(
                     Text::new(
@@ -4737,9 +4906,21 @@ impl CodeReviewView {
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_main_axis_size(MainAxisSize::Min)
             .with_child(
-                Container::new(ChildView::new(&file.chevron_button).finish())
-                    .with_margin_right(8.)
-                    .finish(),
+                Container::new(render_header_button(
+                    file.buttons.chevron.clone(),
+                    if file.is_expanded {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    None,
+                    Some(CodeReviewAction::ToggleFileExpanded(
+                        file.file_diff.file_path.clone(),
+                    )),
+                    appearance,
+                ))
+                .with_margin_right(8.)
+                .finish(),
             );
         if let GitFileStatus::Renamed { old_path } = &file.file_diff.status {
             left_section.add_children([
@@ -4834,9 +5015,17 @@ impl CodeReviewView {
         });
         left_section.add_child(
             EventHandler::new(
-                Container::new(ChildView::new(&file.copy_path_button).finish())
-                    .with_margin_right(8.)
-                    .finish(),
+                Container::new(render_header_button(
+                    file.buttons.copy_path.clone(),
+                    Icon::Copy,
+                    Some("Copy file path".to_string()),
+                    Some(CodeReviewAction::CopyFilePath(
+                        file.file_diff.file_path.clone(),
+                    )),
+                    appearance,
+                ))
+                .with_margin_right(8.)
+                .finish(),
             )
             .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
             .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
@@ -4852,9 +5041,17 @@ impl CodeReviewView {
         if FeatureFlag::DiffSetAsContext.is_enabled() {
             right_row.add_child(
                 EventHandler::new(
-                    Container::new(ChildView::new(&file.add_context_button).finish())
-                        .with_margin_left(4.)
-                        .finish(),
+                    Container::new(render_header_button(
+                        file.buttons.add_context.clone(),
+                        Icon::Paperclip,
+                        Some("Add file diff as context".to_string()),
+                        Some(CodeReviewAction::AddDiffSetAsContext(DiffSetScope::File(
+                            file.file_diff.file_path.clone(),
+                        ))),
+                        appearance,
+                    ))
+                    .with_margin_left(4.)
+                    .finish(),
                 )
                 .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
                 .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
@@ -4875,11 +5072,30 @@ impl CodeReviewView {
         }
 
         if FeatureFlag::DiscardPerFileAndAllChanges.is_enabled() && !self.is_pr_review() {
+            let blocked = self
+                .diff_state_model
+                .as_ref(app)
+                .is_git_operation_blocked(app);
+            let tooltip = if blocked {
+                get_discard_button_disabled_tooltip(blocked)
+            } else {
+                "Discard changes".to_string()
+            };
             right_row.add_child(
                 EventHandler::new(
-                    Container::new(ChildView::new(&file.discard_button).finish())
-                        .with_margin_left(4.)
-                        .finish(),
+                    Container::new(render_header_button(
+                        file.buttons.discard.clone(),
+                        Icon::ReverseLeft,
+                        Some(tooltip),
+                        (!blocked).then(|| {
+                            CodeReviewAction::ShowDiscardConfirmDialog(Some(
+                                file.file_diff.file_path.clone(),
+                            ))
+                        }),
+                        appearance,
+                    ))
+                    .with_margin_left(4.)
+                    .finish(),
                 )
                 .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
                 .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
@@ -4889,9 +5105,23 @@ impl CodeReviewView {
 
         right_row.add_child(
             EventHandler::new(
-                Container::new(ChildView::new(&file.open_in_tab_button).finish())
-                    .with_margin_left(4.)
-                    .finish(),
+                Container::new(render_header_button(
+                    file.buttons.open_in_tab.clone(),
+                    Icon::LinkExternal,
+                    Some("Open file".to_string()),
+                    Some(CodeReviewAction::OpenInNewTab {
+                        path: file.file_diff.file_path.clone(),
+                        line_and_column: file_line_for_open(&file.file_diff).map(|line| {
+                            LineAndColumnArg {
+                                line_num: line,
+                                column_num: None,
+                            }
+                        }),
+                    }),
+                    appearance,
+                ))
+                .with_margin_left(4.)
+                .finish(),
             )
             .on_left_mouse_up(|_, _, _| DispatchEventResult::StopPropagation)
             .on_left_mouse_down(|_, _, _| DispatchEventResult::StopPropagation)
@@ -5145,6 +5375,22 @@ impl CodeReviewView {
             })
             .with_cursor(Cursor::IBeam)
             .finish()
+        } else if file.unmounted.is_some() {
+            // ponytail: four context lines either side of each hunk, the editor's real height
+            // replaces this once it mounts.
+            let lines: usize = file
+                .file_diff
+                .hunks
+                .iter()
+                .map(|hunk| hunk.lines.len() + 8)
+                .sum();
+            let line_height = appearance.monospace_font_size() * CODE_EDITOR_LINE_HEIGHT_RATIO;
+            Self::styled_file_content_container(
+                ConstrainedBox::new(Empty::new().finish())
+                    .with_height(lines as f32 * line_height)
+                    .finish(),
+                theme,
+            )
         } else {
             Self::styled_file_content_container(
                 Text::new(
@@ -6632,7 +6878,7 @@ impl TypedActionView for CodeReviewView {
                 }
             }
             CodeReviewAction::ToggleFileExpanded(path) => {
-                let (file_index, now_expanded, chevron_button) = {
+                let (file_index, now_expanded) = {
                     let Some(repo) = self.active_repo.as_mut() else {
                         return;
                     };
@@ -6644,7 +6890,7 @@ impl TypedActionView for CodeReviewView {
                             let now_expanded = file.is_expanded;
                             repo.file_expanded
                                 .insert(file.file_diff.file_path.clone(), now_expanded);
-                            (index, now_expanded, file.chevron_button.clone())
+                            (index, now_expanded)
                         } else {
                             return;
                         }
@@ -6652,16 +6898,6 @@ impl TypedActionView for CodeReviewView {
                         return;
                     }
                 };
-
-                // Update the chevron button icon based on expanded state
-                chevron_button.update(ctx, |button, ctx| {
-                    let icon = if now_expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    };
-                    button.set_icon(Some(icon), ctx);
-                });
 
                 self.viewported_list_state
                     .invalidate_height_for_index(file_index);
@@ -6714,6 +6950,7 @@ impl TypedActionView for CodeReviewView {
                     file.is_expanded = true;
                     was_expanded
                 };
+                self.mount_editors_near(*file_index, ctx);
 
                 self.viewported_list_state
                     .invalidate_height_for_index(*file_index);

@@ -1,7 +1,7 @@
 #![cfg_attr(not(feature = "local_fs"), allow(dead_code))]
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_lite::FutureExt;
 use fuzzy_match::FuzzyMatchResult;
@@ -9,13 +9,14 @@ use instant::Instant;
 use itertools::Itertools;
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::CleanPathResult;
+use warpui::r#async::executor::Background;
 use warpui::{AppContext, Entity, SingletonEntity};
 
 use super::search_item::{CreateFileSearchItem, FileSearchItem};
 use crate::code::opened_files::{OpenedFilesInRepo, OpenedFilesModel};
 use crate::search::command_palette::mixer::CommandPaletteItemAction;
 use crate::search::data_source::{Query, QueryFilter, QueryResult};
-use crate::search::files::model::FileSearchModel;
+use crate::search::files::model::{FileMatch, FileSearchModel, RootSnapshot};
 use crate::search::files::search_item::{FileSearchResult, root_label};
 use crate::search::mixer::{AsyncDataSource, BoxFuture, DataSourceRunErrorWrapper};
 
@@ -37,8 +38,31 @@ enum FileDataSourceMode {
     Repo,
     /// Search within the current folder only, using cached contents computed at creation time
     CurrentFolder {
-        cached_contents: Vec<FileSearchResult>,
+        cached_contents: Arc<Vec<FileSearchResult>>,
     },
+}
+
+/// Runs `work` on a background thread, signalling it to stop if the returned future is dropped.
+async fn on_background<T: Send + 'static>(
+    executor: &Background,
+    work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+) -> Option<T> {
+    struct CancelOnDrop(Arc<AtomicBool>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _cancel_on_drop = CancelOnDrop(cancelled.clone());
+    let (tx, rx) = futures::channel::oneshot::channel();
+    executor
+        .spawn(async move {
+            let _ = tx.send(work(&cancelled));
+        })
+        .detach();
+    rx.await.ok()
 }
 
 impl FileDataSource {
@@ -56,7 +80,7 @@ impl FileDataSource {
         let contents = file_search_model.get_folder_contents(app);
         Self {
             mode: FileDataSourceMode::CurrentFolder {
-                cached_contents: contents,
+                cached_contents: Arc::new(contents),
             },
         }
     }
@@ -93,29 +117,25 @@ impl AsyncDataSource for FileDataSource {
 }
 
 impl FileDataSource {
-    fn contents_with_git_changes(
-        &self,
-        app: &AppContext,
-    ) -> (Arc<Vec<FileSearchResult>>, HashSet<String>) {
+    fn contents_with_git_roots(&self, app: &AppContext) -> (Arc<Vec<FileSearchResult>>, Vec<PathBuf>) {
         match &self.mode {
             FileDataSourceMode::Repo => {
                 let file_search_model = FileSearchModel::as_ref(app);
-                file_search_model.get_repo_contents_with_git_status(app)
+                file_search_model.get_repo_contents_with_git_roots(app)
             }
             FileDataSourceMode::CurrentFolder { cached_contents } => {
-                (Arc::new(cached_contents.clone()), HashSet::new())
+                (cached_contents.clone(), Vec::new())
             }
         }
     }
 
-    fn contents(&self, query: &str, app: &AppContext) -> Arc<Vec<FileSearchResult>> {
+    fn root_snapshots(&self, query: &str, app: &AppContext) -> Vec<RootSnapshot> {
         match &self.mode {
             FileDataSourceMode::Repo => {
-                let file_search_model = FileSearchModel::as_ref(app);
-                file_search_model.get_repo_file_contents(query, app)
+                FileSearchModel::as_ref(app).repo_file_snapshots(query, app)
             }
             FileDataSourceMode::CurrentFolder { cached_contents } => {
-                Arc::new(cached_contents.clone())
+                vec![RootSnapshot::Files(cached_contents.clone())]
             }
         }
     }
@@ -130,54 +150,65 @@ impl FileDataSource {
     > {
         let file_search_model = FileSearchModel::as_ref(app);
 
-        let (contents, git_changed_files) = self.contents_with_git_changes(app);
+        let (contents, git_roots) = self.contents_with_git_roots(app);
 
         let opened_files = OpenedFiles::new(file_search_model, app);
         let multi_root = FileSearchModel::project_roots(app).len() > 1;
+        let executor = app.background_executor().clone();
 
         Box::pin(async move {
-            let mut results = Vec::new();
+            let git_changed_files = FileSearchModel::git_changed_files(git_roots).await;
+            let results = on_background(&executor, move |cancelled| {
+                let mut results = Vec::new();
 
-            for chunk in contents.chunks(50) {
-                for item in chunk {
-                    if item.is_directory {
-                        continue;
+                for chunk in contents.chunks(50) {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
                     }
+                    for item in chunk {
+                        if item.is_directory {
+                            continue;
+                        }
 
-                    let mut file_ranking = if git_changed_files.contains(&item.path) {
-                        FileRanking::ChangedInGit
-                    } else {
-                        FileRanking::None
-                    };
-
-                    if let Some(last_opened_timestamp) = opened_files.get(item) {
-                        file_ranking = FileRanking::OpenedInWarp {
-                            timestamp: *last_opened_timestamp,
+                        let mut file_ranking = if git_changed_files.contains(&item.path) {
+                            FileRanking::ChangedInGit
+                        } else {
+                            FileRanking::None
                         };
+
+                        if let Some(last_opened_timestamp) = opened_files.get(item) {
+                            file_ranking = FileRanking::OpenedInWarp {
+                                timestamp: *last_opened_timestamp,
+                            };
+                        }
+
+                        let match_result = FuzzyMatchResult {
+                            score: 0,
+                            matched_indices: vec![], // No highlighting needed for zero state
+                        };
+
+                        let search_item = FileSearchItem {
+                            path: PathBuf::from(&item.path),
+                            project_directory: item.project_directory.clone(),
+                            match_result,
+                            line_and_column_arg: None,
+                            is_directory: item.is_directory,
+                            root_label: multi_root
+                                .then(|| root_label(Path::new(&item.project_directory))),
+                        };
+                        results.push((file_ranking, QueryResult::from(search_item)));
                     }
-
-                    let match_result = FuzzyMatchResult {
-                        score: 0,
-                        matched_indices: vec![], // No highlighting needed for zero state
-                    };
-
-                    let search_item = FileSearchItem {
-                        path: PathBuf::from(&item.path),
-                        project_directory: item.project_directory.clone(),
-                        match_result,
-                        line_and_column_arg: None,
-                        is_directory: item.is_directory,
-                        root_label: multi_root
-                            .then(|| root_label(Path::new(&item.project_directory))),
-                    };
-                    results.push((file_ranking, QueryResult::from(search_item)));
                 }
-                futures_lite::future::yield_now().await;
-            }
 
-            results.sort_by_key(|(ranking, _)| *ranking);
-
-            Ok(results.into_iter().map(|(_, ranking)| ranking).collect())
+                results.sort_by_key(|(ranking, _)| *ranking);
+                results
+                    .into_iter()
+                    .map(|(_, ranking)| ranking)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            Ok(results)
         })
     }
 
@@ -241,51 +272,47 @@ impl FileDataSource {
         // Fetch contents using the finalized query so it is pushed down into
         // the repo-metadata traversal as a filter (matching files are not
         // truncated away before fuzzy matching).
-        let contents = self.contents(&query_file_content, app);
-
-        const CHUNK_SIZE: usize = 50;
+        let roots = self.root_snapshots(&query_file_content, app);
+        let line_and_column_arg = text.line_and_column_num;
+        let executor = app.background_executor().clone();
 
         Box::pin(async move {
-            let mut results = Vec::with_capacity(contents.len());
-
-            // Iterate in chunks of 50, yielding at the end of each chunk to
-            // allow the main thread to abort the search if needed.
-            for chunk in contents.chunks(CHUNK_SIZE) {
-                for item in chunk {
-                    if item.is_directory {
-                        continue;
+            let mut results: Vec<QueryResult<CommandPaletteItemAction>> =
+                on_background(&executor, move |cancelled| {
+                    let started = Instant::now();
+                    let mut items = Vec::new();
+                    for root in &roots {
+                        for FileMatch { file, mut result } in
+                            root.matches(&query_file_content, cancelled)
+                        {
+                            if opened_files.get(&file).is_some() {
+                                // Apply a boost to opened files to rank them above non-opened files.
+                                result.score += 100;
+                            }
+                            items.push(FileSearchItem {
+                                path: PathBuf::from(&file.path),
+                                root_label: multi_root
+                                    .then(|| root_label(Path::new(&file.project_directory))),
+                                project_directory: file.project_directory,
+                                line_and_column_arg,
+                                match_result: result,
+                                is_directory: file.is_directory,
+                            });
+                        }
                     }
-
-                    let Some(mut match_result) =
-                        FileSearchModel::fuzzy_match_path(&item.path, &query_file_content)
-                    else {
-                        continue;
-                    };
-
-                    if opened_files.get(item).is_some() {
-                        // Apply a boost to opened files to rank them above non-opened files.
-                        match_result.score += 100;
-                    };
-
-                    let search_item = FileSearchItem {
-                        path: PathBuf::from(&item.path),
-                        project_directory: item.project_directory.clone(),
-                        line_and_column_arg: text.line_and_column_num,
-                        match_result,
-                        is_directory: item.is_directory,
-                        root_label: multi_root
-                            .then(|| root_label(Path::new(&item.project_directory))),
-                    };
-                    results.push(search_item);
-                }
-                futures_lite::future::yield_now().await;
-            }
-
-            let mut results: Vec<QueryResult<CommandPaletteItemAction>> = results
-                .into_iter()
-                .k_largest_relaxed_by_key(MAX_RESULTS, |item| item.match_result.score)
-                .map(QueryResult::from)
-                .collect();
+                    log::debug!(
+                        "[perf] Cmd+P filter {query_file_content:?}: {} matches in {:?}",
+                        items.len(),
+                        started.elapsed()
+                    );
+                    items
+                        .into_iter()
+                        .k_largest_relaxed_by_key(MAX_RESULTS, |item| item.match_result.score)
+                        .map(QueryResult::from)
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
 
             // If no files matched and we have a valid query and current directory,
             // add a "Create a file named <filename>..." option

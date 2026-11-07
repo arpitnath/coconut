@@ -94,7 +94,7 @@ const MAX_FILES_PER_REPO: usize = 200_000;
 
 /// Maximum number of results to return from get_repo_contents to prevent accidentally
 /// materializing the entire repository
-const MAX_REPO_CONTENTS_RESULTS: usize = 100;
+pub const MAX_REPO_CONTENTS_RESULTS: usize = 100;
 
 #[derive(Debug)]
 /// Events emitted by the LocalRepoMetadataModel.
@@ -2082,6 +2082,15 @@ impl LocalRepoMetadataModel {
             contents,
             truncated,
         })
+    }
+
+    /// A cheap, immutable snapshot of an indexed repository's file tree that can be traversed
+    /// off the main thread.
+    pub fn file_tree_snapshot(&self, repo_path: &StandardizedPath) -> Option<FileTreeEntry> {
+        match self.repositories.get(repo_path) {
+            Some(IndexedRepoState::Indexed(state)) => Some(state.entry.clone()),
+            _ => None,
+        }
     }
 
     /// Change the indexing state of `repo_path` to `state`.

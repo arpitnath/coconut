@@ -23,7 +23,7 @@ use crate::workspace::tab_group::TabGroupId;
 
 impl Workspace {
     /// Activates the group's view of `kind`, creating it when the group has none. Terminal views
-    /// prefer the most recently used one.
+    /// prefer the most recently used one; a pull request review's terminal is its Review view.
     pub fn open_view_in_group(
         &mut self,
         group_id: TabGroupId,
@@ -33,6 +33,13 @@ impl Workspace {
         if !self.tab_groups.contains_key(&group_id) {
             return;
         }
+        let reads_pr = self
+            .group_project(group_id, ctx)
+            .is_some_and(|(_, config)| config.is_review());
+        let kind = match kind {
+            ViewKind::Terminal if reads_pr => ViewKind::Review,
+            ViewKind::Editor | ViewKind::Terminal | ViewKind::Review => kind,
+        };
         if let Some(index) = self.view_index_in_group(group_id, kind) {
             self.activate_tab(index, ctx);
             return;
@@ -104,7 +111,10 @@ impl Workspace {
         });
         let open = crate::reviews::open_for(pr, ctx);
         ctx.spawn(open, move |me, result, ctx| match result {
-            Ok(_) => me.add_review_tab(group_id, Some(dir), true, ctx),
+            Ok(_) => match me.view_index_in_group(group_id, ViewKind::Review) {
+                Some(index) => me.activate_tab(index, ctx),
+                None => me.add_review_tab(group_id, Some(dir), true, ctx),
+            },
             Err(err) => ToastStack::handle(ctx).update(ctx, |stack, ctx| {
                 let toast = DismissibleToast::error(format!("{err:#}"));
                 stack.add_ephemeral_toast(toast, window_id, ctx);
