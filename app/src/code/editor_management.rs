@@ -251,8 +251,7 @@ impl CodeSource {
     pub fn is_restorable(&self) -> bool {
         !matches!(
             self,
-            Self::Diff { .. }
-                | Self::FileTree {
+            Self::FileTree {
                 location: LocalOrRemotePath::Remote(_),
             } | Self::CommandPalette {
                 location: LocalOrRemotePath::Remote(_),

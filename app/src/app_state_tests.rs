@@ -8,6 +8,7 @@ fn test_has_horizontal_split() {
         contents: LeafContents::Code(CodePaneSnapShot::Local {
             tabs: vec![CodePaneTabSnapshot {
                 path: Some(PathBuf::new()),
+                diff: None,
             }],
             active_tab_index: 0,
             source: None,
@@ -26,6 +27,7 @@ fn test_has_horizontal_split() {
                     contents: LeafContents::Code(CodePaneSnapShot::Local {
                         tabs: vec![CodePaneTabSnapshot {
                             path: Some(PathBuf::new()),
+                            diff: None,
                         }],
                         active_tab_index: 0,
                         source: None,
@@ -40,6 +42,7 @@ fn test_has_horizontal_split() {
                     contents: LeafContents::Code(CodePaneSnapShot::Local {
                         tabs: vec![CodePaneTabSnapshot {
                             path: Some(PathBuf::new()),
+                            diff: None,
                         }],
                         active_tab_index: 0,
                         source: None,
@@ -56,6 +59,7 @@ fn test_code_pane_snapshot_single_tab() {
     let snapshot = CodePaneSnapShot::Local {
         tabs: vec![CodePaneTabSnapshot {
             path: Some(PathBuf::from("/tmp/test.rs")),
+            diff: None,
         }],
         active_tab_index: 0,
         source: Some(CodeSource::FileTree {
@@ -81,11 +85,16 @@ fn test_code_pane_snapshot_with_multiple_tabs() {
         tabs: vec![
             CodePaneTabSnapshot {
                 path: Some(PathBuf::from("/tmp/main.rs")),
+                diff: None,
             },
             CodePaneTabSnapshot {
                 path: Some(PathBuf::from("/tmp/lib.rs")),
+                diff: None,
             },
-            CodePaneTabSnapshot { path: None },
+            CodePaneTabSnapshot {
+                path: None,
+                diff: None,
+            },
         ],
         active_tab_index: 1,
         source: Some(CodeSource::Link {

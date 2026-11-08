@@ -220,6 +220,7 @@ pub struct CodeFooterView {
     keymap_mouse_state: MouseStateHandle,
     blame_mouse_state: MouseStateHandle,
     wrap_mouse_state: MouseStateHandle,
+    branch: Option<String>,
 }
 
 /// Wraps the per-server-type status map and enforces a single invariant on
@@ -367,6 +368,7 @@ impl CodeFooterView {
                 keymap_mouse_state: Default::default(),
                 blame_mouse_state: Default::default(),
                 wrap_mouse_state: Default::default(),
+                branch: None,
             };
             footer.sync_tab_config_skill_button(ctx);
             ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, _, ctx| {
@@ -450,7 +452,7 @@ impl CodeFooterView {
         #[cfg(not(feature = "local_fs"))]
         let initial_status = LspRepoStatus::CheckingForInstallation;
 
-        Self {
+        let mut footer = Self {
             mode: FooterMode::SingleFile {
                 path,
                 mouse_states: SingleFileMouseStates::default(),
@@ -467,7 +469,35 @@ impl CodeFooterView {
             keymap_mouse_state: Default::default(),
             blame_mouse_state: Default::default(),
             wrap_mouse_state: Default::default(),
-        }
+            branch: None,
+        };
+        footer.refresh_branch(ctx);
+        footer
+    }
+
+    fn refresh_branch(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(dir) = self.mode.path().parent().map(Path::to_path_buf) else {
+            return;
+        };
+        ctx.spawn(
+            async move {
+                warp_util::git::run_git_command(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+                    .await
+                    .ok()
+                    .map(|out| out.trim().to_string())
+                    .filter(|name| !name.is_empty())
+            },
+            |me, branch, ctx| {
+                if me.branch != branch {
+                    me.branch = branch;
+                    ctx.notify();
+                }
+                ctx.spawn(
+                    async { warpui::r#async::Timer::after(std::time::Duration::from_secs(3)).await },
+                    |me, _, ctx| me.refresh_branch(ctx),
+                );
+            },
+        );
     }
 
     /// Creates a footer in workspace mode that tracks all LSP servers for a repo root.
@@ -605,6 +635,7 @@ impl CodeFooterView {
             keymap_mouse_state: Default::default(),
             blame_mouse_state: Default::default(),
             wrap_mouse_state: Default::default(),
+            branch: None,
         };
 
         // Populate initial servers from the manager
@@ -1840,6 +1871,29 @@ impl View for CodeFooterView {
                 );
             }
         } else {
+            if let Some(branch) = &self.branch {
+                footer_content.add_child(
+                    Container::new(
+                        appearance
+                            .ui_builder()
+                            .span(format!("\u{2387} {branch}"))
+                            .with_style(UiComponentStyles {
+                                font_family_id: Some(appearance.ui_font_family()),
+                                font_color: Some(internal_colors::text_sub(
+                                    theme,
+                                    theme.background(),
+                                )),
+                                font_size: Some(12.0),
+                                ..Default::default()
+                            })
+                            .build()
+                            .finish(),
+                    )
+                    .with_margin_left(ICON_MARGIN)
+                    .with_margin_right(ICON_MARGIN)
+                    .finish(),
+                );
+            }
             footer_content.add_child(self.render_lsp_icon(appearance, app));
 
             let (status_message, should_show_enable_button) = self.compute_status_message(app);

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use warpui::platform::FullscreenState;
 use warpui::{AppContext, SingletonEntity as _};
 
-use crate::code::editor_management::CodeSource;
+use crate::code::editor_management::{CodeSource, DiffKind};
 use crate::projects::ProjectId;
 use crate::root_view::quake_mode_window_id;
 use crate::settings_view::SettingsSection;
@@ -183,6 +183,7 @@ pub enum NotebookPaneSnapshot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodePaneTabSnapshot {
     pub path: Option<PathBuf>,
+    pub diff: Option<DiffKind>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

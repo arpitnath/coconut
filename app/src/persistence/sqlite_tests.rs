@@ -392,11 +392,16 @@ fn test_sqlite_round_trips_code_pane_with_multiple_tabs() {
                         tabs: vec![
                             CodePaneTabSnapshot {
                                 path: Some(PathBuf::from("/tmp/main.rs")),
+                                diff: None,
                             },
                             CodePaneTabSnapshot {
                                 path: Some(PathBuf::from("/tmp/lib.rs")),
+                                diff: None,
                             },
-                            CodePaneTabSnapshot { path: None },
+                            CodePaneTabSnapshot {
+                                path: None,
+                                diff: None,
+                            },
                         ],
                         active_tab_index: 1,
                         source: Some(CodeSource::FileTree {

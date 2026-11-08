@@ -228,6 +228,7 @@ impl PaneContent for CodePane {
             .filter_map(|i| code_view_ref.tab_at(i))
             .map(|tab| CodePaneTabSnapshot {
                 path: tab.local_path(),
+                diff: tab.diff(),
             })
             .collect();
 
