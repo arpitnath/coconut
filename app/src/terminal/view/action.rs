@@ -242,6 +242,8 @@ pub enum TerminalAction {
 
     /// Allow the blocked clipboard operation by adjusting the OSC 52 clipboard access setting.
     Osc52AllowBlockedClipboardOperation,
+    /// Writes a user keybinding's exact bytes to the running program.
+    SendBytes(Vec<u8>),
 }
 
 // Manually implementing Debug to avoid leaking sensitive information in logs
@@ -414,6 +416,7 @@ impl fmt::Debug for TerminalAction {
             Osc52AllowBlockedClipboardOperation => {
                 write!(f, "Osc52AllowBlockedClipboardOperation")
             }
+            SendBytes(_) => write!(f, "SendBytes"),
         }
     }
 }

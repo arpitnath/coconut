@@ -60,6 +60,7 @@ use warp_editor::render::model::{
     RichTextStyles, StyleUpdateAction, TableStyle, UpdateDecorationAfterLayout, WidthSetting,
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
+use warp_util::file_type::is_markdown_file;
 use warp_util::standardized_path::StandardizedPath;
 use warpui::r#async::Timer;
 use warpui::elements::{
@@ -343,6 +344,9 @@ pub struct CodeEditorModel {
     pending_syntax_tree_bootstrap: bool,
     /// Version produced by the last whole-buffer replacement, whose layout stays async.
     replaced_version: Option<BufferVersion>,
+    is_markdown: bool,
+    /// Keeps TUI char-cell layout unwrapped regardless of the soft wrap setting.
+    soft_wrap_blocked: bool,
     /// Pending debounced diff recompute.
     diff_debounce: Option<AbortHandle>,
     /// What the occurrence highlights were last found for.
@@ -410,7 +414,7 @@ impl CodeEditorModel {
     pub fn new_tui(terminal_width: u16, ctx: &mut ModelContext<Self>) -> Self {
         let content = ctx.add_model(|_| Buffer::new(Box::new(|_, _| IndentBehavior::Ignore)));
 
-        Self::from_content(
+        let mut model = Self::from_content(
             content,
             false, // show_current_line_highlights: no GPU rendering in TUI
             false, // lazy_layout_enabled: no lazy layout in TUI
@@ -429,7 +433,9 @@ impl CodeEditorModel {
                     )
                 })
             },
-        )
+        );
+        model.soft_wrap_blocked = true;
+        model
     }
 
     /// Shared construction for [`Self::new`] and [`Self::new_tui`]. The two modes
@@ -464,6 +470,7 @@ impl CodeEditorModel {
             ctx.add_model(|_ctx| SyntaxTreeState::new(buffer_handle, buffer_version, color_map));
         ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
             me.update_cursor_highlights(ctx);
+            me.apply_soft_wrap(ctx);
         });
         // The highlight colours come from the theme.
         ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
@@ -522,6 +529,8 @@ impl CodeEditorModel {
             lazy_layout_initialized,
             pending_syntax_tree_bootstrap: false,
             replaced_version: None,
+            is_markdown: false,
+            soft_wrap_blocked: false,
             diff_debounce: None,
             occurrence_query: None,
         }
@@ -652,7 +661,13 @@ impl CodeEditorModel {
             RenderEvent::LayoutUpdated => {
                 ctx.emit(CodeEditorModelEvent::LayoutInvalidated);
             }
-            RenderEvent::NeedsResize => {}
+            // ponytail: relays out on every width change while wrapping; debounce like notebooks
+            // if resizing large wrapped files stutters.
+            RenderEvent::NeedsResize => {
+                if self.render_state.as_ref(ctx).wraps_to_viewport() {
+                    self.rebuild_layout_and_refresh_diff(ctx);
+                }
+            }
         }
     }
 
@@ -1381,6 +1396,7 @@ impl CodeEditorModel {
         if self.delay_rendering.is_none() {
             self.refresh_diff_state(ctx);
         }
+        self.apply_soft_wrap(ctx);
     }
 
     /// The sign a split diff side shows beside its changed lines, with those lines.
@@ -1516,6 +1532,26 @@ impl CodeEditorModel {
 
         if let Some(language) = language {
             self.set_language(language, ctx);
+        }
+        self.is_markdown = is_markdown_file(path);
+        self.apply_soft_wrap(ctx);
+    }
+
+    /// Side by side diff panes stay unwrapped: their filler rows assume one row per line.
+    fn apply_soft_wrap(&mut self, ctx: &mut ModelContext<Self>) {
+        let wrap = !self.soft_wrap_blocked
+            && self.split_pane.is_none()
+            && CodeSettings::as_ref(ctx).soft_wrap.wraps(self.is_markdown);
+        let setting = if wrap {
+            WidthSetting::FitViewport
+        } else {
+            WidthSetting::InfiniteWidth
+        };
+        let changed = self.render_state.update(ctx, |render_state, _| {
+            render_state.set_width_setting(setting)
+        });
+        if changed {
+            self.rebuild_layout_and_refresh_diff(ctx);
         }
     }
 

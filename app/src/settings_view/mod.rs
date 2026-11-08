@@ -437,6 +437,7 @@ pub mod flags {
     pub const SIDE_BY_SIDE_DIFF: &str = "SideBySideDiff";
     pub const SHOW_BLAME_GUTTER: &str = "ShowBlameGutter";
     pub const SKIP_DISCARD_CONFIRM: &str = "SkipDiscardConfirm";
+    pub const FOLLOW_AGENT_WORKTREE: &str = "FollowAgentWorktree";
 }
 
 pub fn init_actions_from_parent_view<T: Action + Clone>(

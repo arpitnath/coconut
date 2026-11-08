@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use warp_core::AppId;
-use warp_core::channel::{Channel, ChannelConfig, ChannelState, OzConfig, WarpServerConfig};
+use warp_core::channel::{Channel, ChannelConfig, ChannelState};
 
 // Wrapper around warp::run() for Coconut builds.
 fn main() -> Result<()> {
@@ -13,12 +13,6 @@ fn main() -> Result<()> {
         ChannelConfig {
             app_id: AppId::new("dev", "coconut", "Coconut"),
             logfile_name: "coconut.log".into(),
-            server_config: WarpServerConfig::production(),
-            oz_config: OzConfig::production(),
-            telemetry_config: None,
-            crash_reporting_config: None,
-            autoupdate_config: None,
-            mcp_static_config: None,
         },
     );
     if cfg!(debug_assertions) {

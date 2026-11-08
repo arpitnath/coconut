@@ -149,6 +149,7 @@ pub struct CodeReviewHeaderFields {
     pub header_dropdown_button: ViewHandle<ActionButton>,
     pub has_header_menu_items: bool,
     pub file_nav_button: Option<ViewHandle<ActionButton>>,
+    pub expand_buttons: Option<[ViewHandle<ActionButton>; 2]>,
     pub primary_git_action_mode: PrimaryGitActionMode,
     pub git_primary_action_button: ViewHandle<ActionButton>,
     pub git_operations_chevron: ViewHandle<ActionButton>,
@@ -395,6 +396,7 @@ pub enum CodeReviewAction {
         line_and_column: Option<LineAndColumnArg>,
     },
     ToggleFileExpanded(String),
+    SetAllFilesExpanded(bool),
     OpenHeaderMenu,
     SetDiffMode(DiffMode),
     ToggleFileSidebar,
@@ -720,6 +722,8 @@ pub struct CodeReviewView {
     maximize_button: ViewHandle<ActionButton>,
     header_dropdown_button: ViewHandle<ActionButton>,
     file_nav_button: ViewHandle<ActionButton>,
+    /// "Collapse all" and "Expand all".
+    expand_buttons: [ViewHandle<ActionButton>; 2],
     git_primary_action_button: ViewHandle<ActionButton>,
     git_operations_chevron: ViewHandle<ActionButton>,
     git_operations_menu: ViewHandle<Menu<CodeReviewAction>>,
@@ -1271,6 +1275,17 @@ impl CodeReviewView {
                 .on_click(|ctx| ctx.dispatch_typed_action(CodeReviewAction::ToggleFileSidebar))
         });
 
+        let labels = [("Collapse all", false), ("Expand all", true)];
+        let expand_buttons = labels.map(|(label, value)| {
+            ctx.add_typed_action_view(move |_| {
+                ActionButton::new(label, NakedTheme)
+                    .with_size(ButtonSize::Small)
+                    .on_click(move |ctx| {
+                        ctx.dispatch_typed_action(CodeReviewAction::SetAllFilesExpanded(value))
+                    })
+            })
+        });
+
         let git_primary_action_button = ctx.add_typed_action_view(|_ctx| {
             ActionButton::new("Commit", SecondaryTheme)
                 .with_size(ButtonSize::Small)
@@ -1423,6 +1438,7 @@ impl CodeReviewView {
             maximize_button,
             header_dropdown_button,
             file_nav_button,
+            expand_buttons,
             git_primary_action_button,
             git_operations_chevron,
             git_operations_menu,
@@ -4260,6 +4276,7 @@ impl CodeReviewView {
             } else {
                 None
             },
+            expand_buttons: self.has_file_states().then(|| self.expand_buttons.clone()),
             primary_git_action_mode: self.primary_git_action_mode(app),
             git_primary_action_button: self.git_primary_action_button.clone(),
             git_operations_chevron: self.git_operations_chevron.clone(),
@@ -7003,6 +7020,38 @@ impl TypedActionView for CodeReviewView {
                     });
                 }
 
+                ctx.notify();
+            }
+            CodeReviewAction::SetAllFilesExpanded(expanded) => {
+                let Some(RepositoryState {
+                    state: CodeReviewViewState::Loaded(state),
+                    file_expanded,
+                    ..
+                }) = self.active_repo.as_mut()
+                else {
+                    return;
+                };
+                for file in state.file_states.values_mut() {
+                    file.is_expanded = *expanded;
+                    file_expanded.insert(file.file_diff.file_path.clone(), *expanded);
+                }
+                for index in 0..state.file_states.len() {
+                    self.viewported_list_state
+                        .invalidate_height_for_index(index);
+                }
+                let scroll_index = self.viewported_list_state.get_scroll_index();
+                if *expanded {
+                    self.mount_editors_near(scroll_index, ctx);
+                } else {
+                    self.viewported_list_state.scroll_to(scroll_index);
+                }
+                if self.find_model.as_ref(ctx).is_find_bar_open()
+                    && FeatureFlag::CodeReviewFind.is_enabled()
+                {
+                    self.find_model.update(ctx, |model, model_ctx| {
+                        model.run_search(self.editor_handles(), model_ctx);
+                    });
+                }
                 ctx.notify();
             }
             CodeReviewAction::SetDiffMode(mode) => {

@@ -36,7 +36,14 @@ const KEYBINDINGS_FILE_NAME: &str = "keybindings.yaml";
 #[cfg(not(test))]
 pub fn load_custom_keybindings(app: &mut AppContext) {
     if let Some(keybindings) = read_custom_keybindings() {
-        for (name, trigger) in keybindings.0 {
+        for (name, entry) in keybindings.0 {
+            let trigger = match entry {
+                PersistedEntry::Trigger(trigger) => trigger,
+                PersistedEntry::Send(send) => {
+                    register_send_binding(app, name.clone(), &send);
+                    PersistedTrigger(send.keys)
+                }
+            };
             let keybinding_type = UserDefinedKeybinding::try_from(trigger.clone());
 
             match keybinding_type {
@@ -70,8 +77,38 @@ pub fn write_custom_keybinding(name: String, keybinding: UserDefinedKeybinding) 
 
     let mut map = read_custom_keybindings().unwrap_or_default();
 
-    map.0.insert(name, keybinding.into());
+    let trigger: PersistedTrigger = keybinding.into();
+    match map.0.get_mut(&name) {
+        Some(PersistedEntry::Send(send)) => send.keys = trigger.0,
+        _ => {
+            map.0.insert(name, PersistedEntry::Trigger(trigger));
+        }
+    }
     save_custom_keybindings(map);
+}
+
+/// Registers a binding from the keybindings file that writes `send_bytes` or `send_text` to the
+/// program running in the terminal, such as an agent TUI.
+#[cfg(not(test))]
+fn register_send_binding(app: &mut AppContext, name: String, send: &SendBinding) {
+    use warpui::keymap::EditableBinding;
+    use warpui::keymap::macros::*;
+
+    use crate::terminal::view::TerminalAction;
+
+    let Some(bytes) = send.bytes() else {
+        log::warn!("Keybinding {name} has neither send_bytes nor send_text");
+        return;
+    };
+    let description = format!("Send {}", String::from_utf8_lossy(&bytes).escape_debug());
+    let name: &'static str = Box::leak(name.into_boxed_str());
+    let running = id!("Terminal") & (id!("LongRunningCommand") | id!("AltScreen"));
+    app.register_editable_bindings([EditableBinding::new(
+        name,
+        description,
+        TerminalAction::SendBytes(bytes),
+    )
+    .with_context_predicate(running)]);
 }
 
 /// Remove a custom keybinding from disk.
@@ -88,7 +125,14 @@ where
 
     let mut map = read_custom_keybindings().unwrap_or_default();
 
-    map.0.remove(name.as_ref());
+    match map.0.get_mut(name.as_ref()) {
+        Some(PersistedEntry::Send(send)) => {
+            send.keys = REMOVED_KEYBINDING_SERIALIZATION.to_string();
+        }
+        _ => {
+            map.0.remove(name.as_ref());
+        }
+    }
     save_custom_keybindings(map);
 }
 
@@ -166,7 +210,78 @@ where
 /// "editor:delete_all_right": cmd-shift-D escape
 #[derive(Serialize, Deserialize, Default)]
 #[cfg(not(test))]
-struct CustomKeybindings(std::collections::HashMap<String, PersistedTrigger>);
+struct CustomKeybindings(std::collections::HashMap<String, PersistedEntry>);
+
+/// A keybindings file value: a trigger for an existing binding, or a binding of its own that
+/// sends exact input to the terminal:
+///
+/// "agent:shift_enter":
+///   keys: shift-enter
+///   send_bytes: \e[13;2u
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(untagged)]
+enum PersistedEntry {
+    Trigger(PersistedTrigger),
+    Send(SendBinding),
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(deny_unknown_fields)]
+struct SendBinding {
+    keys: String,
+    /// Written with `\e`, `\xNN`, `\r`, `\n`, `\t` and `\\` escapes decoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_bytes: Option<String>,
+    /// Written as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    send_text: Option<String>,
+}
+
+impl SendBinding {
+    fn bytes(&self) -> Option<Vec<u8>> {
+        match (&self.send_bytes, &self.send_text) {
+            (Some(escaped), _) => Some(unescape_bytes(escaped)),
+            (None, Some(text)) => Some(text.as_bytes().to_vec()),
+            (None, None) => None,
+        }
+        .filter(|bytes| !bytes.is_empty())
+    }
+}
+
+/// Decodes C-style escapes; anything unrecognised is kept as written.
+fn unescape_bytes(escaped: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(escaped.len());
+    let mut chars = escaped.chars().peekable();
+    let mut buf = [0; 4];
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('e') => bytes.push(0x1b),
+            Some('r') => bytes.push(b'\r'),
+            Some('n') => bytes.push(b'\n'),
+            Some('t') => bytes.push(b'\t'),
+            Some('\\') => bytes.push(b'\\'),
+            Some('x') => {
+                let hex: String = (0..2)
+                    .filter_map(|_| chars.next_if(char::is_ascii_hexdigit))
+                    .collect();
+                match u8::from_str_radix(&hex, 16) {
+                    Ok(byte) if hex.len() == 2 => bytes.push(byte),
+                    _ => bytes.extend_from_slice(format!("\\x{hex}").as_bytes()),
+                }
+            }
+            Some(other) => {
+                bytes.push(b'\\');
+                bytes.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => bytes.push(b'\\'),
+        }
+    }
+    bytes
+}
 
 /// The normalized version of a keystroke or series of keystrokes that is written into the
 /// keybindings file. If there are multiple keystrokes, each is separated by a space

@@ -715,6 +715,8 @@ pub struct PaneGroup {
     /// Roots of the Editor view this group backs, primary first; non-empty locks the layout
     /// against splits and new terminal panes.
     pub editor_roots: Vec<PathBuf>,
+    /// Shown above the file tree while `editor_roots` follow an agent session's worktree.
+    pub editor_follow_label: Option<String>,
     /// The Editor view's scratch terminal, kept out of snapshots and the tab strip.
     scratch_drawer: Option<PaneId>,
 
@@ -1861,6 +1863,7 @@ impl PaneGroup {
             left_panel_open: false,
             is_right_panel_maximized: false,
             editor_roots: Vec::new(),
+            editor_follow_label: None,
             scratch_drawer: None,
             custom_title: None,
             project: None,

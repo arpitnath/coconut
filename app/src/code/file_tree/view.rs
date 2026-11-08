@@ -296,6 +296,9 @@ pub struct FileTreeView {
     pending_focus_target: Option<PendingFocusTarget>,
     /// Whether to show hidden files (dotfiles) in the file tree.
     show_hidden_files: bool,
+    /// The agent session the roots follow, shown as a chip above the tree.
+    follow_label: Option<String>,
+    follow_close_mouse_state: MouseStateHandle,
 }
 
 /// Directory the file tree wants to focus once its entry becomes available.
@@ -732,7 +735,59 @@ impl FileTreeView {
             registered_lazy_loaded_paths: HashSet::new(),
             pending_focus_target: None,
             show_hidden_files: *CodeSettings::as_ref(ctx).show_hidden_files,
+            follow_label: None,
+            follow_close_mouse_state: Default::default(),
         }
+    }
+
+    pub fn set_follow_label(&mut self, label: Option<String>, ctx: &mut ViewContext<Self>) {
+        if self.follow_label != label {
+            self.follow_label = label;
+            ctx.notify();
+        }
+    }
+
+    fn render_follow_chip(&self, label: &str, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let text_color = internal_colors::text_sub(theme, theme.background());
+        let close = Hoverable::new(self.follow_close_mouse_state.clone(), move |state| {
+            let color = if state.is_hovered() {
+                theme.active_ui_text_color().into_solid()
+            } else {
+                text_color
+            };
+            ConstrainedBox::new(Icon::X.to_warpui_icon(Fill::Solid(color)).finish())
+                .with_width(12.)
+                .with_height(12.)
+                .finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(crate::workspace::WorkspaceAction::StopFollowingAgentWorktree)
+        })
+        .finish();
+        let text = Text::new_inline(
+            label.to_owned(),
+            appearance.ui_font_family(),
+            ITEM_FONT_SIZE,
+        )
+        .with_color(text_color)
+        .finish();
+        Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Shrinkable::new(1., Clipped::new(text).finish()).finish())
+                .with_child(Container::new(close).with_margin_left(6.).finish())
+                .finish(),
+        )
+        .with_horizontal_padding(8.)
+        .with_vertical_padding(3.)
+        .with_margin_bottom(4.)
+        .with_background(internal_colors::fg_overlay_1(theme))
+        .with_corner_radius(warpui::elements::CornerRadius::with_all(
+            warpui::elements::Radius::Pixels(4.),
+        ))
+        .finish()
     }
 
     /// Sets [`ActiveFileModel`] for the [`FileTreeView`] to track
@@ -2650,8 +2705,11 @@ impl FileTreeView {
             },
         )
         .finish_scrollable();
-        let content_column = Flex::column()
-            .with_main_axis_size(MainAxisSize::Max)
+        let mut content_column = Flex::column().with_main_axis_size(MainAxisSize::Max);
+        if let Some(label) = &self.follow_label {
+            content_column.add_child(self.render_follow_chip(label, appearance));
+        }
+        let content_column = content_column
             .with_child(
                 Shrinkable::new(
                     1.,

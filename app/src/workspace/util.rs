@@ -38,8 +38,6 @@ pub(super) struct WorkspaceMouseStates {
     pub(super) notifications_mailbox: MouseStateHandle,
     pub(super) tools_panel_icon: MouseStateHandle,
     pub(super) title_bar_search_bar: MouseStateHandle,
-    #[cfg(target_family = "wasm")]
-    pub(super) warp_logo: MouseStateHandle,
 }
 
 // TODO change this struct to enum (as we can only have 1 of them set to true at a time)

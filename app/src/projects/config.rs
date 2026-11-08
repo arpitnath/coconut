@@ -59,6 +59,9 @@ pub struct GitUser {
 pub struct GitSection {
     #[serde(default)]
     pub user: GitUser,
+    /// `false` stops the Changes list's background refresh; unset polls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -148,6 +151,10 @@ impl ProjectConfig {
     /// A review project: one pull request, listed under Reviews rather than among projects.
     pub fn is_review(&self) -> bool {
         self.review.as_ref().is_some_and(|review| review.pr.is_some())
+    }
+
+    pub fn git_poll(&self) -> bool {
+        self.git.as_ref().and_then(|git| git.poll) != Some(false)
     }
 
     pub fn trail_enabled(&self) -> bool {

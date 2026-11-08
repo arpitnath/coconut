@@ -164,7 +164,7 @@ pub const DEFAULT_BLOCK_SPACINGS: BlockSpacings = BlockSpacings {
 
 const MIN_HIDDEN_BLOCK_WIDTH: Pixels = Pixels::new(20.);
 const HIDDEN_BLOCK_HEIGHT: Pixels = Pixels::new(20.);
-pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 25;
+pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 20;
 
 /// Thickness of underline decorations in pixels.
 const UNDERLINE_THICKNESS: f32 = 2.;
@@ -175,7 +175,7 @@ const DASHED_UNDERLINE_GAP_LENGTH: f32 = 4.;
 
 /// In the future, we should also support MinimumWidth(f32) setting so the content will
 /// be laid out with a minimum width that could be larger than the viewport.
-#[derive(Default)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum WidthSetting {
     #[default]
     FitViewport,
@@ -2729,6 +2729,23 @@ impl RenderState {
     pub fn with_width_setting(mut self, setting: WidthSetting) -> Self {
         self.width_setting = setting;
         self
+    }
+
+    /// Returns whether the setting changed; the caller relays out the content when it did.
+    pub fn set_width_setting(&mut self, setting: WidthSetting) -> bool {
+        if self.width_setting == setting {
+            return false;
+        }
+        self.width_setting = setting;
+        if setting == WidthSetting::FitViewport {
+            let width = self.width();
+            self.viewport.scroll_horizontally_to(Pixels::zero(), width);
+        }
+        true
+    }
+
+    pub fn wraps_to_viewport(&self) -> bool {
+        self.width_setting == WidthSetting::FitViewport
     }
 
     /// Whether the surrounding container for this render state already provides horizontal
