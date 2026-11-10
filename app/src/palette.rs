@@ -5,7 +5,7 @@ pub enum PaletteMode {
     Command,
     Navigation,
     LaunchConfig,
-    WarpDrive,
     Files,
-    Conversations,
+    /// "Go to symbol in project".
+    Symbols,
 }

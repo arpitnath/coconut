@@ -6,13 +6,17 @@ use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use command::r#async::Command;
 use lsp_types::{
-    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities, GotoCapability,
-    HoverClientCapabilities, InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
+    ClientCapabilities, ClientInfo, DidChangeWatchedFilesClientCapabilities,
+    DynamicRegistrationClientCapabilities, GotoCapability, HoverClientCapabilities,
+    InitializeParams, MarkupKind, PublishDiagnosticsClientCapabilities,
     TextDocumentClientCapabilities, TextDocumentSyncClientCapabilities, Uri,
     WindowClientCapabilities, WorkDoneProgressParams, WorkspaceClientCapabilities, WorkspaceFolder,
 };
+use serde_json::Value;
 
-use crate::supported_servers::LSPServerType;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::LanguageServerCandidate;
+use crate::registry::{ServerId, ServerManifest};
 
 /// Result of resolving an LSP server command, including the command and init params.
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,77 +25,14 @@ pub struct ResolvedLspCommand {
     pub params: InitializeParams,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LanguageId {
-    Rust,
-    Go,
-    Python,
-    TypeScript,
-    TypeScriptReact,
-    JavaScript,
-    JavaScriptReact,
-    C,
-    Cpp,
-}
-
-impl LanguageId {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let extn = path.extension()?;
-        match extn.to_str()? {
-            "rs" => Some(Self::Rust),
-            "go" => Some(Self::Go),
-            "py" => Some(Self::Python),
-            "ts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::TypeScriptReact),
-            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
-            "jsx" => Some(Self::JavaScriptReact),
-            "c" | "C" => Some(Self::C),
-            "cc" | "cpp" | "cxx" => Some(Self::Cpp),
-            // NOTE: `.h` files are ambiguous (could be C or C++). We map them to Cpp
-            // because clangd defaults to C++ for `.h` files anyway. When a
-            // compile_commands.json is present, clangd will use the correct language
-            // regardless of the languageId we send.
-            "h" | "H" | "hh" | "hpp" | "hxx" => Some(Self::Cpp),
-            _ => None,
-        }
-    }
-
-    /// Returns the language identifier as used by LSP.
-    /// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem
-    pub(crate) fn lsp_language_identifier(&self) -> &'static str {
-        match self {
-            LanguageId::Rust => "rust",
-            LanguageId::Go => "go",
-            LanguageId::Python => "python",
-            LanguageId::TypeScript => "typescript",
-            LanguageId::TypeScriptReact => "typescriptreact",
-            LanguageId::JavaScript => "javascript",
-            LanguageId::JavaScriptReact => "javascriptreact",
-            LanguageId::C => "c",
-            LanguageId::Cpp => "cpp",
-        }
-    }
-
-    /// For now we assume a 1:1 language -> LSP server type. This might change in the future as we support more configurabilities.
-    pub fn server_type(&self) -> LSPServerType {
-        match self {
-            LanguageId::Rust => LSPServerType::RustAnalyzer,
-            LanguageId::Go => LSPServerType::GoPls,
-            LanguageId::Python => LSPServerType::Pyright,
-            LanguageId::TypeScript
-            | LanguageId::TypeScriptReact
-            | LanguageId::JavaScript
-            | LanguageId::JavaScriptReact => LSPServerType::TypeScriptLanguageServer,
-            LanguageId::C | LanguageId::Cpp => LSPServerType::Clangd,
-        }
-    }
-}
+pub use language_id::LanguageId;
 
 /// Configuration for spawning an LSP server process.
 #[derive(Clone)]
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct LspServerConfig {
-    server_type: LSPServerType,
+    server_id: ServerId,
+    manifest: ServerManifest,
     initial_workspace: PathBuf,
     /// The local PATH variable set when starting the server. This is needed when the app is started
     /// without a shell based parent process.
@@ -102,36 +43,51 @@ pub struct LspServerConfig {
     client: Arc<http_client::Client>,
     /// Optional path relative to the LSP log namespace for server stderr output.
     log_relative_path: Option<PathBuf>,
+    /// User settings for this server, served through `workspace/configuration`.
+    settings: Value,
 }
 
 impl fmt::Debug for LspServerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LspServerConfig")
-            .field("server_type", &self.server_type)
+            .field("server_id", &self.server_id)
             .field("initial_workspace", &self.initial_workspace)
             .field("path_env_var", &self.path_env_var)
             .field("client_name", &self.client_name)
             .field("log_relative_path", &self.log_relative_path)
+            .field("settings", &self.settings)
             .finish()
     }
 }
 
 impl LspServerConfig {
     pub fn new(
-        server_type: LSPServerType,
+        server_id: ServerId,
         initial_workspace: PathBuf,
         path_env_var: Option<String>,
         client_name: String,
         client: Arc<http_client::Client>,
     ) -> Self {
         Self {
-            server_type,
+            server_id,
+            manifest: server_id.manifest(),
             initial_workspace,
             path_env_var,
             client_name,
             client,
             log_relative_path: None,
+            settings: Value::Null,
         }
+    }
+
+    /// Sets the user settings sent to the server.
+    pub fn with_settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    pub(crate) fn settings(&self) -> &Value {
+        &self.settings
     }
 
     /// Sets the relative log path for this server's stderr output.
@@ -150,11 +106,28 @@ impl LspServerConfig {
     }
 
     pub(crate) fn server_name(&self) -> String {
-        self.server_type.binary_name().to_string()
+        self.server_id.to_string()
     }
 
-    pub(crate) fn languages(&self) -> Vec<LanguageId> {
-        self.server_type.languages()
+    /// The candidate that installs and locates this server, with the PATH it starts with.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "local_fs"))]
+    pub(crate) fn candidate(&self) -> (crate::ManifestCandidate, crate::CommandBuilder) {
+        (
+            crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone()),
+            crate::CommandBuilder::new(self.path_env_var.clone()),
+        )
+    }
+
+    pub(crate) fn manifest_name(&self) -> &str {
+        &self.manifest.name
+    }
+
+    pub(crate) fn languages(&self) -> &[LanguageId] {
+        &self.manifest.languages
+    }
+
+    pub(crate) fn formatting_allowed(&self) -> bool {
+        self.manifest.formatting
     }
 
     /// Creates the command and init params for the LSP server.
@@ -163,57 +136,86 @@ impl LspServerConfig {
     /// and working on PATH, we use that. Otherwise, we fall back to our custom installation.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn command_and_params(self) -> Result<ResolvedLspCommand> {
-        // PATH takes precedence - only use custom installation if not working on PATH
         let executor = crate::CommandBuilder::new(self.path_env_var.clone());
-        let is_working_on_path = self
-            .server_type
-            .is_working_on_path(&executor, self.client.clone())
-            .await;
+        let candidate = crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone());
+        let is_working_on_path = candidate.is_installed_on_path(&executor).await;
         let custom_binary_config = if is_working_on_path {
-            // Binary works on PATH, don't use custom installation
+            #[cfg(feature = "local_fs")]
+            if self.manifest.id == crate::typescript::SERVER_ID {
+                crate::typescript::ensure_bundled_typescript(self.path_env_var.clone());
+            }
             None
         } else {
-            // Not working on PATH, check for custom installation
-            self.server_type
+            candidate
                 .find_installed_binary_config(executor.path_env_var())
                 .await
         };
 
-        // Bail early with a clear error instead of attempting to spawn a
-        // binary that doesn't exist (which would fail with a confusing
-        // "No such file or directory" OS error).
         if !is_working_on_path && custom_binary_config.is_none() {
             anyhow::bail!(
                 "{} is not installed. Binary was not found on PATH and no custom installation exists",
-                self.server_type.binary_name()
+                self.manifest.command
             );
         }
 
-        let mut command = self
-            .server_type
-            .create_command(custom_binary_config.clone(), &executor);
+        let mut command = match &custom_binary_config {
+            Some(config) => {
+                let mut command = executor.command(&config.binary_path);
+                command.args(&config.prepend_args);
+                command
+            }
+            None => executor.command(&self.manifest.command),
+        };
+        command.args(&self.manifest.args);
 
-        // Set the working directory to the workspace root. This is required for
-        // LSP servers like rust-analyzer to properly discover the project structure.
+        // Servers like rust-analyzer discover the project from the working directory.
         command.current_dir(&self.initial_workspace);
 
         log::info!(
             "LSP {} starting with custom_binary_config: {:?}",
-            self.server_type.binary_name(),
+            self.server_id,
             custom_binary_config
         );
 
-        let params = default_init_params(&self.initial_workspace, self.client_name)?;
+        let mut params = default_init_params(&self.initial_workspace, self.client_name)?;
+        params.initialization_options =
+            initialization_options(&self.manifest, &self.initial_workspace);
 
         Ok(ResolvedLspCommand { command, params })
     }
 
-    pub(crate) fn server_type(&self) -> LSPServerType {
-        self.server_type
+    pub(crate) fn server_id(&self) -> ServerId {
+        self.server_id
     }
 }
 
-pub(crate) fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
+/// The manifest's static options, unless a server computes them per workspace.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "local_fs"), allow(unused_variables))]
+fn initialization_options(manifest: &ServerManifest, workspace: &Path) -> Option<Value> {
+    #[cfg(feature = "local_fs")]
+    if manifest.id == crate::typescript::SERVER_ID
+        && let Some(options) = crate::typescript::initialization_options(workspace)
+    {
+        return Some(options);
+    }
+    manifest.initialization_options.clone()
+}
+
+/// The value at a dotted `section` of `settings`; the whole object without a section, `Null`
+/// when the path is missing.
+pub(crate) fn configuration_section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    section
+        .split('.')
+        .try_fold(settings, |value, key| value.get(key))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+pub fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     if !path.is_absolute() {
         return Err(anyhow::anyhow!("Path must be absolute: {}", path.display()));
     }
@@ -242,7 +244,7 @@ pub(crate) fn path_to_lsp_uri(path: &Path) -> Result<Uri> {
     }
 }
 
-pub(crate) fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
+pub fn lsp_uri_to_path(uri: &Uri) -> Result<PathBuf> {
     // Validate this is a file URI
     let scheme = uri.scheme().map(|s| s.as_str());
     if scheme != Some("file") {
@@ -284,6 +286,10 @@ fn path_to_workspace_folder(path: &Path) -> Result<WorkspaceFolder> {
 fn default_client_capabilities() -> ClientCapabilities {
     ClientCapabilities {
         workspace: Some(WorkspaceClientCapabilities {
+            configuration: Some(true),
+            did_change_configuration: Some(DynamicRegistrationClientCapabilities {
+                dynamic_registration: Some(false),
+            }),
             did_change_watched_files: Option::from(DidChangeWatchedFilesClientCapabilities {
                 dynamic_registration: Some(true),
                 relative_pattern_support: Some(true),
@@ -311,10 +317,71 @@ fn default_client_capabilities() -> ClientCapabilities {
                 // This enables proper syntax highlighting in hover tooltips.
                 content_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
             }),
+            rename: Some(lsp_types::RenameClientCapabilities {
+                dynamic_registration: Some(false),
+                prepare_support: Some(false),
+                prepare_support_default_behavior: None,
+                honors_change_annotations: Some(false),
+            }),
+            code_action: Some(lsp_types::CodeActionClientCapabilities {
+                code_action_literal_support: Some(lsp_types::CodeActionLiteralSupport {
+                    code_action_kind: lsp_types::CodeActionKindLiteralSupport {
+                        value_set: [
+                            "quickfix",
+                            "refactor",
+                            "refactor.extract",
+                            "refactor.inline",
+                            "refactor.rewrite",
+                            "source",
+                            "source.organizeImports",
+                        ]
+                        .map(String::from)
+                        .to_vec(),
+                    },
+                }),
+                disabled_support: Some(true),
+                ..Default::default()
+            }),
+            signature_help: Some(lsp_types::SignatureHelpClientCapabilities {
+                signature_information: Some(lsp_types::SignatureInformationSettings {
+                    documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                    parameter_information: Some(lsp_types::ParameterInformationSettings {
+                        label_offset_support: Some(true),
+                    }),
+                    active_parameter_support: Some(true),
+                }),
+                context_support: Some(true),
+                ..Default::default()
+            }),
+            completion: Some(lsp_types::CompletionClientCapabilities {
+                completion_item: Some(lsp_types::CompletionItemCapability {
+                    // Plain insertions only: tabstop editing is not implemented, and servers
+                    // send plain text when told snippets are unsupported.
+                    snippet_support: Some(false),
+                    documentation_format: Some(vec![MarkupKind::Markdown, MarkupKind::PlainText]),
+                    resolve_support: Some(lsp_types::CompletionItemCapabilityResolveSupport {
+                        properties: vec![
+                            "documentation".to_string(),
+                            "detail".to_string(),
+                            "additionalTextEdits".to_string(),
+                        ],
+                    }),
+                    ..Default::default()
+                }),
+                context_support: Some(true),
+                ..Default::default()
+            }),
             publish_diagnostics: Some(PublishDiagnosticsClientCapabilities {
                 version_support: Some(true),
                 related_information: Some(true),
                 ..Default::default()
+            }),
+            document_symbol: Some(lsp_types::DocumentSymbolClientCapabilities {
+                hierarchical_document_symbol_support: Some(true),
+                ..Default::default()
+            }),
+            call_hierarchy: Some(lsp_types::CallHierarchyClientCapabilities {
+                dynamic_registration: Some(false),
             }),
             ..Default::default()
         }),
@@ -322,11 +389,18 @@ fn default_client_capabilities() -> ClientCapabilities {
     }
 }
 
+// `root_uri` and `root_path` are deprecated in LSP in favour of `workspace_folders`, but servers
+// still read them: typescript-language-server locates the project's own TypeScript under
+// `root_uri` and otherwise falls back to a global install, which may not exist or may be a
+// version without tsserver.
+#[allow(deprecated)]
 pub fn default_init_params(workspace_uri: &Path, client_name: String) -> Result<InitializeParams> {
     let workspace_folder = path_to_workspace_folder(workspace_uri)?;
 
     Ok(InitializeParams {
         process_id: Some(std::process::id()),
+        root_uri: Some(workspace_folder.uri.clone()),
+        root_path: Some(workspace_uri.to_string_lossy().into_owned()),
         capabilities: default_client_capabilities(),
         workspace_folders: Some(vec![workspace_folder]),
         client_info: Some(ClientInfo {

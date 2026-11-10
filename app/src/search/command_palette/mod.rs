@@ -1,4 +1,3 @@
-pub mod conversations;
 mod data_sources;
 mod files;
 mod filter_chip_renderer;
@@ -11,9 +10,10 @@ pub mod render_util;
 pub mod repos;
 mod selected_items;
 pub mod separator_search_item;
+#[cfg(not(target_family = "wasm"))]
+pub mod symbols;
 pub mod tabs;
 pub mod view;
-pub mod warp_drive;
 mod zero_state;
 
 use filter_chip_renderer::FilterChipRenderer;
@@ -23,4 +23,19 @@ pub use view::View;
 
 pub mod styles {
     pub const SEARCH_ITEM_TEXT_PADDING: f32 = 4.;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PaletteSource {
+    PrefixChange,
+    Keybinding,
+    CtrlTab { shift_pressed_initially: bool },
+    WarpDrive,
+    QuitModal,
+    LogOutModal,
+    IntegrationTest,
+    ConversationManager,
+    ContextChip,
+    PaneHeader,
+    TitleBarSearchBar,
 }

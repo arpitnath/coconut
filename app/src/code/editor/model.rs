@@ -2,19 +2,23 @@
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
 
 use std::future::Future;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use std::{cmp, mem};
 
-use ai::diff_validation::DiffDelta;
+use futures::stream::AbortHandle;
+
+use code_types::DiffDelta;
 use itertools::Itertools;
 use languages::{Language, language_by_filename, language_by_local_filename, language_by_name};
 use line_ending::LineEnding;
 use num_traits::SaturatingSub;
 use rangemap::{RangeMap, RangeSet};
 use string_offset::CharOffset;
+use syntax_tree::brackets::BracketPair;
 use syntax_tree::{ColorMap, DecorationStateEvent, SyntaxTreeState};
 use vec1::{Vec1, vec1};
 use vim::vim::{
@@ -31,17 +35,19 @@ use vim::{
 use warp_core::platform::SessionPlatform;
 use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::theme::Fill;
+use warp_core::ui::theme::color::internal_colors;
 use warp_editor::content::anchor::Anchor;
 use warp_editor::content::buffer::{
     AutoScrollBehavior, Buffer, BufferEditAction, BufferEvent, BufferSelectAction, EditOrigin,
     InitialBufferState, SelectionOffsets, ShouldAutoscroll, ToBufferCharOffset, ToBufferPoint,
     VimInsertPoint,
 };
-use warp_editor::content::edit::EditDelta;
+use warp_editor::content::edit::{EditDelta, PreciseDelta, TemporaryBlock};
 use warp_editor::content::find::{SearchConfig, SearchResults};
 use warp_editor::content::hidden_lines_model::HiddenLinesModel;
 use warp_editor::content::selection_model::BufferSelectionModel;
 use warp_editor::content::text::{BufferBlockStyle, IndentBehavior, IndentUnit};
+use warp_editor::content::text_index;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer;
 use warp_editor::editor::TextDecoration;
@@ -49,12 +55,14 @@ use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
 use warp_editor::multiline::{AnyMultilineString, LF, MultilineString};
 use warp_editor::render::model::{
     AutoScrollMode, BlockItem, BlockSpacings, BrokenLinkStyle, CheckBoxStyle, ColumnUnit,
-    Decoration, HorizontalRuleStyle, InlineCodeStyle, LineCount, LineDecoration, ParagraphStyles,
-    RenderEvent, RenderLineLocation, RenderState, RichTextStyles, StyleUpdateAction, TableStyle,
-    UpdateDecorationAfterLayout, WidthSetting,
+    Decoration, DecorationLayer as TextDecorationLayer, HorizontalRuleStyle, InlineCodeStyle,
+    LineCount, LineDecoration, ParagraphStyles, RenderEvent, RenderLineLocation, RenderState,
+    RichTextStyles, StyleUpdateAction, TableStyle, UpdateDecorationAfterLayout, WidthSetting,
 };
 use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
+use warp_util::file_type::is_markdown_file;
 use warp_util::standardized_path::StandardizedPath;
+use warpui::r#async::Timer;
 use warpui::elements::{
     AnchorPair, OffsetPositioning, OffsetType, PositionedElementOffsetBounds, PositioningAxis,
     XAxisAnchor, YAxisAnchor,
@@ -68,13 +76,17 @@ use super::super::DiffResult;
 use super::comments::{EditorCommentsModel, PendingComment, PendingCommentEvent};
 use super::diff::{
     DiffModel, DiffModelEvent, DiffStatus, RenderableDiffHunk, add_inline_overlay_color,
+    add_overlay_color, remove_inline_overlay_color, remove_overlay_color,
 };
+use crate::code::split_diff::{SplitSide, filler_color, split_sides};
 use super::line::EditorLineLocation;
 use crate::appearance::Appearance;
 use crate::code::editor::line_iterator::LineIterator;
+use crate::code::editor::occurrences::{word_at, word_occurrences};
 use crate::code_review::comments::{CommentId, CommentOrigin, LineDiffContent};
 use crate::editor::InteractionState;
 use crate::notebooks::editor::model::word_unit;
+use crate::settings::CodeSettings;
 use crate::themes::theme::AnsiColorIdentifier;
 use crate::util::link_detection::get_word_range_at_offset;
 
@@ -119,6 +131,20 @@ pub enum DiffNavigationState {
     /// All diff hunks are expanded and one specific hunk is focused
     Focused(usize),
 }
+
+/// Which side of a split diff an editor shows, in place of inline diffs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SplitPane {
+    /// The live buffer, marked from its own diff.
+    Live,
+    /// The diff base, marked as given.
+    Base(SplitSide),
+}
+
+const DIFF_DEBOUNCE: Duration = Duration::from_millis(50);
+/// Occurrence highlighting scans the whole buffer whenever the word under the cursor changes, so
+/// very large files skip it. Roughly the size above which syntax highlighting is skipped too.
+const MAX_OCCURRENCE_SEARCH_CHARS: usize = 2_000_000;
 
 enum IndentMode {
     NewlineAbove,
@@ -201,6 +227,7 @@ pub enum CodeEditorModelEvent {
     SyntaxHighlightingUpdated,
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     SelectionChanged,
     UnifiedDiffComputed(Rc<DiffResult>),
@@ -267,7 +294,7 @@ impl DelayRendering {
         });
 
         // Refresh the diff state now that the pending render state has been flushed.
-        if model.diff_nav_is_active() {
+        if model.shows_diff_layers() {
             model.refresh_diff_state(ctx);
         }
 
@@ -294,6 +321,7 @@ pub struct CodeEditorModel {
     hidden_lines: ModelHandle<HiddenLinesModel>,
     /// The current state of diff navigation (collapsed, expanded, or focused on a specific hunk)
     diff_navigation_state: DiffNavigationState,
+    split_pane: Option<SplitPane>,
     interaction_state: InteractionState,
     /// Only applies to scenarios where current line highlighting is possible.
     /// For example, current line highlighting will always be disabled during diff navigation.
@@ -314,6 +342,24 @@ pub struct CodeEditorModel {
     lazy_layout_initialized: bool,
     /// Whether syntax parsing should be bootstrapped from the latest full buffer content.
     pending_syntax_tree_bootstrap: bool,
+    /// Version produced by the last whole-buffer replacement, whose layout stays async.
+    replaced_version: Option<BufferVersion>,
+    is_markdown: bool,
+    /// Keeps TUI char-cell layout unwrapped regardless of the soft wrap setting.
+    soft_wrap_blocked: bool,
+    /// Pending debounced diff recompute.
+    diff_debounce: Option<AbortHandle>,
+    /// What the occurrence highlights were last found for.
+    occurrence_query: Option<OccurrenceQuery>,
+}
+
+/// A cursor move that lands on the same word in the same buffer version gives the same
+/// highlights, so the whole-buffer search is skipped.
+#[derive(Debug, PartialEq)]
+struct OccurrenceQuery {
+    version: BufferVersion,
+    word: String,
+    fill: Fill,
 }
 
 impl CodeEditorModel {
@@ -368,7 +414,7 @@ impl CodeEditorModel {
     pub fn new_tui(terminal_width: u16, ctx: &mut ModelContext<Self>) -> Self {
         let content = ctx.add_model(|_| Buffer::new(Box::new(|_, _| IndentBehavior::Ignore)));
 
-        Self::from_content(
+        let mut model = Self::from_content(
             content,
             false, // show_current_line_highlights: no GPU rendering in TUI
             false, // lazy_layout_enabled: no lazy layout in TUI
@@ -387,7 +433,9 @@ impl CodeEditorModel {
                     )
                 })
             },
-        )
+        );
+        model.soft_wrap_blocked = true;
+        model
     }
 
     /// Shared construction for [`Self::new`] and [`Self::new_tui`]. The two modes
@@ -420,6 +468,14 @@ impl CodeEditorModel {
         let buffer_handle = content.downgrade();
         let syntax_tree =
             ctx.add_model(|_ctx| SyntaxTreeState::new(buffer_handle, buffer_version, color_map));
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.update_cursor_highlights(ctx);
+            me.apply_soft_wrap(ctx);
+        });
+        // The highlight colours come from the theme.
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
+            me.update_cursor_highlights(ctx);
+        });
         ctx.subscribe_to_model(&syntax_tree, |me, _, event, ctx| {
             me.handle_syntax_tree_model_event(event, ctx);
         });
@@ -461,6 +517,7 @@ impl CodeEditorModel {
             comments,
             hidden_lines,
             diff_navigation_state: DiffNavigationState::Collapsed,
+            split_pane: None,
             interaction_state: InteractionState::Editable,
             show_current_line_highlights,
             delay_rendering: None,
@@ -471,6 +528,11 @@ impl CodeEditorModel {
             lazy_layout_enabled,
             lazy_layout_initialized,
             pending_syntax_tree_bootstrap: false,
+            replaced_version: None,
+            is_markdown: false,
+            soft_wrap_blocked: false,
+            diff_debounce: None,
+            occurrence_query: None,
         }
     }
 
@@ -599,7 +661,13 @@ impl CodeEditorModel {
             RenderEvent::LayoutUpdated => {
                 ctx.emit(CodeEditorModelEvent::LayoutInvalidated);
             }
-            RenderEvent::NeedsResize => {}
+            // ponytail: relays out on every width change while wrapping; debounce like notebooks
+            // if resizing large wrapped files stutters.
+            RenderEvent::NeedsResize => {
+                if self.render_state.as_ref(ctx).wraps_to_viewport() {
+                    self.rebuild_layout_and_refresh_diff(ctx);
+                }
+            }
         }
     }
 
@@ -617,6 +685,31 @@ impl CodeEditorModel {
             buffer_version,
         )));
     }
+    /// Recomputes the diff after typing pauses for `DIFF_DEBOUNCE`, or immediately when rendering
+    /// waits on the diff.
+    fn schedule_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        if let Some(handle) = self.diff_debounce.take() {
+            handle.abort();
+        }
+        if cfg!(test) || self.delay_rendering.is_some() {
+            self.compute_diff(buffer_version, ctx);
+            return;
+        }
+        let handle = ctx.spawn(async { Timer::after(DIFF_DEBOUNCE).await }, |me, _, ctx| {
+            me.diff_debounce = None;
+            let buffer_version = me.buffer_version(ctx);
+            me.compute_diff(buffer_version, ctx);
+        });
+        self.diff_debounce = Some(handle.abort_handle());
+    }
+
+    fn compute_diff(&mut self, buffer_version: BufferVersion, ctx: &mut ModelContext<Self>) {
+        let content = self.content().as_ref(ctx).text();
+        self.diff.update(ctx, move |diff, ctx| {
+            diff.compute_diff(content, buffer_version, ctx)
+        });
+    }
+
     /// Requests hidden-line recalculation after a diff reaches `buffer_version`.
     fn request_hidden_lines_recalculation_after_diff(&mut self, buffer_version: BufferVersion) {
         self.recalculate_hidden_lines_after_diff = Some(
@@ -629,6 +722,11 @@ impl CodeEditorModel {
 
     /// We need to set the diff model base to the normalized version of the text. This is because the internal text
     /// representation of the content used for syntax tree highlighting and text rendering uses standard LF.
+    pub fn set_index(&mut self, index: Option<&str>, ctx: &mut ModelContext<Self>) {
+        let index = index.map(MultilineString::<LF>::apply);
+        self.diff.update(ctx, |diff, _ctx| diff.set_index(index));
+    }
+
     pub fn set_base(&mut self, base: &str, recompute_diff: bool, ctx: &mut ModelContext<Self>) {
         let normalized_text = MultilineString::<LF>::apply(base);
         self.diff
@@ -703,6 +801,11 @@ impl CodeEditorModel {
     /// are collapsed.
     pub fn diff_nav_is_active(&self) -> bool {
         !matches!(self.diff_navigation_state, DiffNavigationState::Collapsed)
+    }
+
+    /// Whether diff blocks and decorations are drawn, and so must be redrawn after layout changes.
+    fn shows_diff_layers(&self) -> bool {
+        self.diff_nav_is_active() || self.split_pane.is_some()
     }
 
     /// Allows programmatic selection updates
@@ -857,14 +960,27 @@ impl CodeEditorModel {
             return;
         };
 
+        // TODO(CLD-558).
+        let buffer = self.buffer().as_ref(ctx);
+        let start = Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
+        let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
+
+        // Undo restores the cursor from before this edit and scrolls to it, so put the cursor on
+        // the change first to keep an undo where the change is.
+        self.selection.update(ctx, |selection, ctx| {
+            selection.update_selection(
+                BufferSelectAction::AddCursorAt {
+                    offset: start,
+                    clear_selections: true,
+                },
+                AutoScrollBehavior::None,
+                ctx,
+            );
+        });
+
         let selection_model = self.selection_model.clone();
         self.update_content(
             |mut content, ctx| {
-                // TODO(CLD-558).
-                let buffer = content.buffer();
-                let start =
-                    Point::new(replace_range.start as u32 + 1, 0).to_buffer_char_offset(buffer);
-                let end = Point::new(replace_range.end as u32 + 1, 0).to_buffer_char_offset(buffer);
                 let edit = Vec1::new((text, start..end));
                 content.apply_edit(
                     BufferEditAction::InsertAtCharOffsetRanges { edits: &edit },
@@ -1141,6 +1257,10 @@ impl CodeEditorModel {
     /// decorations for the diffs in the editor. The [`super::element::EditorWrapper`] may still
     /// display indicators for collapsed diff hunks in its `GutterElement`.
     fn refresh_diff_state(&self, ctx: &mut ModelContext<Self>) {
+        if let Some(pane) = &self.split_pane {
+            self.refresh_split_pane(pane, ctx);
+            return;
+        }
         let mut all_diffs_removed_lines = Vec::new();
         let mut all_diffs_line_decorations = Vec::new();
         let mut all_diffs_text_decorations = Vec::new();
@@ -1270,6 +1390,90 @@ impl CodeEditorModel {
         });
     }
 
+    /// Shows this editor as one side of a split diff, or back as a plain editor with `None`.
+    pub fn set_split_pane(&mut self, pane: Option<SplitPane>, ctx: &mut ModelContext<Self>) {
+        self.split_pane = pane;
+        if self.delay_rendering.is_none() {
+            self.refresh_diff_state(ctx);
+        }
+        self.apply_soft_wrap(ctx);
+    }
+
+    /// The sign a split diff side shows beside its changed lines, with those lines.
+    pub fn split_change_marks(&self, ctx: &AppContext) -> Option<(&'static str, Vec<Range<usize>>)> {
+        match self.split_pane.as_ref()? {
+            SplitPane::Live => Some((
+                "+",
+                self.diff.as_ref(ctx).added_or_changed_lines().collect(),
+            )),
+            SplitPane::Base(side) => Some(("-", side.changed.clone())),
+        }
+    }
+
+    /// Marks the changed lines and words of a split diff side and pads it with filler rows.
+    fn refresh_split_pane(&self, pane: &SplitPane, ctx: &mut ModelContext<Self>) {
+        let appearance = Appearance::as_ref(ctx);
+        let filler = filler_color(appearance);
+        let (side, line_color, word_color) = match pane {
+            SplitPane::Live => (
+                split_sides(&self.diff.as_ref(ctx).diff_status().side_by_side_hunks()).1,
+                add_overlay_color(appearance),
+                add_inline_overlay_color(appearance),
+            ),
+            SplitPane::Base(side) => (
+                side.clone(),
+                remove_overlay_color(appearance),
+                remove_inline_overlay_color(appearance),
+            ),
+        };
+        let buffer = self.content.as_ref(ctx);
+        let lines = side
+            .changed
+            .iter()
+            .map(|range| LineDecoration {
+                start: LineCount::from(range.start),
+                end: LineCount::from(range.end),
+                overlay: line_color.into(),
+            })
+            .collect_vec();
+        // Same offsets as the inline highlights in `refresh_diff_state`.
+        let words = side
+            .words
+            .iter()
+            .map(|(row, word)| {
+                let row_start = Point::new((row + 1) as u32, 0).to_buffer_char_offset(buffer);
+                Decoration {
+                    start: row_start + word.start - 1,
+                    end: row_start + word.end - 1,
+                    background: Some(Fill::Solid(word_color)),
+                    dashed_underline: None,
+                }
+            })
+            .collect_vec();
+        let fillers = side
+            .fillers
+            .iter()
+            .flat_map(|(line, count)| {
+                std::iter::repeat_n(
+                    TemporaryBlock {
+                        content: "\n".to_string(),
+                        insert_before: LineCount::from(*line),
+                        line_decoration: Some(filler.into()),
+                        inline_text_decorations: Vec::new(),
+                    },
+                    *count,
+                )
+            })
+            .collect_vec();
+        self.render_state.update(ctx, |render_state, _| {
+            render_state.add_temporary_blocks(fillers);
+            render_state.set_decorations_after_layout(UpdateDecorationAfterLayout::LineAndText {
+                line: lines,
+                text: words,
+            });
+        });
+    }
+
     /// Returns `true` if the diff navigation was toggled on. Returns `false` if the diff navigation
     /// toggled off.
     pub fn toggle_diff_nav(
@@ -1329,6 +1533,26 @@ impl CodeEditorModel {
         if let Some(language) = language {
             self.set_language(language, ctx);
         }
+        self.is_markdown = is_markdown_file(path);
+        self.apply_soft_wrap(ctx);
+    }
+
+    /// Side by side diff panes stay unwrapped: their filler rows assume one row per line.
+    fn apply_soft_wrap(&mut self, ctx: &mut ModelContext<Self>) {
+        let wrap = !self.soft_wrap_blocked
+            && self.split_pane.is_none()
+            && CodeSettings::as_ref(ctx).soft_wrap.wraps(self.is_markdown);
+        let setting = if wrap {
+            WidthSetting::FitViewport
+        } else {
+            WidthSetting::InfiniteWidth
+        };
+        let changed = self.render_state.update(ctx, |render_state, _| {
+            render_state.set_width_setting(setting)
+        });
+        if changed {
+            self.rebuild_layout_and_refresh_diff(ctx);
+        }
     }
 
     pub fn set_language_with_name(&mut self, name: &str, ctx: &mut ModelContext<Self>) {
@@ -1385,7 +1609,7 @@ impl CodeEditorModel {
                 render_state.add_pending_edit(delta, buffer_version);
             });
 
-            if self.diff_nav_is_active() {
+            if self.shows_diff_layers() {
                 self.refresh_diff_state(ctx);
             }
         }
@@ -1395,41 +1619,43 @@ impl CodeEditorModel {
     /// at the right lines after the rebuild. This should be used over the default implementation of rebuild_layout.
     fn rebuild_layout_and_refresh_diff(&self, ctx: &mut ModelContext<Self>) {
         self.rebuild_layout(ctx);
-        if self.diff_nav_is_active() {
+        if self.shows_diff_layers() {
             self.refresh_diff_state(ctx);
         }
     }
 
-    fn syntax_highlighting_color_map(ctx: &mut ModelContext<Self>) -> ColorMap {
+    pub fn syntax_highlighting_color_map(ctx: &AppContext) -> ColorMap {
         let appearance = Appearance::as_ref(ctx);
-        let terminal_color = appearance.theme().terminal_colors().normal;
+        if let Some(syntax) = appearance.theme().syntax() {
+            return ColorMap {
+                keyword_color: syntax.keyword,
+                function_color: syntax.function,
+                string_color: syntax.string,
+                type_color: syntax.type_,
+                number_color: syntax.number,
+                comment_color: syntax.comment,
+                property_color: syntax.property,
+                tag_color: syntax.tag,
+                punctuation_color: syntax.punctuation,
+                variable_color: Some(syntax.variable),
+            };
+        }
+        let colors = appearance.theme().terminal_colors();
+        let normal = colors.normal;
+        let bright = colors.bright;
 
-        // TODO: This mapping is not finalized. We still need to double check with design.
+        // The bright slots hold the syntax palette; the normal slots the semantic one.
         ColorMap {
-            keyword_color: AnsiColorIdentifier::Magenta
-                .to_ansi_color(&terminal_color)
-                .into(),
-            function_color: AnsiColorIdentifier::Blue
-                .to_ansi_color(&terminal_color)
-                .into(),
-            string_color: AnsiColorIdentifier::Green
-                .to_ansi_color(&terminal_color)
-                .into(),
-            type_color: AnsiColorIdentifier::Red
-                .to_ansi_color(&terminal_color)
-                .into(),
-            number_color: AnsiColorIdentifier::Green
-                .to_ansi_color(&terminal_color)
-                .into(),
-            comment_color: AnsiColorIdentifier::Yellow
-                .to_ansi_color(&terminal_color)
-                .into(),
-            property_color: AnsiColorIdentifier::Cyan
-                .to_ansi_color(&terminal_color)
-                .into(),
-            tag_color: AnsiColorIdentifier::Red
-                .to_ansi_color(&terminal_color)
-                .into(),
+            keyword_color: AnsiColorIdentifier::Magenta.to_ansi_color(&bright).into(),
+            function_color: AnsiColorIdentifier::Green.to_ansi_color(&bright).into(),
+            string_color: AnsiColorIdentifier::Yellow.to_ansi_color(&bright).into(),
+            type_color: AnsiColorIdentifier::Cyan.to_ansi_color(&normal).into(),
+            number_color: AnsiColorIdentifier::Yellow.to_ansi_color(&normal).into(),
+            comment_color: AnsiColorIdentifier::Black.to_ansi_color(&bright).into(),
+            property_color: AnsiColorIdentifier::Blue.to_ansi_color(&normal).into(),
+            tag_color: AnsiColorIdentifier::Red.to_ansi_color(&normal).into(),
+            punctuation_color: AnsiColorIdentifier::Black.to_ansi_color(&bright).into(),
+            variable_color: None,
         }
     }
 
@@ -1511,7 +1737,7 @@ impl CodeEditorModel {
 
                 // Do not refresh diff state if there is an active delayed rendering. We should wait until the delayed rendering
                 // is flushed so we could insert temporary blocks based on the accurate line ranges.
-                if self.delay_rendering.is_none() && self.diff_nav_is_active() {
+                if self.delay_rendering.is_none() && self.shows_diff_layers() {
                     self.refresh_diff_state(ctx);
                 }
 
@@ -1572,6 +1798,8 @@ impl CodeEditorModel {
                     let delay_rendering = self.delay_rendering.take().expect("Checked above");
                     delay_rendering.flush_render(self, ctx);
                 }
+                // A new tree can change which brackets pair up.
+                self.update_bracket_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SyntaxHighlightingUpdated);
             }
         }
@@ -1587,7 +1815,6 @@ impl CodeEditorModel {
                 selection_model_id,
             } => {
                 let buffer = self.content().as_ref(ctx);
-                let content = buffer.text();
                 if self.should_defer_syntax_tree_parsing() {
                     self.pending_syntax_tree_bootstrap = true;
                 } else {
@@ -1636,16 +1863,17 @@ impl CodeEditorModel {
                     }
                 }
 
-                self.diff.update(ctx, move |diff, ctx| {
-                    diff.compute_diff(content, *buffer_version, ctx)
-                });
+                if self.diff.as_ref(ctx).base().is_some() {
+                    self.schedule_diff(*buffer_version, ctx);
+                }
 
                 // If we are delaying rendering, push these updates to the delay rendering state. Otherwise, flush them to diff and rendering model.
                 if let Some(delay_rendering) = &mut self.delay_rendering {
                     delay_rendering.edits.push((delta.clone(), *buffer_version));
                     delay_rendering.should_autoscroll = *should_autoscroll;
                 } else {
-                    self.render_state.update(ctx, move |render_state, _| {
+                    let lay_out_now = self.replaced_version != Some(*buffer_version);
+                    self.render_state.update(ctx, move |render_state, ctx| {
                         render_state.add_pending_edit(delta.clone(), *buffer_version);
                         match should_autoscroll {
                             ShouldAutoscroll::Yes => render_state.request_autoscroll(),
@@ -1654,12 +1882,19 @@ impl CodeEditorModel {
                             }
                             ShouldAutoscroll::No => (),
                         }
+                        if lay_out_now {
+                            render_state.flush_small_layouts(ctx);
+                        }
                     });
                 }
 
-                ctx.emit(CodeEditorModelEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorModelEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: delta.precise_deltas.clone().into(),
+                });
             }
             BufferEvent::ContentReplaced { buffer_version } => {
+                self.replaced_version = Some(*buffer_version);
                 // Skip delay rendering for test environments. They expect rendering to happen synchronously
                 if cfg!(test) {
                     return;
@@ -1726,7 +1961,7 @@ impl CodeEditorModel {
                     self.set_interaction_state(InteractionState::Editable, ctx);
                 }
 
-                self.render_state.update(ctx, move |render_state, _| {
+                self.render_state.update(ctx, move |render_state, ctx| {
                     render_state.update_selection(selections, *buffer_version);
                     match should_autoscroll {
                         AutoScrollBehavior::Selection => render_state.request_autoscroll(),
@@ -1735,14 +1970,121 @@ impl CodeEditorModel {
                         }
                         AutoScrollBehavior::None => (),
                     }
+                    render_state.flush_small_layouts(ctx);
                 });
 
                 self.update_cursor_line_highlights(ctx);
+                self.update_cursor_highlights(ctx);
                 ctx.emit(CodeEditorModelEvent::SelectionChanged);
             }
             // Handled by selection model.
             BufferEvent::AnchorUpdated { .. } => (),
         }
+    }
+
+    /// The bracket pair next to the cursor, when there is a single cursor.
+    fn matching_bracket(&self, ctx: &AppContext) -> Option<BracketPair<CharOffset>> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        if !selection_model.all_single_cursors() {
+            return None;
+        }
+        self.syntax_tree
+            .as_ref(ctx)
+            .matching_bracket(selection_model.first_selection_head(), ctx)
+    }
+
+    /// The bracket and word highlights that follow the cursor.
+    fn update_cursor_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        self.update_bracket_highlights(ctx);
+        self.update_occurrence_highlights(ctx);
+    }
+
+    fn update_bracket_highlights(&self, ctx: &mut ModelContext<Self>) {
+        let enabled = *CodeSettings::as_ref(ctx).highlight_matching_brackets;
+        let decorations: Vec<_> = enabled
+            .then(|| self.matching_bracket(ctx))
+            .flatten()
+            .map(|pair| {
+                let fill = internal_colors::fg_overlay_3(Appearance::as_ref(ctx).theme());
+                [pair.open, pair.close]
+                    .into_iter()
+                    .map(|range| Decoration::over_buffer_range(range).with_background(fill))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(TextDecorationLayer::Brackets, decorations, ctx);
+        });
+    }
+
+    /// 0-based line ranges of the functions, classes and similar blocks around `line`, outermost
+    /// first.
+    pub fn enclosing_scopes(&self, line: usize, ctx: &AppContext) -> Vec<RangeInclusive<usize>> {
+        self.syntax_tree.as_ref(ctx).enclosing_scopes(line)
+    }
+
+    /// Highlights the other places the word under the cursor appears.
+    fn update_occurrence_highlights(&mut self, ctx: &mut ModelContext<Self>) {
+        let query = self.occurrence_query_at_cursor(ctx);
+        if query == self.occurrence_query {
+            return;
+        }
+        let decorations: Vec<_> = query
+            .as_ref()
+            .map(|query| {
+                let text = self.content().as_ref(ctx).text();
+                word_occurrences(text.as_str(), &query.word)
+                    .into_iter()
+                    .map(|range| Decoration::over_text(range).with_background(query.fill))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.occurrence_query = query;
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(TextDecorationLayer::Occurrences, decorations, ctx);
+        });
+    }
+
+    /// The word to highlight, read from the characters around the cursor, or `None` when
+    /// highlighting is off or doesn't apply.
+    fn occurrence_query_at_cursor(&self, ctx: &AppContext) -> Option<OccurrenceQuery> {
+        let selection_model = self.selection_model.as_ref(ctx);
+        let buffer = self.content().as_ref(ctx);
+        if !*CodeSettings::as_ref(ctx).highlight_occurrences
+            || !selection_model.all_single_cursors()
+            || buffer.max_charoffset().as_usize() > MAX_OCCURRENCE_SEARCH_CHARS
+        {
+            return None;
+        }
+        let char_at = |index| buffer.char_at(text_index::to_offset(index));
+        let cursor = text_index::from_offset(selection_model.first_selection_head());
+        let range = word_at(cursor, char_at)?;
+        Some(OccurrenceQuery {
+            version: buffer.buffer_version(),
+            word: range.filter_map(char_at).collect(),
+            fill: internal_colors::fg_overlay_2(Appearance::as_ref(ctx).theme()),
+        })
+    }
+
+    /// Moves the cursor to the other bracket of the pair it's next to.
+    pub fn go_to_matching_bracket(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(pair) = self.matching_bracket(ctx) else {
+            return;
+        };
+        let head = self.selection_model.as_ref(ctx).first_selection_head();
+        let target = if head == pair.close.start || head == pair.close.end {
+            pair.open.start
+        } else {
+            pair.close.start
+        };
+        self.vim_set_selections(
+            vec1![SelectionOffsets {
+                head: target,
+                tail: target,
+            }],
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
     }
 
     /// Update the line highlights for the current cursor positions.
@@ -2760,6 +3102,25 @@ impl CodeEditorModel {
         keep_selection: bool,
         ctx: &mut ModelContext<Self>,
     ) {
+        self.vim_move_vertical_by_offset_with_autoscroll(
+            count,
+            direction,
+            keep_selection,
+            AutoScrollBehavior::Selection,
+            ctx,
+        );
+    }
+
+    /// Like [`Self::vim_move_vertical_by_offset`], with the caller choosing whether the viewport
+    /// follows the cursor; a half-page scroll moves the viewport itself and must not.
+    pub fn vim_move_vertical_by_offset_with_autoscroll(
+        &mut self,
+        count: u32,
+        direction: TextDirection,
+        keep_selection: bool,
+        autoscroll: AutoScrollBehavior,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let buffer = self.content().as_ref(ctx);
         let selection_model = self.selection_model.as_ref(ctx);
         let current_selections = selection_model.selection_offsets();
@@ -2809,7 +3170,7 @@ impl CodeEditorModel {
             .collect();
 
         if let Ok(new_selections) = Vec1::try_from_vec(new_selections_vec) {
-            self.vim_set_selections(new_selections, AutoScrollBehavior::Selection, ctx);
+            self.vim_set_selections(new_selections, autoscroll, ctx);
 
             // Update goal_xs to the desired columns (stored as ColumnUnit::Pixels for
             // consistency with the GUI SelectionModel pixel path)

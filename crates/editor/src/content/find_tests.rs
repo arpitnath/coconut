@@ -31,6 +31,7 @@ fn test_search_inline_styles() {
                     query: "t w",
                     case_sensitive: true,
                     regex: false,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -56,6 +57,7 @@ fn test_search_across_link() {
                     query: r"visit[\w\s]+site",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -81,6 +83,7 @@ fn test_search_longest_match() {
                     query: r"git\s+[\w\-]+",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -106,6 +109,7 @@ fn test_end_of_buffer() {
                     query: r"[a-z]c",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -118,6 +122,7 @@ fn test_end_of_buffer() {
                     query: r"c$",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -130,6 +135,7 @@ fn test_end_of_buffer() {
                     query: r"c\b",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -228,6 +234,7 @@ fn test_word_boundaries() {
                     query: r"a\b",
                     case_sensitive: false,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -253,6 +260,7 @@ fn test_no_match_across_block_items() {
                 &SearchConfig {
                     query: "word",
                     regex: false,
+                    whole_word: false,
                     case_sensitive: true,
                     skip_hidden: false,
                     hidden_ranges: None,
@@ -266,6 +274,7 @@ fn test_no_match_across_block_items() {
                     query: r"word.*word",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -301,6 +310,7 @@ fn test_block_boundaries_as_whitespace() {
                     query: r"nee\ndle",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -314,6 +324,7 @@ fn test_block_boundaries_as_whitespace() {
                     query: r"nee.dle",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -324,6 +335,7 @@ fn test_block_boundaries_as_whitespace() {
                     query: r"(?s)nee.dle",
                     case_sensitive: true,
                     regex: true,
+                    whole_word: false,
                     skip_hidden: false,
                     hidden_ranges: None,
                 },
@@ -398,6 +410,7 @@ fn test_skip_hidden_content() {
         query: "word",
         case_sensitive: true,
         regex: false,
+        whole_word: false,
         skip_hidden: false,
         hidden_ranges: Some(&range_set),
     })
@@ -410,6 +423,7 @@ fn test_skip_hidden_content() {
         query: "word",
         case_sensitive: true,
         regex: false,
+        whole_word: false,
         skip_hidden: true,
         hidden_ranges: Some(&range_set),
     })
@@ -433,6 +447,7 @@ fn test_cooperative_search() {
         query: "a",
         case_sensitive: true,
         regex: false,
+        whole_word: false,
         skip_hidden: false,
         hidden_ranges: None,
     })
@@ -520,4 +535,47 @@ impl PartialEq<(Match, String)> for ExpectedMatch<'_> {
             && self.end == other_offsets.end
             && self.match_text == other_text
     }
+}
+
+#[test]
+fn test_whole_word_pattern() {
+    let pattern = |query, regex| {
+        SearchConfig::new(query)
+            .with_regex(regex)
+            .with_whole_word(true)
+            .pattern()
+            .into_owned()
+    };
+    assert_eq!(pattern("foo", false), r"(?-u:\b)(?:foo)(?-u:\b)");
+    assert_eq!(pattern("foo(", false), r"(?-u:\b)(?:foo\()");
+    assert_eq!(pattern(".x", false), r"(?:\.x)(?-u:\b)");
+    assert_eq!(pattern("a|b", true), r"(?-u:\b)(?:a|b)(?-u:\b)");
+    assert_eq!(SearchConfig::new("foo").pattern(), "foo");
+}
+
+#[test]
+fn test_search_whole_word() {
+    App::test((), |mut app| async move {
+        let (buffer, _selection) = Buffer::mock_from_markdown(
+            "foo food foo_bar barfoo foo(1) foo",
+            None,
+            Box::new(|_, _| IndentBehavior::Ignore),
+            &mut app,
+        );
+
+        buffer.read(&app, |buffer, _| {
+            let matches = |query| {
+                let config = SearchConfig::new(query).with_whole_word(true);
+                Engine::new(&config)
+                    .expect("Could not compile search")
+                    .find_blocking(&buffer.content, CharOffset::zero())
+                    .expect("Could not run search")
+                    .into_iter()
+                    .map(|m| buffer.text_in_range(m.start..m.end).into_string())
+                    .collect_vec()
+            };
+            assert_eq!(matches("foo"), vec!["foo", "foo", "foo"]);
+            assert_eq!(matches("foo("), vec!["foo("]);
+        });
+    });
 }

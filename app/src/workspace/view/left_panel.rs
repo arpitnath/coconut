@@ -1,49 +1,38 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use warp_core::send_telemetry_from_ctx;
 use warp_core::ui::Icon;
 use warp_core::ui::theme::color::internal_colors;
 use warp_errors::report_error;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{
-    Align, ChildView, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Empty,
+    Border, ChildView, ConstrainedBox, Container, CrossAxisAlignment, DragBarSide, Element, Empty,
     Flex, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Resizable,
-    ResizableStateHandle, Shrinkable, resizable_state_handle,
+    ResizableStateHandle, Shrinkable, Text, resizable_state_handle,
 };
-use warpui::fonts::Weight;
 use warpui::platform::Cursor;
-use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, Entity, FocusContext, ModelHandle, SingletonEntity, TypedActionView, View,
     ViewContext, ViewHandle, WeakViewHandle,
 };
 
-use crate::TelemetryEvent;
-use crate::ai::agent::conversation::AIConversationId;
-use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::appearance::Appearance;
-use crate::auth::AuthStateProvider;
 use crate::code::buffer_location::LocalOrRemotePath;
 #[cfg(feature = "local_fs")]
 use crate::code::file_tree::FileTreeEvent;
 use crate::code::file_tree::FileTreeView;
+#[cfg(feature = "local_fs")]
+use crate::code::changes_view::{ChangesEvent, ChangesView};
+use crate::code::editor_management::DiffKind;
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
-use crate::drive::panel::{
-    DrivePanel, DrivePanelEvent, MAX_SIDEBAR_WIDTH_RATIO, MIN_SIDEBAR_WIDTH,
-};
-use crate::drive::settings::WarpDriveSettings;
 use crate::pane_group::pane::view::header::PANE_HEADER_HEIGHT;
 use crate::pane_group::pane::view::header::components::HEADER_EDGE_PADDING;
 use crate::pane_group::working_directories::WorkingDirectory;
 use crate::pane_group::{
     PaneGroup, WorkingDirectoriesEvent, WorkingDirectoriesModel, {self},
 };
-#[cfg(feature = "local_fs")]
-use crate::server::telemetry::CodePanelsFileOpenEntrypoint;
-use crate::server::telemetry::{FileTreeSource, WarpDriveSource};
-use crate::settings::AISettings;
+use crate::projects::ProjectsModel;
 use crate::settings_view::keybindings::{KeybindingChangedEvent, KeybindingChangedNotifier};
 use crate::terminal::resizable_data::{ModalType, ResizableData};
 use crate::ui_components::buttons::{icon_button, icon_button_with_color};
@@ -57,100 +46,57 @@ use crate::util::openable_file_type::{
     EditorLayout, is_markdown_file, resolve_file_target_with_editor_choice,
 };
 use crate::workspace::WorkspaceAction;
-use crate::workspace::view::conversation_list::view::{
-    ConversationListView, Event as ConversationListViewEvent,
-};
 use crate::workspace::view::global_search::view::{
     Event as GlobalSearchViewEvent, GlobalSearchEntryFocus, GlobalSearchView,
 };
 use crate::workspace::view::{
-    LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME, LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME,
-    LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME, LEFT_PANEL_WARP_DRIVE_BINDING_NAME,
-    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
-    TOGGLE_PROJECT_EXPLORER_BINDING_NAME, TOGGLE_WARP_DRIVE_BINDING_NAME,
+    LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME, LEFT_PANEL_PROJECT_EXPLORER_BINDING_NAME,
+    OPEN_GLOBAL_SEARCH_BINDING_NAME, TOGGLE_PROJECT_EXPLORER_BINDING_NAME,
 };
-use crate::workspaces::user_workspaces::UserWorkspaces;
+
+pub(crate) const MIN_SIDEBAR_WIDTH: f32 = 250.;
+pub(crate) const MAX_SIDEBAR_WIDTH_RATIO: f32 = 0.75;
 
 #[derive(Default)]
 struct MouseStateHandles {
     project_explorer_button: MouseStateHandle,
-    conversation_list_view_button: MouseStateHandle,
     global_search_button: MouseStateHandle,
-    warp_drive_button: MouseStateHandle,
-    sign_in_button: MouseStateHandle,
+    changes_button: MouseStateHandle,
 }
 
 #[derive(Clone, Debug)]
 pub enum LeftPanelAction {
     ProjectExplorer,
+    Changes,
     GlobalSearch { entry_focus: GlobalSearchEntryFocus },
-    WarpDrive,
-    ConversationListView,
-    SignIn,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToolPanelAvailability {
-    Available,
-    RequiresAccount,
-    RequiresAi,
-}
-
-impl ToolPanelView {
-    fn availability(self, app: &AppContext) -> ToolPanelAvailability {
-        match self {
-            ToolPanelView::ProjectExplorer | ToolPanelView::GlobalSearch { .. } => {
-                ToolPanelAvailability::Available
-            }
-            ToolPanelView::WarpDrive => {
-                if WarpDriveSettings::is_warp_drive_available(app) {
-                    ToolPanelAvailability::Available
-                } else {
-                    ToolPanelAvailability::RequiresAccount
-                }
-            }
-            ToolPanelView::ConversationListView => {
-                if AuthStateProvider::as_ref(app)
-                    .get()
-                    .is_anonymous_or_logged_out()
-                {
-                    ToolPanelAvailability::RequiresAccount
-                } else if AISettings::as_ref(app).is_conversation_history_available(app) {
-                    ToolPanelAvailability::Available
-                } else {
-                    ToolPanelAvailability::RequiresAi
-                }
-            }
-        }
-    }
 }
 
 #[allow(clippy::large_enum_variant)]
 pub enum LeftPanelEvent {
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     FileTree(pane_group::Event),
-    WarpDrive(DrivePanelEvent),
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     OpenFileWithTarget {
         location: LocalOrRemotePath,
         target: FileTarget,
         line_col: Option<LineAndColumnArg>,
     },
-    NewConversationInNewTab,
-    ShowDeleteConfirmationDialog {
-        conversation_id: AIConversationId,
-        conversation_title: String,
-        terminal_view_id: Option<warpui::EntityId>,
+    #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
+    OpenDiff {
+        path: std::path::PathBuf,
+        kind: DiffKind,
+        layout: EditorLayout,
     },
-    SignInRequested,
+    /// Show global search results in the Editor view.
+    #[cfg(not(target_family = "wasm"))]
+    ShowSearchResults(ViewHandle<crate::code::multi_buffer::MultiBufferView>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolPanelView {
     ProjectExplorer,
+    Changes,
     GlobalSearch { entry_focus: GlobalSearchEntryFocus },
-    WarpDrive,
-    ConversationListView,
 }
 
 /// Encapsulates the active view state to enforce that all mutations go through
@@ -177,18 +123,9 @@ mod active_view_state {
         new_view: ToolPanelView,
         ctx: &mut ViewContext<super::LeftPanelView>,
     ) {
-        let previous = left_panel.active_view.0;
         left_panel.active_view.0 = new_view;
         left_panel.update_button_active_states();
         ctx.notify();
-
-        let was_conversation_list_open = previous == ToolPanelView::ConversationListView;
-        let is_conversation_list_open = new_view == ToolPanelView::ConversationListView;
-        if was_conversation_list_open && !is_conversation_list_open {
-            left_panel.on_conversation_list_view_visibility_changed(false, ctx);
-        } else if !was_conversation_list_open && is_conversation_list_open {
-            left_panel.on_conversation_list_view_visibility_changed(true, ctx);
-        }
 
         left_panel.update_active_file_tree_subscription_state(ctx);
     }
@@ -216,15 +153,16 @@ pub struct LeftPanelView {
     resizable_state_handle: ResizableStateHandle,
     mouse_state_handles: MouseStateHandles,
     close_button_mouse_state: MouseStateHandle,
-    warp_drive_view: ViewHandle<DrivePanel>,
-    conversation_list_view: ViewHandle<ConversationListView>,
     active_view: active_view_state::ActiveViewState,
     toolbelt_buttons: Vec<ToolbeltButtonConfig>,
     active_pane_group: Option<WeakViewHandle<PaneGroup>>,
     #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
     working_directories_model: ModelHandle<WorkingDirectoriesModel>,
-    is_agent_management_view_open: bool,
     panel_position: super::PanelPosition,
+    #[cfg(not(target_family = "wasm"))]
+    outline_panel: ViewHandle<crate::code::outline_panel::OutlinePanel>,
+    #[cfg(feature = "local_fs")]
+    changes_view: ViewHandle<ChangesView>,
 }
 
 fn toolbelt_tooltip_keybinding(binding_names: &[&'static str], app: &AppContext) -> Option<String> {
@@ -244,97 +182,6 @@ fn toolbelt_tooltip_keybinding(binding_names: &[&'static str], app: &AppContext)
 }
 
 impl LeftPanelView {
-    pub(crate) fn active_view_availability(&self, app: &AppContext) -> ToolPanelAvailability {
-        self.active_view.get().availability(app)
-    }
-
-    fn render_unavailable_panel(
-        &self,
-        appearance: &Appearance,
-        view: ToolPanelView,
-        availability: ToolPanelAvailability,
-    ) -> Box<dyn Element> {
-        let (title, description) = match (view, availability) {
-            (ToolPanelView::WarpDrive, ToolPanelAvailability::RequiresAccount) => (
-                "Sign in to access Warp Drive",
-                "Create an account to save and share workflows, notebooks, prompts, and more.",
-            ),
-            (ToolPanelView::ConversationListView, ToolPanelAvailability::RequiresAccount) => (
-                "Sign in to access Agent conversations",
-                "Create an account and enable AI to access your conversation history.",
-            ),
-            (ToolPanelView::ConversationListView, ToolPanelAvailability::RequiresAi) => (
-                "Turn on AI to access Agent conversations",
-                "Enable Warp AI to access your conversation history.",
-            ),
-            (
-                ToolPanelView::ProjectExplorer
-                | ToolPanelView::GlobalSearch { .. }
-                | ToolPanelView::WarpDrive,
-                ToolPanelAvailability::RequiresAi,
-            )
-            | (
-                ToolPanelView::ProjectExplorer | ToolPanelView::GlobalSearch { .. },
-                ToolPanelAvailability::RequiresAccount,
-            )
-            | (_, ToolPanelAvailability::Available) => {
-                debug_assert!(false, "unexpected locked tool-panel state");
-                (
-                    "Feature unavailable",
-                    "This feature is currently unavailable.",
-                )
-            }
-        };
-        let theme = appearance.theme();
-        let title = appearance
-            .ui_builder()
-            .paragraph(title)
-            .with_style(UiComponentStyles {
-                font_size: Some(16.),
-                font_weight: Some(Weight::Semibold),
-                ..Default::default()
-            })
-            .build()
-            .finish();
-        let description = appearance
-            .ui_builder()
-            .paragraph(description)
-            .with_style(UiComponentStyles {
-                font_size: Some(13.),
-                font_color: Some(internal_colors::text_sub(
-                    theme,
-                    theme.background().into_solid(),
-                )),
-                ..Default::default()
-            })
-            .build()
-            .finish();
-        let mut content = Flex::column()
-            .with_main_axis_size(MainAxisSize::Min)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center)
-            .with_child(title)
-            .with_child(Container::new(description).with_margin_top(8.).finish());
-        if availability == ToolPanelAvailability::RequiresAccount {
-            let sign_in = appearance
-                .ui_builder()
-                .button(
-                    ButtonVariant::Accent,
-                    self.mouse_state_handles.sign_in_button.clone(),
-                )
-                .with_text_label("Sign in".to_string())
-                .build()
-                .on_click(|ctx, _, _| {
-                    ctx.dispatch_typed_action(LeftPanelAction::SignIn);
-                })
-                .finish();
-            content = content.with_child(Container::new(sign_in).with_margin_top(16.).finish());
-        }
-        let content = ConstrainedBox::new(content.finish())
-            .with_max_width(280.)
-            .finish();
-
-        Align::new(Container::new(content).with_uniform_padding(24.).finish()).finish()
-    }
     pub fn new(
         working_directories_model: ModelHandle<WorkingDirectoriesModel>,
         views: Vec<ToolPanelView>,
@@ -351,31 +198,10 @@ impl LeftPanelView {
                 resizable_state_handle(600.0)
             }
         };
-        let warp_drive_view = ctx.add_typed_action_view(DrivePanel::new);
-        let conversation_list_view = ctx.add_typed_action_view(ConversationListView::new);
-
-        ctx.subscribe_to_view(&warp_drive_view, |_me, _, event, ctx| {
-            ctx.emit(LeftPanelEvent::WarpDrive(event.clone()));
-        });
-
-        ctx.subscribe_to_view(&conversation_list_view, |_me, _, event, ctx| match event {
-            ConversationListViewEvent::NewConversationInNewTab => {
-                ctx.emit(LeftPanelEvent::NewConversationInNewTab);
-            }
-            ConversationListViewEvent::ShowDeleteConfirmationDialog {
-                conversation_id,
-                conversation_title,
-                terminal_view_id,
-            } => {
-                ctx.emit(LeftPanelEvent::ShowDeleteConfirmationDialog {
-                    conversation_id: *conversation_id,
-                    conversation_title: conversation_title.clone(),
-                    terminal_view_id: *terminal_view_id,
-                });
-            }
-        });
-
-        let active_view = views.first().copied().unwrap_or(ToolPanelView::WarpDrive);
+        let active_view = views
+            .first()
+            .copied()
+            .unwrap_or(ToolPanelView::ProjectExplorer);
         let toolbelt_buttons = views
             .iter()
             .map(|view| Self::create_toolbelt_button_config(view, ctx))
@@ -407,7 +233,9 @@ impl LeftPanelView {
                 let Some(active_pane_group) = active_pane_group.upgrade(ctx) else {
                     return;
                 };
-                if active_pane_group.id() != *pane_group_id {
+                if active_pane_group.id() != *pane_group_id
+                    || !active_pane_group.as_ref(ctx).editor_roots.is_empty()
+                {
                     return;
                 }
                 let has_terminal_session = directories.iter().any(|dir| dir.terminal_id.is_some());
@@ -433,7 +261,8 @@ impl LeftPanelView {
 
                 // Update GlobalSearchView root directories (local + remote).
                 let all_directories: Vec<LocalOrRemotePath> =
-                    directories.iter().map(|d| d.path.clone()).collect();
+                    project_search_roots(active_pane_group.as_ref(ctx), ctx)
+                        .unwrap_or_else(|| directories.iter().map(|d| d.path.clone()).collect());
                 let global_search_view =
                     me.get_or_create_global_search_view_for_pane_group(active_pane_group.id(), ctx);
                 global_search_view.update(ctx, |view, view_ctx| {
@@ -442,6 +271,8 @@ impl LeftPanelView {
 
                 // Directories are already in display order (most recent first) from the model
                 let local_directories = deduplicate_by_directory_name(local_paths);
+                #[cfg(feature = "local_fs")]
+                me.set_changes_roots(&active_pane_group, &local_directories, ctx);
                 let file_tree_view =
                     me.get_or_create_file_tree_view_for_pane_group(active_pane_group.id(), ctx);
 
@@ -462,27 +293,34 @@ impl LeftPanelView {
             }
         });
 
+        #[cfg(feature = "local_fs")]
+        let changes_view = {
+            let changes_view = ctx.add_typed_action_view(ChangesView::new);
+            ctx.subscribe_to_view(&changes_view, |me, _, event, ctx| match event {
+                ChangesEvent::CountChanged => ctx.notify(),
+                ChangesEvent::OpenDiff(path, kind) => me.open_changes_diff(path, *kind, ctx),
+                ChangesEvent::OpenFile(path) => me.open_changes_file(path, ctx),
+            });
+            changes_view
+        };
+
         let mut view = Self {
             resizable_state_handle,
             mouse_state_handles: Default::default(),
             close_button_mouse_state: Default::default(),
-            warp_drive_view,
-            conversation_list_view,
             active_view: active_view_state::new(active_view),
             toolbelt_buttons,
             active_pane_group: None,
             working_directories_model,
-            is_agent_management_view_open: false,
             panel_position: super::PanelPosition::Left,
+            #[cfg(not(target_family = "wasm"))]
+            outline_panel: ctx.add_typed_action_view(crate::code::outline_panel::OutlinePanel::new),
+            #[cfg(feature = "local_fs")]
+            changes_view,
         };
         view.update_button_active_states();
 
         view
-    }
-
-    pub fn set_agent_management_view_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
-        self.is_agent_management_view_open = is_open;
-        ctx.notify();
     }
 
     pub fn set_panel_position(
@@ -525,16 +363,6 @@ impl LeftPanelView {
         } else {
             self.update_button_active_states();
         }
-        // The selected tab can remain the same while its account/AI
-        // availability changes. Reconcile the real conversation view's open
-        // registration so a locked placeholder never polls, and enabling AI
-        // while the panel is open starts polling without another click.
-        let is_left_panel_open = self
-            .active_pane_group
-            .as_ref()
-            .and_then(|pane_group| pane_group.upgrade(ctx))
-            .is_some_and(|pane_group| pane_group.as_ref(ctx).left_panel_open);
-        self.on_conversation_list_view_visibility_changed(is_left_panel_open, ctx);
 
         ctx.notify();
     }
@@ -560,6 +388,15 @@ impl LeftPanelView {
                     tooltip_keybinding_names,
                 }
             }
+            ToolPanelView::Changes => ToolbeltButtonConfig {
+                icon: Icon::Diff,
+                active_icon: None,
+                tooltip_text: "Changes".to_string(),
+                action: LeftPanelAction::Changes,
+                render_with_active_state: false,
+                tooltip_keybinding: None,
+                tooltip_keybinding_names: Vec::new(),
+            },
             ToolPanelView::GlobalSearch { .. } => {
                 let tooltip_keybinding_names = vec![
                     LEFT_PANEL_GLOBAL_SEARCH_BINDING_NAME,
@@ -573,38 +410,6 @@ impl LeftPanelView {
                     action: LeftPanelAction::GlobalSearch {
                         entry_focus: GlobalSearchEntryFocus::QueryEditor,
                     },
-                    render_with_active_state: false,
-                    tooltip_keybinding: toolbelt_tooltip_keybinding(&tooltip_keybinding_names, ctx),
-                    tooltip_keybinding_names,
-                }
-            }
-            ToolPanelView::WarpDrive => {
-                let tooltip_keybinding_names = vec![
-                    LEFT_PANEL_WARP_DRIVE_BINDING_NAME,
-                    TOGGLE_WARP_DRIVE_BINDING_NAME,
-                ];
-
-                ToolbeltButtonConfig {
-                    icon: Icon::WarpDrive,
-                    active_icon: None,
-                    tooltip_text: "Warp Drive".to_string(),
-                    action: LeftPanelAction::WarpDrive,
-                    render_with_active_state: false,
-                    tooltip_keybinding: toolbelt_tooltip_keybinding(&tooltip_keybinding_names, ctx),
-                    tooltip_keybinding_names,
-                }
-            }
-            ToolPanelView::ConversationListView => {
-                let tooltip_keybinding_names = vec![
-                    LEFT_PANEL_AGENT_CONVERSATIONS_BINDING_NAME,
-                    TOGGLE_CONVERSATION_LIST_VIEW_BINDING_NAME,
-                ];
-
-                ToolbeltButtonConfig {
-                    icon: Icon::Conversation,
-                    active_icon: Some(Icon::Conversation),
-                    tooltip_text: "Agent conversations".to_string(),
-                    action: LeftPanelAction::ConversationListView,
                     render_with_active_state: false,
                     tooltip_keybinding: toolbelt_tooltip_keybinding(&tooltip_keybinding_names, ctx),
                     tooltip_keybinding_names,
@@ -691,20 +496,64 @@ impl LeftPanelView {
             .get_file_tree_view(pane_group_id)
     }
 
+    #[cfg(feature = "local_fs")]
+    fn set_changes_roots(
+        &self,
+        pane_group: &ViewHandle<PaneGroup>,
+        fallback: &[PathBuf],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let roots = match project_search_roots(pane_group.as_ref(ctx), ctx) {
+            Some(roots) => roots
+                .iter()
+                .filter_map(|root| root.to_local_path().map(|p| p.to_path_buf()))
+                .collect(),
+            None => fallback.to_vec(),
+        };
+        let project = pane_group.as_ref(ctx).project().cloned();
+        self.changes_view.update(ctx, |view, ctx| {
+            view.set_project(project, ctx);
+            view.set_roots(roots, ctx);
+        });
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn open_changes_diff(
+        &mut self,
+        path: &std::path::Path,
+        kind: DiffKind,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        ctx.emit(LeftPanelEvent::OpenDiff {
+            path: path.to_path_buf(),
+            kind,
+            layout: *EditorSettings::as_ref(ctx).open_file_layout,
+        });
+    }
+
+    #[cfg(feature = "local_fs")]
+    fn open_changes_file(&mut self, path: &std::path::Path, ctx: &mut ViewContext<Self>) {
+        let settings = EditorSettings::as_ref(ctx);
+        let target = resolve_file_target_with_editor_choice(
+            path,
+            *settings.open_code_panels_file_editor,
+            *settings.prefer_markdown_viewer,
+            *settings.open_file_layout,
+            None,
+        );
+        ctx.emit(LeftPanelEvent::OpenFileWithTarget {
+            location: LocalOrRemotePath::Local(path.to_path_buf()),
+            target,
+            line_col: None,
+        });
+    }
+
     pub fn active_view(&self) -> ToolPanelView {
         self.active_view.get()
     }
 
-    pub fn is_warp_drive_active(&self) -> bool {
-        self.active_view.get() == ToolPanelView::WarpDrive
-    }
-
     pub fn is_file_tree_active(&self) -> bool {
         self.active_view.get() == ToolPanelView::ProjectExplorer
-    }
-
-    pub fn warp_drive_view(&self) -> &ViewHandle<DrivePanel> {
-        &self.warp_drive_view
     }
 
     pub(crate) fn auto_expand_active_file_tree_to_most_recent_directory(
@@ -749,14 +598,23 @@ impl LeftPanelView {
             self.deactivate_file_tree_view_for_pane_group(previous_pane_group_id, ctx);
         }
 
-        // Query the current state from the model
-        let active_directories: Vec<WorkingDirectory> =
+        let editor_roots = pane_group.as_ref(ctx).editor_roots.clone();
+        let active_directories: Vec<WorkingDirectory> = if editor_roots.is_empty() {
             working_directories_model.read(ctx, |model, _| {
                 model
                     .most_recent_directories_for_pane_group(pane_group_id)
                     .map(|dirs| dirs.collect())
                     .unwrap_or_default()
-            });
+            })
+        } else {
+            editor_roots
+                .into_iter()
+                .map(|root| WorkingDirectory {
+                    path: LocalOrRemotePath::Local(root),
+                    terminal_id: None,
+                })
+                .collect()
+        };
         let has_terminal_session = active_directories
             .iter()
             .any(|dir| dir.terminal_id.is_some());
@@ -782,7 +640,8 @@ impl LeftPanelView {
 
         // Update GlobalSearchView root directories (local + remote).
         let all_directories: Vec<LocalOrRemotePath> =
-            active_directories.iter().map(|d| d.path.clone()).collect();
+            project_search_roots(pane_group.as_ref(ctx), ctx)
+                .unwrap_or_else(|| active_directories.iter().map(|d| d.path.clone()).collect());
         let global_search_view =
             self.get_or_create_global_search_view_for_pane_group(pane_group_id, ctx);
         global_search_view.update(ctx, |view, view_ctx| {
@@ -790,12 +649,24 @@ impl LeftPanelView {
         });
 
         let local_directories = deduplicate_by_directory_name(local_paths);
+        #[cfg(feature = "local_fs")]
+        self.set_changes_roots(&pane_group, &local_directories, ctx);
         let active_file_model = pane_group.as_ref(ctx).active_file_model().clone();
+        #[cfg(feature = "local_fs")]
+        self.changes_view.update(ctx, |view, ctx| {
+            view.set_active_file_model(active_file_model.clone(), ctx)
+        });
+        #[cfg(not(target_family = "wasm"))]
+        self.outline_panel.update(ctx, |outline, ctx| {
+            outline.set_active_file_model(active_file_model.clone(), ctx);
+        });
 
         let file_tree_view = self.get_or_create_file_tree_view_for_pane_group(pane_group_id, ctx);
         let left_panel_open = pane_group.as_ref(ctx).left_panel_open;
+        let follow_label = pane_group.as_ref(ctx).editor_follow_label.clone();
         let is_visible = left_panel_open && self.is_file_tree_active();
         file_tree_view.update(ctx, |view, ctx| {
+            view.set_follow_label(follow_label, ctx);
             view.set_root_directories(local_directories, ctx);
             #[cfg(feature = "local_fs")]
             view.set_remote_root_directories(&remote_repos, ctx);
@@ -808,7 +679,7 @@ impl LeftPanelView {
             }
         });
 
-        self.on_left_panel_visibility_changed(left_panel_open, ctx);
+        self.on_left_panel_visibility_changed(ctx);
 
         ctx.notify();
     }
@@ -835,10 +706,6 @@ impl LeftPanelView {
     }
 
     pub fn focus_active_view_on_entry(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.active_view_availability(ctx) != ToolPanelAvailability::Available {
-            ctx.focus_self();
-            return;
-        }
         match self.active_view.get() {
             ToolPanelView::ProjectExplorer => {
                 if let Some(file_tree_view) = self.active_file_tree_view(ctx) {
@@ -848,6 +715,7 @@ impl LeftPanelView {
                     ctx.focus(&file_tree_view);
                 }
             }
+            ToolPanelView::Changes => {}
             ToolPanelView::GlobalSearch { entry_focus } => {
                 if let Some(global_search_view) = self.active_global_search_view(ctx) {
                     global_search_view.update(ctx, |view, ctx| {
@@ -862,17 +730,6 @@ impl LeftPanelView {
                     },
                     ctx,
                 );
-            }
-            ToolPanelView::WarpDrive => {
-                ctx.focus(&self.warp_drive_view);
-                self.warp_drive_view.update(ctx, |view, ctx| {
-                    view.reset_focused_index_in_warp_drive(true, ctx);
-                });
-            }
-            ToolPanelView::ConversationListView => {
-                self.conversation_list_view.update(ctx, |view, ctx| {
-                    view.on_left_panel_focused(ctx);
-                });
             }
         }
     }
@@ -925,19 +782,15 @@ impl LeftPanelView {
                     }
                 };
 
-                send_telemetry_from_ctx!(
-                    TelemetryEvent::CodePanelsFileOpened {
-                        entrypoint: CodePanelsFileOpenEntrypoint::GlobalSearch,
-                        target: target.clone(),
-                    },
-                    ctx
-                );
-
                 ctx.emit(LeftPanelEvent::OpenFileWithTarget {
                     location: location.clone(),
                     target,
                     line_col: Some(line_col),
                 });
+            }
+            #[cfg(not(target_family = "wasm"))]
+            GlobalSearchViewEvent::ShowResults(results) => {
+                ctx.emit(LeftPanelEvent::ShowSearchResults(results.clone()));
             }
         }
     }
@@ -1033,14 +886,10 @@ impl LeftPanelView {
                 LeftPanelAction::ProjectExplorer => {
                     self.active_view.get() == ToolPanelView::ProjectExplorer
                 }
+                LeftPanelAction::Changes => self.active_view.get() == ToolPanelView::Changes,
                 LeftPanelAction::GlobalSearch { .. } => {
                     matches!(self.active_view.get(), ToolPanelView::GlobalSearch { .. })
                 }
-                LeftPanelAction::WarpDrive => self.active_view.get() == ToolPanelView::WarpDrive,
-                LeftPanelAction::ConversationListView => {
-                    self.active_view.get() == ToolPanelView::ConversationListView
-                }
-                LeftPanelAction::SignIn => false,
             };
         }
     }
@@ -1116,37 +965,17 @@ impl LeftPanelView {
     pub fn handle_action_with_force_open(
         &mut self,
         action: &LeftPanelAction,
-        force_open: bool,
+        _force_open: bool,
         ctx: &mut ViewContext<Self>,
     ) {
         match action {
             LeftPanelAction::ProjectExplorer => {
                 active_view_state::set(self, ToolPanelView::ProjectExplorer, ctx);
-                if force_open {
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::FileTreeToggled {
-                            source: FileTreeSource::ForceOpened,
-                            is_code_mode_v2: true,
-                            cli_agent: None,
-                        },
-                        ctx
-                    );
-                } else {
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::FileTreeToggled {
-                            source: FileTreeSource::LeftPanelToolbelt,
-                            is_code_mode_v2: true,
-                            cli_agent: None,
-                        },
-                        ctx
-                    );
-                }
+            }
+            LeftPanelAction::Changes => {
+                active_view_state::set(self, ToolPanelView::Changes, ctx);
             }
             LeftPanelAction::GlobalSearch { entry_focus } => {
-                let was_active = self.active_view.get()
-                    == ToolPanelView::GlobalSearch {
-                        entry_focus: *entry_focus,
-                    };
                 active_view_state::set(
                     self,
                     ToolPanelView::GlobalSearch {
@@ -1154,49 +983,11 @@ impl LeftPanelView {
                     },
                     ctx,
                 );
-                if !was_active {
-                    send_telemetry_from_ctx!(TelemetryEvent::GlobalSearchOpened, ctx);
-                }
-            }
-            LeftPanelAction::WarpDrive => {
-                active_view_state::set(self, ToolPanelView::WarpDrive, ctx);
-                if self.active_view_availability(ctx) == ToolPanelAvailability::Available {
-                    if force_open {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::WarpDriveOpened {
-                                source: WarpDriveSource::ForceOpened,
-                                is_code_mode_v2: true
-                            },
-                            ctx
-                        );
-                    } else {
-                        send_telemetry_from_ctx!(
-                            TelemetryEvent::WarpDriveOpened {
-                                source: WarpDriveSource::LeftPanelToolbelt,
-                                is_code_mode_v2: true
-                            },
-                            ctx
-                        );
-                    }
-                }
-            }
-            LeftPanelAction::ConversationListView => {
-                active_view_state::set(self, ToolPanelView::ConversationListView, ctx);
-                if self.active_view_availability(ctx) == ToolPanelAvailability::Available {
-                    send_telemetry_from_ctx!(TelemetryEvent::ConversationListViewOpened, ctx);
-                }
-            }
-            LeftPanelAction::SignIn => {
-                ctx.emit(LeftPanelEvent::SignInRequested);
             }
         }
     }
 
-    pub fn on_left_panel_visibility_changed(&self, is_now_open: bool, ctx: &mut ViewContext<Self>) {
-        if ToolPanelView::ConversationListView == self.active_view.get() {
-            self.on_conversation_list_view_visibility_changed(is_now_open, ctx);
-        }
-
+    pub fn on_left_panel_visibility_changed(&self, ctx: &mut ViewContext<Self>) {
         self.update_active_file_tree_subscription_state(ctx);
     }
 
@@ -1237,29 +1028,11 @@ impl LeftPanelView {
                 view.set_is_active(is_visible, ctx);
             });
         }
-    }
 
-    /// When the conversation list view's visibility changes,
-    /// we need to update the conversation and tasks model to reflect the new state
-    /// (this information is used to decide whether or not we should poll for new tasks).
-    fn on_conversation_list_view_visibility_changed(
-        &self,
-        is_now_open: bool,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        let is_available = self.active_view.get() == ToolPanelView::ConversationListView
-            && self.active_view_availability(ctx) == ToolPanelAvailability::Available;
-        let window_id = ctx.window_id();
-        let view_id = self.conversation_list_view.id();
-        let team_context_resolver =
-            UserWorkspaces::team_context_resolver(self.conversation_list_view.downgrade());
-        AgentConversationsModel::handle(ctx).update(ctx, move |model, ctx| {
-            if is_now_open && is_available {
-                model.register_view_open(window_id, view_id, team_context_resolver, ctx);
-            } else {
-                model.register_view_closed(window_id, view_id, ctx);
-            }
-        });
+        let changes_visible = active_pane_group.as_ref(ctx).left_panel_open
+            && self.active_view.get() == ToolPanelView::Changes;
+        self.changes_view
+            .update(ctx, |view, ctx| view.set_is_active(changes_visible, ctx));
     }
 }
 
@@ -1278,22 +1051,19 @@ impl View for LeftPanelView {
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
         // Focus the active tool panel view on-left-panel-focus.
-        if focus_ctx.is_self_focused()
-            && self.active_view_availability(ctx) == ToolPanelAvailability::Available
-        {
+        if focus_ctx.is_self_focused() {
             match self.active_view.get() {
                 ToolPanelView::ProjectExplorer => {
                     if let Some(view) = self.active_file_tree_view(ctx) {
                         ctx.focus(&view);
                     }
                 }
+                ToolPanelView::Changes => {}
                 ToolPanelView::GlobalSearch { .. } => {
                     if let Some(view) = self.active_global_search_view(ctx) {
                         ctx.focus(&view);
                     }
                 }
-                ToolPanelView::WarpDrive => ctx.focus(&self.warp_drive_view),
-                ToolPanelView::ConversationListView => ctx.focus(&self.conversation_list_view),
             }
         }
     }
@@ -1303,12 +1073,13 @@ impl View for LeftPanelView {
 
         let mouse_state_handles = vec![
             self.mouse_state_handles.project_explorer_button.clone(),
-            self.mouse_state_handles
-                .conversation_list_view_button
-                .clone(),
             self.mouse_state_handles.global_search_button.clone(),
-            self.mouse_state_handles.warp_drive_button.clone(),
+            self.mouse_state_handles.changes_button.clone(),
         ];
+        #[cfg(feature = "local_fs")]
+        let changes_count = self.changes_view.as_ref(app).total_count();
+        #[cfg(not(feature = "local_fs"))]
+        let changes_count = 0;
 
         // If there is only one button in the toolbelt row,
         // there is no need to show it as it's a bit redundant.
@@ -1319,7 +1090,33 @@ impl View for LeftPanelView {
                     .with_spacing(4.0)
                     .with_children(self.toolbelt_buttons.iter().zip(&mouse_state_handles).map(
                         |(button_config, mouse_state)| {
-                            Self::render_button(button_config, mouse_state.clone(), appearance)
+                            let button =
+                                Self::render_button(button_config, mouse_state.clone(), appearance);
+                            if matches!(button_config.action, LeftPanelAction::Changes)
+                                && changes_count > 0
+                            {
+                                Flex::row()
+                                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                    .with_main_axis_size(MainAxisSize::Min)
+                                    .with_child(button)
+                                    .with_child(
+                                        Text::new_inline(
+                                            changes_count.to_string(),
+                                            appearance.ui_font_family(),
+                                            appearance.ui_font_size(),
+                                        )
+                                        .with_color(
+                                            appearance
+                                                .theme()
+                                                .sub_text_color(appearance.theme().background())
+                                                .into_solid(),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish()
+                            } else {
+                                button
+                            }
                         },
                     ))
                     .with_main_axis_size(MainAxisSize::Min)
@@ -1329,28 +1126,49 @@ impl View for LeftPanelView {
             None
         };
 
-        let active_view = self.active_view.get();
-        let availability = self.active_view_availability(app);
-        let content_area: Box<dyn Element> = if availability != ToolPanelAvailability::Available {
-            Shrinkable::new(
-                1.0,
-                self.render_unavailable_panel(appearance, active_view, availability),
-            )
-            .finish()
-        } else {
-            match active_view {
+        let content_area: Box<dyn Element> = {
+            match self.active_view.get() {
                 ToolPanelView::ProjectExplorer => match self.active_file_tree_view(app) {
-                    Some(file_tree_view) => Shrinkable::new(
-                        1.0,
-                        Container::new(ChildView::new(&file_tree_view).finish())
+                    Some(file_tree_view) => {
+                        let tree = Container::new(ChildView::new(&file_tree_view).finish())
                             .with_padding_left(2.)
                             .with_padding_right(2.)
-                            .finish(),
-                    )
-                    .finish(),
+                            .finish();
+                        #[cfg(not(target_family = "wasm"))]
+                        let tree = if self.outline_panel.as_ref(app).has_editor(app) {
+                            Flex::column()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                                .with_child(Shrinkable::new(3., tree).finish())
+                                .with_child(
+                                    Shrinkable::new(
+                                        2.,
+                                        Container::new(
+                                            ChildView::new(&self.outline_panel).finish(),
+                                        )
+                                        .with_border(
+                                            Border::top(1.)
+                                                .with_border_fill(appearance.theme().outline()),
+                                        )
+                                        .finish(),
+                                    )
+                                    .finish(),
+                                )
+                                .finish()
+                        } else {
+                            tree
+                        };
+                        Shrinkable::new(1.0, tree).finish()
+                    }
                     _ => Shrinkable::new(1.0, Container::new(Empty::new().finish()).finish())
                         .finish(),
                 },
+                ToolPanelView::Changes => {
+                    #[cfg(feature = "local_fs")]
+                    let content = ChildView::new(&self.changes_view).finish();
+                    #[cfg(not(feature = "local_fs"))]
+                    let content = Empty::new().finish();
+                    Shrinkable::new(1.0, content).finish()
+                }
                 ToolPanelView::GlobalSearch { .. } => match self.active_global_search_view(app) {
                     Some(global_search_view) => Shrinkable::new(
                         1.0,
@@ -1360,18 +1178,6 @@ impl View for LeftPanelView {
                     _ => Shrinkable::new(1.0, Container::new(Empty::new().finish()).finish())
                         .finish(),
                 },
-                ToolPanelView::WarpDrive => Shrinkable::new(
-                    1.0,
-                    Container::new(ChildView::new(&self.warp_drive_view).finish())
-                        .with_padding_left(2.)
-                        .with_padding_right(2.)
-                        .finish(),
-                )
-                .finish(),
-                ToolPanelView::ConversationListView => {
-                    Shrinkable::new(1.0, ChildView::new(&self.conversation_list_view).finish())
-                        .finish()
-                }
             }
         };
 
@@ -1406,7 +1212,11 @@ impl View for LeftPanelView {
                 .with_child(Shrinkable::new(1.0, content_area).finish())
                 .with_main_axis_size(MainAxisSize::Max)
                 .finish()
-        })
+        });
+        let panel_content = match appearance.theme().sidebar_background() {
+            Some(background) => panel_content.with_background(background),
+            None => panel_content,
+        }
         .finish();
 
         if warpui::platform::is_mobile_device() {
@@ -1429,6 +1239,25 @@ impl View for LeftPanelView {
             }))
             .finish()
     }
+}
+
+/// Every root of the pane group's project, primary first; `None` outside a project.
+fn project_search_roots(
+    pane_group: &PaneGroup,
+    app: &AppContext,
+) -> Option<Vec<LocalOrRemotePath>> {
+    let config = ProjectsModel::as_ref(app).get(pane_group.project()?)?;
+    let roots = if pane_group.editor_roots.is_empty() {
+        config.canonical_roots()
+    } else {
+        pane_group.editor_roots.as_slice()
+    };
+    let roots: Vec<LocalOrRemotePath> = roots
+        .iter()
+        .cloned()
+        .map(LocalOrRemotePath::Local)
+        .collect();
+    (!roots.is_empty()).then_some(roots)
 }
 
 fn deduplicate_by_directory_name(directories: Vec<PathBuf>) -> Vec<PathBuf> {

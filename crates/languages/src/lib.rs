@@ -160,23 +160,14 @@ fn language_by_filename_parts(
     }
 
     let extension = extension?;
+    if let Some(language) = language_id::LanguageId::from_extension(extension) {
+        return language_by_name(language.grammar_name());
+    }
     match extension {
-        "rs" => language_by_name("rust"),
-        "go" => language_by_name("golang"),
-        "yml" | "yaml" => language_by_name("yaml"),
-        "py" | "py3" | "pyw" | "pyi" => language_by_name("python"),
-        "js" | "cjs" | "mjs" => language_by_name("javascript"),
-        "jsx" => language_by_name("jsx"),
-        "tsx" => language_by_name("tsx"),
-        "ts" | "cts" | "mts" => language_by_name("typescript"),
         "java" | "groovy" | "gvy" | "gy" | "gsh" => language_by_name("java"),
-        "cpp" | "cxx" | "cc" | "h" | "hh" | "hpp" | "hxx" | "H" | "h++" => language_by_name("cpp"),
         "sh" | "zsh" | "bash" | "command" => language_by_name("shell"),
         "cs" => language_by_name("csharp"),
         "html" | "htm" => language_by_name("html"),
-        "css" => language_by_name("css"),
-        "c" => language_by_name("c"),
-        "json" => language_by_name("json"),
         "jq" => language_by_name("jq"),
         "tf" | "hcl" | "tfvars" => language_by_name("hcl"),
         "lua" => language_by_name("lua"),
@@ -195,7 +186,6 @@ fn language_by_filename_parts(
         "xml" => language_by_name("xml"),
         "vue" => language_by_name("vue"),
         "dockerfile" => language_by_name("dockerfile"),
-        "md" | "markdown" => language_by_name("markdown"),
         _ => None,
     }
 }

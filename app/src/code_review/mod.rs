@@ -2,6 +2,7 @@ pub mod code_review_view;
 pub mod comment_list_view;
 pub mod context;
 pub mod diff_size_limits;
+pub mod diff_types;
 #[cfg_attr(not(feature = "local_fs"), allow(dead_code))]
 pub mod diff_state;
 pub mod editor_state;
@@ -12,9 +13,8 @@ pub mod git_repo_model;
 mod git_repo_models;
 pub mod github_repo_model;
 mod hidden_lines;
+pub mod pr_entry;
 pub mod telemetry_event;
-#[cfg_attr(not(feature = "local_fs"), allow(unused_imports))]
-pub use telemetry_event::CodeReviewTelemetryEvent;
 
 pub(crate) mod code_review_header;
 pub(crate) mod comment_rendering;
@@ -106,6 +106,7 @@ pub fn init(app: &mut AppContext) {
     diff_menu::init(app);
     diff_selector::init(app);
     git_dialog::init(app);
+    code_review_view::init_pr_review(app);
 }
 
 /// Uses heuristics to determine if a file is auto-generated.

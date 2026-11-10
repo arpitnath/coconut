@@ -14,7 +14,9 @@ use warp_editor::model::{CoreEditorModel, RichTextEditorModel};
 use warp_editor::render::element::{
     DisplayOptions, DisplayStateHandle, RichTextAction, RichTextElement, VerticalExpansionBehavior,
 };
-use warp_editor::render::model::{BlockItem, HitTestBlockType, Location, RenderState};
+use warp_editor::render::model::{
+    BlockItem, DecorationLayer, HitTestBlockType, Location, RenderState,
+};
 use warp_editor::selection::{TextDirection, TextUnit};
 use warp_util::path::LineAndColumnArg;
 use warp_util::user_input::UserInput;
@@ -62,8 +64,7 @@ use crate::notebooks::editor::find_bar::FindBarAction;
 use crate::notebooks::editor::model::word_unit;
 use crate::notebooks::file::MarkdownDisplayMode;
 use crate::notebooks::link::{LinkTarget, NotebookLinks, ResolveError};
-use crate::notebooks::telemetry::{ActionEntrypoint, BlockInfo, EmbeddedObjectInfo, SelectionMode};
-use crate::server::ids::SyncId;
+use crate::notebooks::telemetry::{ActionEntrypoint, BlockInfo, SelectionMode};
 use crate::settings::{AppEditorSettings, FontSettings, SelectionSettings};
 use crate::terminal::grid_renderer::URL_COLOR;
 use crate::terminal::links::directly_open_link_keybinding_string;
@@ -845,11 +846,8 @@ pub enum EditorViewAction {
     ExitCommandSelection,
     /// Selects the command at the text cursor.
     SelectCommandAtCursor,
-    /// Signal from a child model ([`NotebookCommand`] or [`EmbeddedItemModel`]) to run a
-    /// workflow-like command.
+    /// Signal from a child model ([`NotebookCommand`]) to run a workflow-like command.
     RunWorkflow(NotebookWorkflow),
-    /// Signal from [`NotebookCommand`] to open a workflow.
-    EditWorkflow(SyncId),
     /// Signal from [`NotebookCommand`] that a new code block type has been selected.
     CodeBlockTypeSelectedAtOffset {
         start_anchor: Anchor,
@@ -860,8 +858,6 @@ pub enum EditorViewAction {
         block: BlockInfo,
         entrypoint: ActionEntrypoint,
     },
-    OpenEmbeddedObjectSearch,
-    RemoveEmbeddingAt(CharOffset),
     MiddleClickPaste,
     /// Open a file. If open_in_warp is true, open in Warp's code editor; otherwise use external editor.
     OpenFile {
@@ -947,16 +943,10 @@ pub enum EditorViewEvent {
     /// Emitted when the user runs a notebook workflow. The parent `NotebookView` is responsible
     /// for sending it to the active terminal.
     RunWorkflow(NotebookWorkflow),
-    EditWorkflow(SyncId),
     /// The block insertion menu was opened.
     OpenedBlockInsertionMenu(BlockInsertionSource),
-    /// The embedded object search menu was opened.
-    OpenedEmbeddedObjectSearch,
     /// The find bar was opened.
     OpenedFindBar,
-    /// An embedded object was inserted (via the menu - this doesn't account for copy/pasting
-    /// embeds).
-    InsertedEmbeddedObject(EmbeddedObjectInfo),
     CopiedBlock {
         block: BlockInfo,
         entrypoint: ActionEntrypoint,
@@ -1077,9 +1067,6 @@ pub struct RichTextEditorConfig {
     pub gutter_width: Option<f32>,
     pub vertical_expansion_behavior: Option<VerticalExpansionBehavior>,
 
-    /// Enable or disable embedded objects (notebooks, workflows) in the block insertion menu.
-    pub embedded_objects_enabled: Option<bool>,
-
     /// Configure whether this editor can execute shell commands via Cmd/Ctrl+Enter.
     /// When disabled, Cmd/Ctrl+Enter emits a CmdEnter event instead, allowing parent views
     /// (like comment editors) to handle it for submitting comments.
@@ -1144,8 +1131,7 @@ impl RichTextEditorView {
         let find_bar = FindBarState::new(parent_position_id, model.clone(), ctx);
         ctx.subscribe_to_view(find_bar.view(), Self::handle_find_bar_event);
 
-        let insertion_menu_state =
-            BlockInsertionMenuState::new(ctx, config.embedded_objects_enabled.unwrap_or(true));
+        let insertion_menu_state = BlockInsertionMenuState::new(ctx);
 
         Self {
             omnibar,
@@ -1504,8 +1490,7 @@ impl RichTextEditorView {
     fn should_handle_user_input(&self, app: &AppContext) -> bool {
         !(self.link_editor.as_ref(app).editors_focused(app)
             || self.find_bar.is_focused(app)
-            || self.model.as_ref(app).has_command_selection(app)
-            || self.insertion_menu_state.embedded_object_search_open)
+            || self.model.as_ref(app).has_command_selection(app))
     }
 
     /// Whether or not the view is currently editable.
@@ -2545,7 +2530,7 @@ impl RichTextEditorView {
         if show_open_in_warp {
             let path_for_warp = path.clone();
             links.push(TooltipLink {
-                text: "Open in Warp".to_string(),
+                text: "Open in Coconut".to_string(),
                 on_click: Box::new(move |ctx: &mut EventContext| {
                     ctx.dispatch_typed_action(EditorViewAction::OpenFile {
                         path: path_for_warp.clone(),
@@ -2579,7 +2564,7 @@ impl RichTextEditorView {
         let search_decorations = self.find_bar.decorations(ctx);
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(search_decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, search_decorations, ctx);
             });
         });
     }
@@ -2614,34 +2599,6 @@ impl RichTextEditorView {
                 .has_single_exact_rendered_mermaid_selection(ctx)
             && !matches!(self.ongoing_mouse_state, OngoingMouseEvent::Selecting)
             && !self.is_block_insertion_menu_open()
-    }
-
-    /// Insert an embedded notebook inline link at the current insertion menu source.
-    /// For now, this looks like a regular hyperlink that opens the notebook in a new tab.
-    pub(super) fn insert_embedded_notebook_view(
-        &mut self,
-        title: String,
-        link: String,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        match self.insertion_menu_state.open_at_source {
-            Some(BlockInsertionSource::AtCursor) if self.selection_is_single_cursor(ctx) => {
-                self.model.update(ctx, |model, ctx| {
-                    // Remove slash
-                    model.backspace(ctx);
-                });
-            }
-            Some(BlockInsertionSource::BlockInsertionButton) if self.hovered_block.is_some() => {
-                self.model.update(ctx, |model, ctx| {
-                    model.newline(ctx);
-                });
-            }
-            _ => return,
-        };
-
-        self.model.update(ctx, |model, ctx| {
-            model.set_link(title, link, ctx);
-        });
     }
 }
 
@@ -3057,7 +3014,6 @@ impl TypedActionView for RichTextEditorView {
                 self.model
                     .update(ctx, |model, ctx| model.select_command_at_cursor(ctx))
             }
-            EditWorkflow(id) => ctx.emit(EditorViewEvent::EditWorkflow(*id)),
             RunWorkflow(workflow) => ctx.emit(EditorViewEvent::RunWorkflow(workflow.clone())),
             CodeBlockTypeSelectedAtOffset {
                 start_anchor,
@@ -3091,13 +3047,6 @@ impl TypedActionView for RichTextEditorView {
                     entrypoint: *entrypoint,
                 });
             }
-            OpenEmbeddedObjectSearch => {
-                self.open_embedded_object_search(ctx);
-                ctx.notify();
-            }
-            RemoveEmbeddingAt(offset) => self
-                .model
-                .update(ctx, |model, ctx| model.remove_embedding_at(*offset, ctx)),
             MiddleClickPaste => self.middle_click_paste(ctx),
             OpenMermaidDiagramLightbox { block_start } => {
                 self.open_mermaid_lightbox(*block_start, ctx);
@@ -3236,12 +3185,6 @@ impl TypedActionView for RichTextEditorView {
                     WarpA11yRole::UserAction,
                 ))
             }
-            EditorViewAction::OpenEmbeddedObjectSearch => {
-                ActionAccessibilityContent::Custom(AccessibilityContent::new_without_help(
-                    "Open embedded object search menu",
-                    WarpA11yRole::UserAction,
-                ))
-            }
             EditorViewAction::InsertBlock(block_type) => {
                 ActionAccessibilityContent::Custom(AccessibilityContent::new_without_help(
                     format!("Insert {} block", BlockType::from(block_type).label()),
@@ -3335,9 +3278,7 @@ impl TypedActionView for RichTextEditorView {
             | EditorViewAction::MaybeOpenFileOrUrl { .. }
             | EditorViewAction::RunSelectedCommands
             | EditorViewAction::CmdEnter
-            | EditorViewAction::EditWorkflow(_)
             | EditorViewAction::RunWorkflow(_)
-            | EditorViewAction::RemoveEmbeddingAt(_)
             | EditorViewAction::OpenFile { .. }
             | EditorViewAction::MermaidDisplayModeSelected { .. }
             | EditorViewAction::OpenMermaidDiagramLightbox { .. }
@@ -3362,13 +3303,10 @@ impl warp_editor::editor::EditorView for RichTextEditorView {
 
     fn embedded_item_at<'a>(
         &self,
-        block_offset: CharOffset,
-        ctx: &'a AppContext,
+        _block_offset: CharOffset,
+        _ctx: &'a AppContext,
     ) -> Option<&'a dyn EmbeddedItemModel> {
-        self.model
-            .as_ref(ctx)
-            .notebook_embed_for_block(block_offset)
-            .map(|model| model.as_ref(ctx) as &'a dyn EmbeddedItemModel)
+        None
     }
 
     fn text_decorations<'a>(

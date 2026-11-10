@@ -1,20 +1,18 @@
 use std::collections::HashSet;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use itertools::Itertools;
 use lazy_static::lazy_static;
-use warp_core::send_telemetry_from_app_ctx;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{
-    Align, Border, ChildView, Clipped, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
-    Container, CornerRadius, Dismiss, DispatchEventResult, Empty, EventHandler, Fill, Flex,
-    ParentElement, Radius, SavePosition, Shrinkable,
+    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, Dismiss,
+    DispatchEventResult, Empty, EventHandler, Fill, Flex, ParentElement, Radius, SavePosition,
+    ScrollStateHandle, Scrollable, ScrollableElement, Shrinkable, UniformList, UniformListState,
 };
 use warpui::event::KeyState;
 use warpui::keymap::BindingId;
 use warpui::platform::keyboard::KeyCode;
-use warpui::units::{IntoPixels, Pixels};
 use warpui::{
     AppContext, Element, Entity, EntityId, FocusContext, ModelHandle, SingletonEntity,
     TypedActionView, ViewContext, ViewHandle, WindowId,
@@ -23,7 +21,6 @@ use warpui::{
 use super::super::palette_styles as styles;
 use super::CommandPaletteMixer;
 use crate::appearance::Appearance;
-use crate::drive::CloudObjectTypeAndId;
 use crate::features::FeatureFlag;
 use crate::palette::PaletteMode;
 use crate::root_view::OpenLaunchConfigArg;
@@ -39,15 +36,11 @@ use crate::search::result_renderer::QueryResultRenderer;
 use crate::search::search_bar::{
     SearchBar, SearchBarEvent, SearchBarState, SearchResultOrdering, SelectionUpdate,
 };
-use crate::server::ids::SyncId;
-use crate::server::telemetry::{LaunchConfigUiLocation, TelemetryEvent};
 use crate::session_management::SessionSource;
 use crate::settings::CtrlTabBehavior;
 use crate::terminal::keys_settings::KeysSettings;
 use crate::themes::theme::WarpTheme;
-use crate::view_components::DismissibleToast;
-use crate::workspace::{ForkedConversationDestination, WorkspaceAction, active_terminal_in_window};
-use crate::{ToastStack, send_telemetry_from_ctx};
+use crate::workspace::WorkspaceAction;
 
 lazy_static! {
     /// Set of hardcoded action names that we want to show in the command palette zero state.
@@ -55,25 +48,20 @@ lazy_static! {
         [
             if FeatureFlag::AgentMode.is_enabled() { "input:toggle_input_type" } else { "workspace:toggle_ai_assistant" },
             "workspace:show_theme_chooser",
-            "workspace:create_personal_workflow",
         ]
     );
 }
 
-/// Position ID for the command palette list.
-const PALETTE_LIST_SAVE_POSITION_ID: &str = "command_palette:list";
-
-/// Max number of results to be returned by the search mixer. We set this to an arbitrarily
-/// large size to minimize performances issues caused by rendering the elements of the palette
-/// using a [`ClippedScrollable`].
-// TODO(alokedesai): Remove once we add a properly viewported element.
+/// Max number of results to be returned by the search mixer.
 const MAX_SEARCH_RESULTS: usize = 250;
 
 /// Number of recently selected items to show in the zero state.
 const NUM_RECENT_ITEMS_IN_ZERO_STATE: usize = 3;
 
+#[derive(Default)]
 struct ViewState {
-    clipped_scroll_state: ClippedScrollStateHandle,
+    scroll_state: ScrollStateHandle,
+    list_state: UniformListState,
 }
 
 #[derive(Debug)]
@@ -88,14 +76,6 @@ pub enum Event {
     Close {
         accepted_action_type: Option<&'static str>,
     },
-    /// Execute the workflow identified by `id`.
-    ExecuteWorkflow { id: SyncId },
-    /// Invoke the env vars identified by `id`.
-    InvokeEnvironmentVariables { id: SyncId },
-    /// Open a notebook identified by `id`.
-    OpenNotebook { id: SyncId },
-    /// View the relevant object in the Warp Drive sidebar.
-    ViewInWarpDrive { id: CloudObjectTypeAndId },
     /// Open a file at the given path.
     OpenFile {
         path: String,
@@ -134,10 +114,6 @@ pub struct View {
 
     /// The current navigation mode.
     navigation_mode: NavigationMode,
-
-    /// Whether the active session is a shared session viewer.
-    /// This is set by the workspace when opening the palette.
-    is_shared_session_viewer: bool,
 }
 
 impl Entity for View {
@@ -238,14 +214,8 @@ impl View {
         let binding_source = ctx.add_model(|_| BindingSource::None);
         let session_source = ctx.add_model(|_| SessionSource::None);
 
-        let window_id = ctx.window_id();
         let data_source_store = ctx.add_model(|ctx| {
-            DataSourceStore::new(
-                binding_source.clone(),
-                session_source.clone(),
-                window_id,
-                ctx,
-            )
+            DataSourceStore::new(binding_source.clone(), session_source.clone(), ctx)
         });
 
         ctx.observe(&binding_source, |me, _, ctx| {
@@ -275,7 +245,7 @@ impl View {
 
         let mixer = ctx.add_model(|_| CommandPaletteMixer::new());
         data_source_store.update(ctx, |store, ctx| {
-            store.reset_search_mixer(mixer.clone(), false, ctx);
+            store.reset_search_mixer(mixer.clone(), ctx);
             ctx.notify();
         });
 
@@ -307,9 +277,7 @@ impl View {
             navigation_mode,
             search_bar,
             search_bar_state,
-            state: ViewState {
-                clipped_scroll_state: Default::default(),
-            },
+            state: ViewState::default(),
             binding_source,
             session_source,
             data_source_store,
@@ -317,31 +285,7 @@ impl View {
             placeholder_query_renderer: placeholder_element,
             suggested_binding_ids,
             zero_state_items,
-            is_shared_session_viewer: false,
         }
-    }
-
-    #[cfg(feature = "integration_tests")]
-    /// Returns the current search results within the command palette. Used within integration tests
-    /// to verify the command palette returns the correct results when launch configurations or the
-    /// current session changes.
-    pub fn search_results<'a>(
-        &'a self,
-        app: &'a AppContext,
-    ) -> impl Iterator<Item = &'a QueryResult<CommandPaletteItemAction>> + 'a {
-        let query_results = self.search_bar_state.as_ref(app).query_result_renderers();
-        query_results
-            .into_iter()
-            .flat_map(|results| results.iter())
-            .map(|item| &item.search_result)
-    }
-
-    #[cfg(feature = "integration_tests")]
-    pub fn selected_search_result<'a>(
-        &'a self,
-        app: &'a AppContext,
-    ) -> Option<&'a QueryResult<CommandPaletteItemAction>> {
-        self.search_bar_state.as_ref(app).selected_result()
     }
 
     /// Set the active query filter in the search bar to be `filter`.
@@ -394,8 +338,7 @@ impl View {
                 | (PaletteMode::Navigation, QueryFilter::Sessions)
                 | (PaletteMode::LaunchConfig, QueryFilter::LaunchConfigurations)
                 | (PaletteMode::Files, QueryFilter::Files)
-                | (PaletteMode::Conversations, QueryFilter::Conversations)
-                | (PaletteMode::WarpDrive, QueryFilter::Drive)
+                | (PaletteMode::Symbols, QueryFilter::Code)
         )
     }
 
@@ -411,14 +354,11 @@ impl View {
         });
     }
 
-    /// Sets whether the active session is a shared session viewer.
-    /// This should be called by the workspace before opening the palette.
-    pub fn set_is_shared_session_viewer(&mut self, is_viewer: bool, ctx: &mut ViewContext<Self>) {
-        self.is_shared_session_viewer = is_viewer;
-
+    /// Rebuilds the palette's data sources. Called by the workspace before opening the palette.
+    pub fn reset_data_sources(&mut self, ctx: &mut ViewContext<Self>) {
         let mixer = self.search_bar.as_ref(ctx).mixer().clone();
         self.data_source_store.update(ctx, |store, ctx| {
-            store.reset_search_mixer(mixer.clone(), self.is_shared_session_viewer, ctx);
+            store.reset_search_mixer(mixer.clone(), ctx);
             ctx.notify();
         });
     }
@@ -575,57 +515,11 @@ impl View {
 
     /// Scrolls the query result at `index` into view.
     fn scroll_selected_index_into_view(&self, index: usize, ctx: &mut ViewContext<Self>) {
-        let list_bounds = ctx.element_position_by_id(PALETTE_LIST_SAVE_POSITION_ID);
-        let item_bounds =
-            ctx.element_position_by_id(Self::query_result_save_position_id(index).as_str());
-
-        let Some((viewport_bounds, position_size)) = list_bounds.zip(item_bounds) else {
-            return;
-        };
-
-        // If the selected index is contained within the viewport, there is no need to change the
-        // scroll position.
-        if viewport_bounds.contains_rect(position_size) {
-            return;
-        }
-
-        let scroll_delta = if position_size.max_y() > viewport_bounds.max_y() {
-            // The item is below the viewport. Update the scroll position by the number of pixels
-            // the bottom of the item is below the viewport.
-            position_size.max_y() - viewport_bounds.max_y()
-        } else {
-            // The item is above the viewport. Update the scroll position by the number of pixels
-            // the top of the item is above the viewport.
-            position_size.min_y() - viewport_bounds.min_y()
-        };
-
-        let scroll_top = self.state.clipped_scroll_state.scroll_start();
-        self.state
-            .clipped_scroll_state
-            .scroll_to(scroll_top + scroll_delta.into_pixels());
-
+        self.state.list_state.scroll_to(index);
         ctx.notify();
     }
 
     fn close(&mut self, ctx: &mut ViewContext<Self>, accepted_action_type: Option<&'static str>) {
-        let buffer_length = self.search_bar.as_ref(ctx).query(ctx).len();
-        let filter = self.active_query_filter(ctx);
-        let event = if let Some(result_type) = accepted_action_type {
-            TelemetryEvent::PaletteSearchResultAccepted {
-                result_type,
-                filter,
-                buffer_length,
-            }
-        } else {
-            TelemetryEvent::PaletteSearchExited {
-                filter,
-                buffer_length,
-            }
-        };
-
-        send_telemetry_from_ctx!(event, ctx);
-
-        self.state.clipped_scroll_state = Default::default();
         self.reset(ctx);
 
         // Some of the actions that are dispatched before closing can close the Window (e.g. "Close
@@ -639,7 +533,7 @@ impl View {
     }
 
     pub fn reset(&mut self, ctx: &mut ViewContext<Self>) {
-        self.state.clipped_scroll_state.scroll_to(Pixels::zero());
+        self.state = ViewState::default();
         self.search_bar.update(ctx, |search_bar, ctx| {
             search_bar.reset(
                 None, /* initial_query */
@@ -697,30 +591,40 @@ impl View {
             }
             Some(renderers) => {
                 let selected_index = self.search_bar_state.as_ref(app).selected_index();
-                let list = Flex::column()
-                    .with_children(renderers.iter().enumerate().map(|(index, renderer)| {
-                        SavePosition::new(
-                            renderer.render(index, Some(index) == selected_index, app),
-                            renderer.position_id.as_str(),
-                        )
-                        .finish()
-                    }))
-                    .finish();
+                let item_count = renderers.len();
+                let search_bar_state = self.search_bar_state.clone();
+                let build_items = move |range: Range<usize>, app: &AppContext| {
+                    let Some(renderers) = search_bar_state.as_ref(app).query_result_renderers()
+                    else {
+                        return Vec::new().into_iter();
+                    };
+                    let len = renderers.len();
+                    renderers[range.start.min(len)..range.end.min(len)]
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, renderer)| {
+                            let index = range.start + offset;
+                            SavePosition::new(
+                                renderer.render(index, Some(index) == selected_index, app),
+                                renderer.position_id.as_str(),
+                            )
+                            .finish()
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                };
 
-                SavePosition::new(
-                    ClippedScrollable::vertical(
-                        self.state.clipped_scroll_state.clone(),
-                        list,
-                        styles::SCROLLBAR_WIDTH,
-                        theme.nonactive_ui_detail().into(),
-                        theme.active_ui_detail().into(),
-                        // Leave the scrollbar gutter background transparent.
-                        Fill::None,
-                    )
-                    .with_overlayed_scrollbar()
-                    .finish(),
-                    PALETTE_LIST_SAVE_POSITION_ID,
+                Scrollable::vertical(
+                    self.state.scroll_state.clone(),
+                    UniformList::new(self.state.list_state.clone(), item_count, build_items)
+                        .finish_scrollable(),
+                    styles::SCROLLBAR_WIDTH,
+                    theme.nonactive_ui_detail().into(),
+                    theme.active_ui_detail().into(),
+                    // Leave the scrollbar gutter background transparent.
+                    Fill::None,
                 )
+                .with_overlayed_scrollbar()
                 .finish()
             }
         }
@@ -773,11 +677,11 @@ impl View {
                     return;
                 }
                 Some(WorkspaceAction::TogglePalette {
-                    mode: PaletteMode::Conversations,
+                    mode: PaletteMode::Symbols,
                     source: _,
                 }) => {
                     self.reset(ctx);
-                    self.set_active_query_filter(QueryFilter::Conversations, ctx);
+                    self.set_active_query_filter(QueryFilter::Code, ctx);
                     return;
                 }
                 Some(WorkspaceAction::TogglePalette {
@@ -809,8 +713,6 @@ impl View {
                         &pane_view_locator,
                     );
                 }
-
-                send_telemetry_from_ctx!(TelemetryEvent::SelectNavigationPaletteItem, ctx);
             }
             CommandPaletteItemAction::NavigateToTab {
                 pane_group_id,
@@ -824,62 +726,6 @@ impl View {
                         &pane_group_id,
                     );
                 }
-                send_telemetry_from_ctx!(TelemetryEvent::SelectNavigationPaletteItem, ctx);
-            }
-            CommandPaletteItemAction::NavigateToConversation {
-                pane_view_locator,
-                window_id,
-                conversation_id,
-                terminal_view_id,
-            } => {
-                let should_block = {
-                    window_id
-                        .and_then(|window_id| {
-                            active_terminal_in_window(window_id, ctx, |terminal_view, ctx| {
-                                !terminal_view
-                                    .ai_context_model()
-                                    .as_ref(ctx)
-                                    .can_start_new_conversation()
-                            })
-                        })
-                        .unwrap_or(false)
-                };
-
-                if should_block {
-                    if let Some(window_id) = window_id {
-                        ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
-                            toast_stack.add_ephemeral_toast(
-                                DismissibleToast::error(
-                                    "Cannot switch conversations while agent is monitoring a command."
-                                        .to_string(),
-                                ),
-                                window_id,
-                                ctx,
-                            );
-                        });
-                    }
-                    return;
-                }
-
-                ctx.dispatch_typed_action(&WorkspaceAction::RestoreOrNavigateToConversation {
-                    pane_view_locator,
-                    window_id,
-                    conversation_id,
-                    terminal_view_id,
-                    restore_layout: None,
-                });
-                send_telemetry_from_app_ctx!(TelemetryEvent::SelectNavigationPaletteItem, ctx);
-            }
-            CommandPaletteItemAction::ForkConversation { conversation_id } => {
-                ctx.dispatch_typed_action(&WorkspaceAction::ForkAIConversation {
-                    conversation_id,
-                    fork_from_exchange: None,
-                    summarize_after_fork: false,
-                    summarization_prompt: None,
-                    initial_prompt: None,
-                    initial_attachments: vec![],
-                    destination: ForkedConversationDestination::SplitPane,
-                });
             }
             CommandPaletteItemAction::OpenLaunchConfiguration {
                 open_in_active_window,
@@ -890,19 +736,8 @@ impl View {
                     OpenLaunchConfigArg {
                         open_in_active_window,
                         launch_config: config.deref().clone(),
-                        ui_location: LaunchConfigUiLocation::CommandPalette,
                     },
                 );
-            }
-            CommandPaletteItemAction::ExecuteWorkflow { id } => {
-                ctx.emit(Event::ExecuteWorkflow { id })
-            }
-            CommandPaletteItemAction::InvokeEnvironmentVariables { id } => {
-                ctx.emit(Event::InvokeEnvironmentVariables { id })
-            }
-            CommandPaletteItemAction::OpenNotebook { id } => ctx.emit(Event::OpenNotebook { id }),
-            CommandPaletteItemAction::ViewInWarpDrive { id } => {
-                ctx.emit(Event::ViewInWarpDrive { id })
             }
             CommandPaletteItemAction::NewSession { source } => {
                 self.dispatch_typed_action_on_view(source.action().deref(), ctx);
@@ -964,49 +799,6 @@ impl View {
                     "OpenProjectConvo action unexpectedly handled in command palette for project: {project_name}"
                 );
             }
-            CommandPaletteItemAction::NewConversation => {
-                let window_id = match self.binding_source.as_ref(ctx) {
-                    BindingSource::View { window_id, .. } => *window_id,
-                    BindingSource::None => return,
-                };
-
-                let (terminal_view_id, can_start_new_conversation) = {
-                    let terminal_view_id =
-                        active_terminal_in_window(window_id, ctx, |terminal_view, _| {
-                            terminal_view.id()
-                        });
-
-                    let should_block =
-                        active_terminal_in_window(window_id, ctx, |terminal_view, ctx| {
-                            !terminal_view
-                                .ai_context_model()
-                                .as_ref(ctx)
-                                .can_start_new_conversation()
-                        })
-                        .unwrap_or(false);
-
-                    (terminal_view_id, should_block)
-                };
-
-                if can_start_new_conversation {
-                    ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
-                        toast_stack.add_ephemeral_toast(
-                            DismissibleToast::error(
-                                "Cannot start a new conversation while agent is monitoring a command.".to_string(),
-                            ),
-                            window_id,
-                            ctx,
-                        );
-                    });
-                    return;
-                }
-
-                if let Some(terminal_view_id) = terminal_view_id {
-                    ctx.dispatch_typed_action(&WorkspaceAction::StartNewConversation {
-                        terminal_view_id,
-                    });
-                }
-            }
             CommandPaletteItemAction::NoOp => {
                 // No-op action (used for non-interactable separator items that don't do anything on click).
             }
@@ -1022,11 +814,6 @@ impl View {
         action: &dyn warpui::Action,
         ctx: &mut ViewContext<Self>,
     ) {
-        send_telemetry_from_ctx!(
-            TelemetryEvent::SelectCommandPaletteOption(format!("{action:?}")),
-            ctx
-        );
-
         let (window_id, view_id) = match self.binding_source.as_ref(ctx) {
             BindingSource::View {
                 window_id, view_id, ..

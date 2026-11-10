@@ -7,13 +7,12 @@ resolver = "2"
 
 # Include all members except serve-wasm (since it's a helper helper for serving
 # wasm binaries and not something we want to regularly compile or run
-# tests against) and integration (since it is only used for testing).
+# tests against).
 default-members = [
   "app",
   "crates/channel_versions",
   "crates/command",
   "crates/editor",
-  "crates/graphql",
   "crates/markdown_parser",
   "crates/sum_tree",
   "crates/warpui",
@@ -29,38 +28,27 @@ publish = false
 
 [workspace.dependencies]
 # Local workspace crates. This lets us reference them in other crates without specifying a path.
-ai = { path = "crates/ai" }
-ai_types = { path = "crates/ai_types" }
-app-installation-detection = { path = "crates/app-installation-detection" }
+code_types = { path = "crates/code_types" }
 asset_cache = { path = "crates/asset_cache" }
 asset_macro = { path = "crates/asset_macro" }
 build_cache = { path = "crates/build_cache" }
 channel_versions = { path = "crates/channel_versions", default-features = false }
+coconut_tools = { path = "crates/coconut_tools" }
 command = { path = "crates/command" }
-cloud_objects = { path = "crates/cloud_objects" }
-cloud_object_client = { path = "crates/cloud_object_client" }
-cloud_object_persistence = { path = "crates/cloud_object_persistence" }
-cloud_object_models = { path = "crates/cloud_object_models" }
-computer_use = { path = "crates/computer_use" }
 field_mask = { path = "crates/field_mask" }
-firebase = { path = "crates/firebase" }
 fuzzy_match = { path = "crates/fuzzy_match" }
 handlebars = { path = "crates/handlebars" }
 http_client = { path = "crates/http_client" }
 http_server = { path = "crates/http_server" }
-input_classifier = { path = "crates/input_classifier" }
-integration = { path = "crates/integration" }
 ipc = { path = "crates/ipc" }
 ipynb_parser = { path = "crates/ipynb_parser" }
 jsonrpc = { path = "crates/jsonrpc" }
+language_id = { path = "crates/language_id" }
 languages = { path = "crates/languages" }
 local_control = { path = "crates/local_control" }
 lsp = { path = "crates/lsp" }
 markdown_parser = { path = "crates/markdown_parser" }
-mcp = { path = "crates/mcp" }
-natural_language_detection = { path = "crates/natural_language_detection" }
 node_runtime = { path = "crates/node_runtime" }
-onboarding = { path = "crates/onboarding" }
 persistence = { path = "crates/persistence" }
 prevent_sleep = { path = "crates/prevent_sleep" }
 regex_dfas = { path = "crates/regex_dfas" }
@@ -77,10 +65,8 @@ syntax_tree = { path = "crates/syntax_tree" }
 ui_components = { path = "crates/ui_components" }
 vim = { path = "crates/vim" }
 virtual-fs = { path = "crates/virtual_fs" }
-voice_input = { path = "crates/voice_input" }
 warp = { path = "app" }
 warp_assets = { path = "crates/warp_assets" }
-warp_channel_config = { path = "crates/warp_channel_config" }
 warp_cli = { path = "crates/warp_cli" }
 warp_completer = { path = "crates/warp_completer" }
 warp_core = { path = "crates/warp_core" }
@@ -88,17 +74,10 @@ warp_editor = { path = "crates/editor" }
 warp_errors = { path = "crates/warp_errors" }
 warp_features = { path = "crates/warp_features" }
 warp_files = { path = "crates/warp_files" }
-warp_graphql = { path = "crates/graphql" }
-warp_graphql_schema = { path = "crates/warp_graphql_schema" }
-warp_harness_usage = { path = "crates/warp_harness_usage" }
 warp_isolation_platform = { path = "crates/isolation_platform" }
 warp_logging = { path = "crates/warp_logging" }
-warp_managed_secrets = { path = "crates/managed_secrets" }
-warp_multi_agent_client = { path = "crates/warp_multi_agent_client" }
 warp_ripgrep = { path = "crates/warp_ripgrep" }
 warp_search_core = { path = "crates/warp_search_core" }
-warp_server_auth = { path = "crates/warp_server_auth" }
-warp_server_client = { path = "crates/warp_server_client" }
 warp_terminal = { path = "crates/warp_terminal" }
 warp_util = { path = "crates/warp_util" }
 warp_web_event_bus = { path = "crates/warp_web_event_bus" }
@@ -164,6 +143,7 @@ futures-util = { version = "0.3", default-features = false }
 fs4 = { version = "0.13.1", features = ["sync"] }
 get-size = { version = "0.1.4", features = ["derive"] }
 globset = "0.4.18"
+grep = "0.4.1"
 gloo = { version = "0.11.0", default-features = false, features = [
   "events",
   "futures",
@@ -177,6 +157,7 @@ hyper = "1.6.0"
 html5ever = "0.35.0"
 http = "1.1.0"
 humantime = "2.1.0"
+ignore = "0.4.24"
 image = { version = "0.25.9", default-features = false, features = [
   "rayon",
   "jpeg",
@@ -187,12 +168,6 @@ image = { version = "0.25.9", default-features = false, features = [
 instant = { version = "0.1.12", features = ["wasm-bindgen"] }
 iso8601-duration = { version = "0.2.0", features = ["chrono", "serde"] }
 itertools = "0.14.0"
-jaq-json = { version = "2.0", features = ["serde"] }
-# Disabling the default `formats` feature is intended to avoid pulling in
-# CBOR/TOML/XML/YAML support, but `jaq-all` currently depends on `jaq-fmts`
-# with its default features enabled, which re-enables all those parsers transitively.
-# The long-term fix is https://github.com/01mf02/jaq/issues/431.
-jaq-all = { version = "0.1", default-features = false }
 jsonschema = { version = "0.45", default-features = false }
 lasso = { version = "0.7.3", features = ["multi-threaded"] }
 lazy_static = "1.4.0"
@@ -292,6 +267,7 @@ tempfile = "3.8.0"
 thiserror = "2.0.17"
 tokio = "1.47.1"
 tokio-util = { version = "0.7", features = ["io"] }
+toml = "0.9.6"
 toml_edit = "0.25.5"
 tower = "0.5.2"
 tower-http = "0.6.6"
@@ -348,8 +324,7 @@ version-compare = "0.1"
 vte = { git = "https://github.com/warpdotdev/vte.git", rev = "4b399c87b63ba88f45709edaa6383fc519f6c900", default-features = false }
 walkdir = "2"
 warp-workflows = { git = "https://github.com/warpdotdev/workflows", rev = "793a98ddda6ef19682aed66364faebd2829f0e01" }
-warp_multi_agent_api = { git = "https://github.com/warpdotdev/warp-proto-apis.git", rev = "8320a94875bce9e730d9bfc4abda1544279e5db3" }
-wasm-bindgen = "0.2.89"
+wasm-bindgen ="0.2.89"
 wasm-bindgen-futures = "0.4.42"
 web-sys = { version = "0.3.69", features = [
   "Blob",
@@ -397,6 +372,7 @@ winit = { git = "https://github.com/warpdotdev/winit.git", rev = "14db95a6863872
 x11rb = "0.13.0"
 mockito = "1.7.0"
 sysinfo = { version = "0.37.0", default-features = false, features = [
+  "network",
   "system",
   "multithread",
 ] }
@@ -577,10 +553,6 @@ tink-hybrid = { git = "https://github.com/warpdotdev/tink-rust", rev = "54b9ac9a
 
 tikv-jemallocator = { git = "https://github.com/warpdotdev/jemallocator.git", rev = "2ee30bfdf7059223b54810e4ea6c666f0a379e0b" }
 tikv-jemalloc-sys = { git = "https://github.com/warpdotdev/jemallocator.git", rev = "2ee30bfdf7059223b54810e4ea6c666f0a379e0b" }
-
-[patch."https://github.com/warpdotdev/warp-proto-apis.git"]
-# Uncomment for local development of warp-proto-apis
-# warp_multi_agent_api = { path = "../warp-proto-apis/apis/multi_agent/v1/gen/rust" }
 
 [patch."https://github.com/warpdotdev/session-sharing-protocol.git"]
 # Uncomment for local development of session-sharing-protocol

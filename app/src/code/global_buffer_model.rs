@@ -1336,6 +1336,14 @@ impl GlobalBufferModel {
         LspManagerModel::as_ref(ctx).server_for_path(path, ctx)
     }
 
+    fn lsp_servers_for_path(
+        &self,
+        path: &Path,
+        ctx: &mut ModelContext<Self>,
+    ) -> Vec<ModelHandle<LspServerModel>> {
+        LspManagerModel::as_ref(ctx).servers_for_path(path, ctx)
+    }
+
     fn log_lsp_sync_debug(&self, path: &Path, message: String, ctx: &mut ModelContext<Self>) {
         if cfg!(debug_assertions)
             && let Some(server) = self.lsp_server_for_path(path, ctx)
@@ -1404,27 +1412,38 @@ impl GlobalBufferModel {
         buffer_version: BufferVersion,
         ctx: &mut ModelContext<Self>,
     ) {
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.open_or_sync_document_with_server(&lsp_server, &buffer, path, buffer_version, ctx);
+        }
+    }
+
+    fn open_or_sync_document_with_server(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        buffer: &ModelHandle<Buffer>,
+        path: &Path,
+        buffer_version: BufferVersion,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         let current_version = buffer_version.as_usize();
-
-        let Some(lsp_server) = &self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
 
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
             return;
         };
 
-        let content = buffer.as_ref(ctx).text_with_line_ending().into_string();
-
-        let lsp_already_has_document = lsp_server
+        let last_synced = lsp_server
             .as_ref(ctx)
             .last_synced_version(&path_buf)
             .ok()
-            .flatten()
-            .is_some();
+            .flatten();
+        if last_synced == Some(current_version) {
+            return;
+        }
 
-        if lsp_already_has_document {
+        let content = buffer.as_ref(ctx).text_with_line_ending().into_string();
+
+        if last_synced.is_some() {
             // Buffer was recreated but LSP still has the document open.
             // Send a full-content didChange to resync.
             lsp_server.as_ref(ctx).log_to_server_log(
@@ -1440,16 +1459,13 @@ impl GlobalBufferModel {
                 text: content,
             }];
 
-            let Ok(sync_future) = lsp_server.as_ref(ctx).did_change_document(
+            if let Err(error) = lsp_server.as_ref(ctx).did_change_document(
                 path_buf,
                 current_version.into(),
                 content_changed_events,
-            ) else {
-                log::warn!("Failed to resync document with LSP server");
-                return;
-            };
-
-            ctx.spawn(sync_future, |_, _, _| {});
+            ) {
+                log::warn!("Failed to resync document with LSP server: {error}");
+            }
         } else {
             // First time opening this document with the LSP.
             self.log_lsp_sync_debug(
@@ -1476,10 +1492,17 @@ impl GlobalBufferModel {
 
     /// Sends `didClose` to the LSP server for the given path, if the document is open.
     fn close_document_with_lsp(&mut self, path: &Path, ctx: &mut ModelContext<Self>) {
-        let Some(lsp_server) = self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.close_document_with_server(&lsp_server, path, ctx);
+        }
+    }
 
+    fn close_document_with_server(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        path: &Path,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         if !lsp_server
             .as_ref(ctx)
@@ -1553,12 +1576,32 @@ impl GlobalBufferModel {
         previous_version: Option<usize>,
         ctx: &mut ModelContext<Self>,
     ) {
+        for lsp_server in self.lsp_servers_for_path(path, ctx) {
+            self.notify_server_of_content_change(
+                &lsp_server,
+                &buffer,
+                deltas,
+                path,
+                buffer_version,
+                previous_version,
+                ctx,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify_server_of_content_change(
+        &mut self,
+        lsp_server: &ModelHandle<LspServerModel>,
+        buffer: &ModelHandle<Buffer>,
+        deltas: &[PreciseDelta],
+        path: &Path,
+        buffer_version: BufferVersion,
+        previous_version: Option<usize>,
+        ctx: &mut ModelContext<Self>,
+    ) {
         let path_buf = path.to_path_buf();
         let current_version = buffer_version.as_usize();
-
-        let Some(lsp_server) = &self.lsp_server_for_path(path, ctx) else {
-            return;
-        };
 
         if !lsp_server.as_ref(ctx).is_ready_for_requests() {
             return;
@@ -1598,46 +1641,73 @@ impl GlobalBufferModel {
         }
 
         let line_ending_mode = buffer.as_ref(ctx).line_ending_mode();
-        let content_changed_events = if needs_full_sync {
-            // Send the full buffer content without a range.
+        let incremental = if needs_full_sync {
+            None
+        } else {
+            let buffer = buffer.as_ref(ctx);
+            deltas
+                .iter()
+                .map(|delta| {
+                    // LSP columns are UTF-16 units. Text before the edit is the same in the old
+                    // and new documents, so the start column is measured in the new buffer. The
+                    // deleted text is gone, so its width is only known when it was ASCII; any
+                    // other deletion falls back to a full sync rather than guess.
+                    let deleted_chars =
+                        delta.replaced_range.end.as_usize() - delta.replaced_range.start.as_usize();
+                    let deleted_bytes = delta.replaced_byte_range.end.as_usize()
+                        - delta.replaced_byte_range.start.as_usize();
+                    if deleted_chars != deleted_bytes {
+                        return None;
+                    }
+                    let start_offset = delta.replaced_range.start;
+                    let line_start = CharOffset::from(
+                        start_offset
+                            .as_usize()
+                            .saturating_sub(delta.replaced_points.start.column as usize),
+                    );
+                    let prefix: String = (line_start.as_usize()..start_offset.as_usize())
+                        .filter_map(|index| buffer.char_at(CharOffset::from(index)))
+                        .collect();
+                    let start_column = lsp::encoding::utf16_len(&prefix);
+                    let same_line =
+                        delta.replaced_points.start.row == delta.replaced_points.end.row;
+                    let end_column = if same_line {
+                        start_column + deleted_chars
+                    } else {
+                        delta.replaced_points.end.column as usize
+                    };
+                    let start = lsp::types::Location {
+                        line: delta.replaced_points.start.row.saturating_sub(1) as usize,
+                        column: start_column,
+                    };
+                    let end = lsp::types::Location {
+                        line: delta.replaced_points.end.row.saturating_sub(1) as usize,
+                        column: end_column,
+                    };
+
+                    Some(TextDocumentContentChangeEvent {
+                        range: Some(lsp::types::Range { start, end }),
+                        text: buffer
+                            .text_in_ranges(vec1![delta.resolved_range.clone()], line_ending_mode)
+                            .into_string(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+        };
+        let content_changed_events = incremental.unwrap_or_else(|| {
             vec![TextDocumentContentChangeEvent {
                 range: None,
                 text: buffer.as_ref(ctx).text_with_line_ending().into_string(),
             }]
-        } else {
-            deltas
-                .iter()
-                .map(|delta| {
-                    let start = lsp::types::Location {
-                        line: delta.replaced_points.start.row.saturating_sub(1) as usize,
-                        column: delta.replaced_points.start.column as usize,
-                    };
-                    let end = lsp::types::Location {
-                        line: delta.replaced_points.end.row.saturating_sub(1) as usize,
-                        column: delta.replaced_points.end.column as usize,
-                    };
+        });
 
-                    TextDocumentContentChangeEvent {
-                        range: Some(lsp::types::Range { start, end }),
-                        text: buffer
-                            .as_ref(ctx)
-                            .text_in_ranges(vec1![delta.resolved_range.clone()], line_ending_mode)
-                            .into_string(),
-                    }
-                })
-                .collect()
-        };
-
-        let Ok(sync_future) = lsp_server.as_ref(ctx).did_change_document(
+        if let Err(error) = lsp_server.as_ref(ctx).did_change_document(
             path_buf,
             current_version.into(),
             content_changed_events,
-        ) else {
-            log::warn!("Failed to sync document with LSP server");
-            return;
-        };
-
-        ctx.spawn(sync_future, |_, _, _| {});
+        ) {
+            log::warn!("Failed to sync document with LSP server: {error}");
+        }
     }
 
     /// Look up a remote buffer's `FileId` by host and path string.
@@ -2044,6 +2114,55 @@ impl GlobalBufferModel {
     // ── Public accessors ──────────────────────────────────────────────
 
     /// Returns the buffer text content for a given `FileId`.
+    /// The buffer for a local path when it is open and has finished loading.
+    pub fn loaded_buffer_for_path(
+        &self,
+        path: &Path,
+        ctx: &warpui::AppContext,
+    ) -> Option<ModelHandle<Buffer>> {
+        let id = self
+            .location_to_id
+            .get_by_left(&LocalOrRemotePath::Local(path.to_path_buf()))?;
+        let state = self.buffers.get(id)?;
+        if !state.is_loaded() {
+            return None;
+        }
+        state.buffer.upgrade(ctx)
+    }
+
+    /// Path and text of every loaded local buffer.
+    pub fn loaded_local_texts(&self, ctx: &warpui::AppContext) -> Vec<(PathBuf, String)> {
+        self.location_to_id
+            .iter()
+            .filter_map(|(location, id)| {
+                let LocalOrRemotePath::Local(path) = location else {
+                    return None;
+                };
+                let state = self.buffers.get(id).filter(|state| state.is_loaded())?;
+                let buffer = state.buffer.upgrade(ctx)?;
+                Some((path.clone(), buffer.as_ref(ctx).text().into_string()))
+            })
+            .collect()
+    }
+
+    /// Text of loaded local buffers whose content differs from the last load or save.
+    pub fn unsaved_local_buffers(&self, ctx: &warpui::AppContext) -> HashMap<PathBuf, String> {
+        self.location_to_id
+            .iter()
+            .filter_map(|(location, id)| {
+                let LocalOrRemotePath::Local(path) = location else {
+                    return None;
+                };
+                let state = self.buffers.get(id)?;
+                let base_version = state.base_content_version()?;
+                let buffer = state.buffer.upgrade(ctx)?;
+                let buffer = buffer.as_ref(ctx);
+                (!buffer.version_match(&base_version))
+                    .then(|| (path.clone(), buffer.text().into_string()))
+            })
+            .collect()
+    }
+
     pub fn content_for_file(&self, file_id: FileId, ctx: &warpui::AppContext) -> Option<String> {
         let state = self.buffers.get(&file_id)?;
         let buffer = state.buffer.upgrade(ctx)?;

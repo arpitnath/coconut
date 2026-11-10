@@ -135,12 +135,9 @@ impl<T: Action + Clone> SearchResultsMenuView<T> {
 
             match query_result_renderers {
                 Some(query_result_renderers) => {
-                    let query_result_iter = if range.end == 1 {
-                        query_result_renderers[range.start..].iter()
-                    } else {
-                        query_result_renderers[range.start..range.end].iter()
-                    };
-                    query_result_iter
+                    let len = query_result_renderers.len();
+                    query_result_renderers[range.start.min(len)..range.end.min(len)]
+                        .iter()
                         .enumerate()
                         .map(|(result_index, result_renderer)| {
                             let result_index = result_index + range.start;

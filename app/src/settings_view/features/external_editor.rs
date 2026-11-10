@@ -10,10 +10,8 @@ use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle};
 
 use crate::appearance::Appearance;
-use crate::send_telemetry_from_ctx;
-use crate::server::telemetry::TelemetryEvent;
 use crate::settings_view::settings_page::{
-    AdditionalInfo, LocalOnlyIconState, ToggleState, render_body_item, render_dropdown_item,
+    LocalOnlyIconState, ToggleState, render_body_item, render_dropdown_item,
 };
 use crate::util::file::external_editor::settings::{
     EditorChoice, EditorLayout, OpenCodePanelsFileEditor, OpenFileEditor, OpenFileLayout,
@@ -32,7 +30,6 @@ pub enum ExternalEditorAction {
     SetLayout(EditorLayout),
     TogglePreferMarkdownViewer,
     ToggleTabbedEditorView,
-    OpenUrl(String),
 }
 
 pub struct ExternalEditorView {
@@ -41,7 +38,6 @@ pub struct ExternalEditorView {
     layout_dropdown: ViewHandle<Dropdown<ExternalEditorAction>>,
     tabbed_editor_view_mouse_state: SwitchStateHandle,
     prefer_markdown_viewer_switch: SwitchStateHandle,
-    markdown_viewer_mouse_state: MouseStateHandle,
     local_only_icon_states: RefCell<HashMap<String, MouseStateHandle>>,
 }
 
@@ -108,7 +104,6 @@ impl ExternalEditorView {
             layout_dropdown,
             tabbed_editor_view_mouse_state: Default::default(),
             prefer_markdown_viewer_switch: Default::default(),
-            markdown_viewer_mouse_state: Default::default(),
             local_only_icon_states: Default::default(),
         }
     }
@@ -151,7 +146,7 @@ impl ExternalEditorView {
 
         let mut items = vec![default_app];
 
-        items.push(DropdownItem::new("Warp", make_action(EditorChoice::Warp)));
+        items.push(DropdownItem::new("Coconut", make_action(EditorChoice::Warp)));
         if FeatureFlag::AllowOpeningFileLinksUsingEditorEnv.is_enabled() {
             items.push(DropdownItem::new(
                 "$EDITOR",
@@ -173,7 +168,7 @@ impl ExternalEditorView {
             EditorChoice::ExternalEditor(editor) => {
                 dropdown.set_selected_by_name(format!("{editor}"), ctx)
             }
-            EditorChoice::Warp => dropdown.set_selected_by_name("Warp", ctx),
+            EditorChoice::Warp => dropdown.set_selected_by_name("Coconut", ctx),
             EditorChoice::EnvEditor => dropdown.set_selected_by_name("$EDITOR", ctx),
             EditorChoice::SystemDefault => dropdown.set_selected_by_name(default_option_text, ctx),
         };
@@ -184,14 +179,6 @@ impl ExternalEditorView {
         EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
             report_if_error!(settings.open_file_editor.set_value(*editor, ctx));
         });
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FeaturesPageAction {
-                action: "SetEditor".to_string(),
-                value: format!("{editor:?}")
-            },
-            ctx
-        );
     }
 
     fn set_code_panels_editor(&mut self, editor: &EditorChoice, ctx: &mut ViewContext<Self>) {
@@ -202,14 +189,6 @@ impl ExternalEditorView {
                     .set_value(*editor, ctx)
             );
         });
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FeaturesPageAction {
-                action: "SetCodePanelsEditor".to_string(),
-                value: format!("{editor:?}")
-            },
-            ctx
-        );
     }
 
     // Handles [`ExternalEditorAction::SetLayout`] by updating the external editor layout settings.
@@ -217,51 +196,27 @@ impl ExternalEditorView {
         EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
             report_if_error!(settings.open_file_layout.set_value(*layout, ctx));
         });
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FeaturesPageAction {
-                action: "SetLayout".to_string(),
-                value: format!("{layout:?}")
-            },
-            ctx
-        );
     }
 
     /// Handles [`ExternalEditorAction::TogglePreferMarkdownViewer`]
     /// preference.
     fn toggle_prefer_markdown_viewer(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_value = EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
+        EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
             let new_value = settings.prefer_markdown_viewer.toggle_and_save_value(ctx);
             report_if_error!(new_value);
             new_value.unwrap_or(PreferMarkdownViewer::default_value())
         });
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FeaturesPageAction {
-                action: "TogglePreferMarkdownViewer".to_string(),
-                value: new_value.to_string()
-            },
-            ctx
-        );
     }
 
     /// Handles [`ExternalEditorAction::TogglePreferTabbedEditorView`] by updating the tabbed file viewer preference.
     fn toggle_prefer_tabbed_editor_view(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_value = EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
+        EditorSettings::handle(ctx).update(ctx, |settings, ctx| {
             let new_value = settings
                 .prefer_tabbed_editor_view
                 .toggle_and_save_value(ctx);
             report_if_error!(new_value);
             new_value.unwrap_or(PreferTabbedEditorView::default_value())
         });
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FeaturesPageAction {
-                action: "ToggleTabbedEditorView".to_string(),
-                value: new_value.to_string()
-            },
-            ctx
-        );
     }
 }
 
@@ -309,7 +264,7 @@ impl View for ExternalEditorView {
 
         let default_layout = render_dropdown_item(
             appearance,
-            "Choose a layout to open files in Warp",
+            "Choose a layout to open files in Coconut",
             None,
             None,
             LocalOnlyIconState::for_setting(
@@ -357,15 +312,8 @@ impl View for ExternalEditorView {
         }
 
         column.add_child(render_body_item::<ExternalEditorAction>(
-            "Open Markdown files in Warp's Markdown Viewer by default".to_string(),
-            Some(AdditionalInfo {
-                mouse_state: self.markdown_viewer_mouse_state.clone(),
-                on_click_action: Some(ExternalEditorAction::OpenUrl(
-                    "https://docs.warp.dev/terminal/more-features/markdown-viewer".to_string(),
-                )),
-                secondary_text: None,
-                tooltip_override_text: None,
-            }),
+            "Open Markdown files in Coconut's Markdown Viewer by default".to_string(),
+            None,
             LocalOnlyIconState::for_setting(
                 PreferMarkdownViewer::storage_key(),
                 PreferMarkdownViewer::sync_to_cloud(),
@@ -405,9 +353,6 @@ impl TypedActionView for ExternalEditorView {
             }
             ExternalEditorAction::ToggleTabbedEditorView => {
                 self.toggle_prefer_tabbed_editor_view(ctx);
-            }
-            ExternalEditorAction::OpenUrl(url) => {
-                ctx.open_url(url.as_str());
             }
         }
     }

@@ -1,0 +1,10 @@
+id = "yaml-language-server"
+name = "YAML Language Server"
+languages = ["yaml"]
+command = "yaml-language-server"
+args = ["--stdio"]
+priority = 10
+
+[install]
+kind = "npm"
+packages = ["yaml-language-server"]

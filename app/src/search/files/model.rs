@@ -2,17 +2,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use fuzzy_match::{
-    FuzzyMatchResult, contains_wildcards, match_indices_case_insensitive,
-    match_wildcard_pattern_case_insensitive,
-};
+use fuzzy_match::{FuzzyMatchResult, contains_wildcards, match_wildcard_pattern_case_insensitive};
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
 
 cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         use crate::workspace::ActiveSession;
-        use command::blocking::Command;
         use repo_metadata::local_model::GetContentsArgs;
         use repo_metadata::wrapper_model::RepoMetadataEvent;
         use repo_metadata::RepoMetadataModel;
@@ -96,6 +93,38 @@ impl FileSearchModel {
         let working_dir =
             active_window_id.and_then(|wid| ActiveSession::as_ref(app).working_directory(wid))?;
         DetectedRepositories::as_ref(app).get_root_for_path(working_dir)
+    }
+
+    /// Roots of the project the active window's active tab belongs to, primary first; empty
+    /// outside a project.
+    pub fn project_roots(app: &AppContext) -> Vec<PathBuf> {
+        app.windows()
+            .state()
+            .active_window
+            .and_then(|window_id| {
+                crate::workspace::WorkspaceRegistry::as_ref(app).get(window_id, app)
+            })
+            .map(|workspace| workspace.as_ref(app).active_project_roots(app))
+            .unwrap_or_default()
+    }
+
+    /// Roots file search indexes: every project root inside a project, else the repo of the
+    /// active session.
+    #[cfg(feature = "local_fs")]
+    pub fn search_roots(&self, app: &AppContext) -> Vec<LocalOrRemotePath> {
+        let roots = Self::project_roots(app);
+        if roots.is_empty() {
+            return self.repo_root_location(app).into_iter().collect();
+        }
+        roots.into_iter().map(LocalOrRemotePath::Local).collect()
+    }
+
+    #[cfg(not(feature = "local_fs"))]
+    pub fn search_roots(
+        &self,
+        _app: &AppContext,
+    ) -> Vec<warp_util::local_or_remote_path::LocalOrRemotePath> {
+        Vec::new()
     }
 
     #[cfg(not(feature = "local_fs"))]
@@ -223,44 +252,93 @@ impl FileSearchModel {
         include_folders: bool,
         app: &AppContext,
     ) -> Arc<Vec<FileSearchResult>> {
-        let Some(repo_root) = self.repo_root_location(app) else {
-            return Arc::new(Vec::new());
-        };
+        let roots = self.search_roots(app);
+        if let [repo_root] = roots.as_slice() {
+            return self.get_root_contents(repo_root, query, include_folders, app);
+        }
+        Arc::new(
+            roots
+                .iter()
+                .flat_map(|root| {
+                    self.get_root_contents(root, query, include_folders, app)
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
+    }
 
+    #[cfg(feature = "local_fs")]
+    fn get_root_contents(
+        &self,
+        repo_root: &LocalOrRemotePath,
+        query: &str,
+        include_folders: bool,
+        app: &AppContext,
+    ) -> Arc<Vec<FileSearchResult>> {
         // Query-filtered results are query-specific, so bypass the per-repo
         // cache and traverse the in-memory index fresh. The file-only variant
         // (`!include_folders`) is likewise uncached, since the shared cache
         // holds the directory-inclusive contents.
         if !query.is_empty() || !include_folders {
-            return Arc::new(self.get_contents_from_repo(&repo_root, query, include_folders, app));
+            return Arc::new(self.get_contents_from_repo(repo_root, query, include_folders, app));
         }
 
-        if let Some(cached) = self.repo_contents_cache.borrow().get(&repo_root) {
+        if let Some(cached) = self.repo_contents_cache.borrow().get(repo_root) {
             return cached.clone();
         }
 
-        let contents = self.get_contents_from_repo(&repo_root, query, include_folders, app);
+        let contents = self.get_contents_from_repo(repo_root, query, include_folders, app);
 
         let arc = Arc::new(contents);
         self.repo_contents_cache
             .borrow_mut()
-            .insert(repo_root, arc.clone());
+            .insert(repo_root.clone(), arc.clone());
         arc
     }
 
-    /// Gets repository contents with git status information for prioritization.
-    /// Reuses the cached repo contents from `get_repo_contents`.
+    /// Gets the cached repository contents and the local roots whose git status ranks them.
     #[cfg(feature = "local_fs")]
-    pub fn get_repo_contents_with_git_status(
+    pub fn get_repo_contents_with_git_roots(
         &self,
         app: &AppContext,
-    ) -> (Arc<Vec<FileSearchResult>>, HashSet<String>) {
+    ) -> (Arc<Vec<FileSearchResult>>, Vec<PathBuf>) {
         let contents = self.get_repo_contents("", app);
-        let git_changed_files = self
-            .repo_root(app)
-            .and_then(|repo_root| self.get_git_changed_files(&repo_root).ok())
-            .unwrap_or_default();
-        (contents, git_changed_files)
+        let roots = self
+            .search_roots(app)
+            .iter()
+            .filter_map(|root| root.to_local_path().map(Path::to_path_buf))
+            .collect();
+        (contents, roots)
+    }
+
+    /// Captures each search root's file index so files can be matched off the main thread.
+    #[cfg(feature = "local_fs")]
+    pub fn repo_file_snapshots(&self, query: &str, app: &AppContext) -> Vec<RootSnapshot> {
+        let repo_metadata = RepoMetadataModel::as_ref(app);
+        self.search_roots(app)
+            .into_iter()
+            .filter_map(|root| match &root {
+                LocalOrRemotePath::Local(path) => {
+                    let canonical = dunce::canonicalize(path).ok()?;
+                    let id = RepositoryIdentifier::try_local(path)?;
+                    let entry = repo_metadata.local_file_tree_snapshot(id.local_path()?, app)?;
+                    Some(RootSnapshot::Local {
+                        entry,
+                        root: canonical,
+                    })
+                }
+                LocalOrRemotePath::Remote(_) => Some(RootSnapshot::Files(Arc::new(
+                    self.get_contents_from_repo(&root, query, false, app),
+                ))),
+            })
+            .collect()
+    }
+
+    #[cfg(not(feature = "local_fs"))]
+    pub fn repo_file_snapshots(&self, _query: &str, _app: &AppContext) -> Vec<RootSnapshot> {
+        Vec::new()
     }
 
     /// Gets repository contents from the LocalRepoMetadataModel for the current working directory (WASM stub)
@@ -279,13 +357,12 @@ impl FileSearchModel {
         Arc::new(Vec::new())
     }
 
-    /// Gets repository contents with git status information for prioritization (WASM stub)
     #[cfg(not(feature = "local_fs"))]
-    pub fn get_repo_contents_with_git_status(
+    pub fn get_repo_contents_with_git_roots(
         &self,
         _app: &AppContext,
-    ) -> (Arc<Vec<FileSearchResult>>, HashSet<String>) {
-        (Arc::new(Vec::new()), HashSet::new())
+    ) -> (Arc<Vec<FileSearchResult>>, Vec<PathBuf>) {
+        (Arc::new(Vec::new()), Vec::new())
     }
 
     /// Builds the [`GetContentsArgs`] used to traverse repo metadata.
@@ -501,10 +578,10 @@ impl FileSearchModel {
         let filename = path.split('/').next_back().unwrap_or("");
 
         // Try to match the filename first
-        let filename_match = match_indices_case_insensitive(filename, query);
+        let filename_match = scored_match(filename, query);
 
         // Try to match the full path
-        let path_match = match_indices_case_insensitive(path, query).map(|mut result| {
+        let path_match = scored_match(path, query).map(|mut result| {
             result.score =
                 Self::apply_path_proximity_ranking(path, &result.matched_indices, result.score);
             result
@@ -513,7 +590,7 @@ impl FileSearchModel {
         match (filename_match, path_match) {
             (Some(filename_result), Some(path_result)) => {
                 // Calculate filename offset in the full path
-                let filename_start_offset = path.len() - filename.len();
+                let filename_start_offset = path.chars().count() - filename.chars().count();
 
                 // Check if filename had matches before consuming it
                 let filename_has_matches = !filename_result.matched_indices.is_empty();
@@ -558,7 +635,7 @@ impl FileSearchModel {
             }
             (Some(mut filename_result), None) => {
                 // Only filename matched, adjust indices to full path
-                let filename_start_offset = path.len() - filename.len();
+                let filename_start_offset = path.chars().count() - filename.chars().count();
                 filename_result.matched_indices = filename_result
                     .matched_indices
                     .into_iter()
@@ -673,54 +750,120 @@ impl FileSearchModel {
         original_score + proximity_bonus
     }
 
-    /// Get git changed files (modified, added, renamed, etc.) for prioritization
-    #[cfg(feature = "local_fs")]
-    pub fn get_git_changed_files(
-        &self,
-        repo_path: &Path,
-    ) -> Result<HashSet<String>, std::io::Error> {
+    /// Files with git changes (modified, added, renamed, etc.) across `roots`, for prioritization.
+    // ponytail: one set of relative paths across roots; a path changed in one root also
+    // ranks its namesake in another. Key by root if that shows up.
+    pub async fn git_changed_files(roots: Vec<PathBuf>) -> HashSet<String> {
         let mut changed_files = HashSet::new();
-
-        log::debug!("[GIT OPERATION] model.rs get_git_changed_files git status --porcelain");
-        // Run `git status --porcelain` to get changed files
-        let output = Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(repo_path)
-            .output()?;
-
-        if !output.status.success() {
-            // Not a git repository or git command failed
-            return Ok(changed_files);
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        for line in stdout.lines() {
-            if line.len() >= 3 {
-                // Git status --porcelain format: XY filename
-                // Where X is index status, Y is working tree status
-                let filename = &line[3..];
-
-                // Handle quoted filenames (for special characters)
-                let clean_filename = if filename.starts_with('"') && filename.ends_with('"') {
-                    // Basic unquoting - in practice git escapes special chars
-                    &filename[1..filename.len() - 1]
-                } else {
-                    filename
-                };
-
-                changed_files.insert(clean_filename.to_string());
+        for root in roots {
+            if let Ok(output) =
+                warp_util::git::run_git_command(&root, &["status", "--porcelain"]).await
+            {
+                changed_files.extend(parse_git_status_porcelain(&output));
             }
         }
-
-        Ok(changed_files)
+        changed_files
     }
+}
+
+/// A search root captured on the main thread so it can be matched on a background thread.
+pub enum RootSnapshot {
+    #[cfg(feature = "local_fs")]
+    Local {
+        entry: repo_metadata::FileTreeEntry,
+        root: PathBuf,
+    },
+    Files(Arc<Vec<FileSearchResult>>),
+}
+
+pub struct FileMatch {
+    pub file: FileSearchResult,
+    pub result: FuzzyMatchResult,
+}
+
+impl RootSnapshot {
+    /// Fuzzy-matches the root's files against `query` once, stopping early when `cancelled`.
+    pub fn matches(&self, query: &str, cancelled: &AtomicBool) -> Vec<FileMatch> {
+        match self {
+            #[cfg(feature = "local_fs")]
+            RootSnapshot::Local { entry, root } => {
+                let project_directory = root.to_string_lossy().to_string();
+                let mut matches = Vec::new();
+                let mut visited = 0usize;
+                entry.walk_files(&mut |file| {
+                    visited += 1;
+                    if visited % MATCH_CHUNK == 0 && cancelled.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let local = file.path.to_local_path_lossy();
+                    let Ok(relative) = local.strip_prefix(root) else {
+                        return true;
+                    };
+                    let path = relative.to_string_lossy();
+                    let Some(result) = FileSearchModel::fuzzy_match_path(&path, query) else {
+                        return true;
+                    };
+                    matches.push(FileMatch {
+                        file: FileSearchResult {
+                            path: path.into_owned(),
+                            project_directory: project_directory.clone(),
+                            is_directory: false,
+                        },
+                        result,
+                    });
+                    matches.len() < repo_metadata::local_model::MAX_REPO_CONTENTS_RESULTS
+                });
+                matches
+            }
+            RootSnapshot::Files(files) => {
+                let mut matches = Vec::new();
+                for chunk in files.chunks(MATCH_CHUNK) {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    matches.extend(chunk.iter().filter(|file| !file.is_directory).filter_map(
+                        |file| {
+                            Some(FileMatch {
+                                result: FileSearchModel::fuzzy_match_path(&file.path, query)?,
+                                file: file.clone(),
+                            })
+                        },
+                    ));
+                }
+                matches
+            }
+        }
+    }
+}
+
+const MATCH_CHUNK: usize = 50;
+
+fn parse_git_status_porcelain(output: &str) -> HashSet<String> {
+    output
+        .lines()
+        .filter(|line| line.len() >= 3)
+        .map(|line| {
+            let filename = &line[3..];
+            if filename.starts_with('"') && filename.ends_with('"') && filename.len() >= 2 {
+                filename[1..filename.len() - 1].to_string()
+            } else {
+                filename.to_string()
+            }
+        })
+        .collect()
 }
 
 impl SingletonEntity for FileSearchModel {}
 
 impl Entity for FileSearchModel {
     type Event = ();
+}
+
+fn scored_match(text: &str, query: &str) -> Option<FuzzyMatchResult> {
+    fuzzy_match::scored::score(query, text).map(|found| FuzzyMatchResult {
+        score: found.score,
+        matched_indices: found.positions,
+    })
 }
 
 #[cfg(test)]

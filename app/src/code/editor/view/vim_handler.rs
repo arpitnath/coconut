@@ -1024,7 +1024,13 @@ impl CodeEditorView {
         };
         let scroll_pixels = (signed_lines * model.line_height(ctx)).into_pixels();
         self.model.update(ctx, |model, ctx| {
-            model.vim_move_vertical_by_offset(lines as u32, direction, false, ctx);
+            model.vim_move_vertical_by_offset_with_autoscroll(
+                lines as u32,
+                direction,
+                false,
+                AutoScrollBehavior::None,
+                ctx,
+            );
             model.render_state().update(ctx, |render_state, ctx| {
                 render_state.scroll(scroll_pixels, ctx);
             });

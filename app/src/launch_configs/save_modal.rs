@@ -25,8 +25,6 @@ use crate::editor::{
     EditorView, Event as EditorEvent, PropagateAndNoOpNavigationKeys, SingleLineEditorOptions,
 };
 use crate::launch_configs::launch_config::LaunchConfig;
-use crate::send_telemetry_from_ctx;
-use crate::server::telemetry::TelemetryEvent;
 use crate::user_config::launch_configs_dir;
 #[cfg(feature = "local_fs")]
 use crate::user_config::{WarpConfig, util::file_name_to_human_readable_name};
@@ -37,7 +35,6 @@ use crate::util::openable_file_type::FileTarget;
 const MODAL_WIDTH: f32 = 660.;
 const SIDE_PADDING: f32 = 16.;
 const BUTTON_SIZE: f32 = 24.;
-const DOC_LINK_WIDTH: f32 = 120.;
 const SAVE_CONFIG_BUTTON_LABEL: &str = "Save Configuration";
 const OPEN_FILE_BUTTON_LABEL: &str = "Open YAML File";
 
@@ -87,7 +84,6 @@ impl Entity for SnapshotTrigger {
 #[derive(Default)]
 struct SaveModalMouseStates {
     close_button_state: MouseStateHandle,
-    documentation_link_state: MouseStateHandle,
     save_button_state: MouseStateHandle,
     open_file_button_state: MouseStateHandle,
 }
@@ -254,7 +250,6 @@ impl LaunchConfigSaveModal {
                 target,
                 line_col: None,
             });
-            send_telemetry_from_ctx!(TelemetryEvent::OpenLaunchConfigFile, ctx);
         }
     }
 
@@ -473,23 +468,11 @@ impl LaunchConfigSaveModal {
 
     pub fn saved_successfully(&mut self, file_name: String, ctx: &mut ViewContext<Self>) {
         self.set_save_state(SaveState::Success, Some(file_name));
-        send_telemetry_from_ctx!(
-            TelemetryEvent::SaveLaunchConfig {
-                state: SaveState::Success,
-            },
-            ctx
-        );
         ctx.notify();
     }
 
     pub fn failed_save(&mut self, failure_type: FailureType, ctx: &mut ViewContext<Self>) {
         self.set_save_state(SaveState::Failure(failure_type), None);
-        send_telemetry_from_ctx!(
-            TelemetryEvent::SaveLaunchConfig {
-                state: SaveState::Failure(failure_type)
-            },
-            ctx
-        );
         ctx.notify();
     }
 
@@ -520,29 +503,6 @@ impl LaunchConfigSaveModal {
                 .finish(),
         );
 
-        let link_to_docs = Container::new(
-            ConstrainedBox::new(
-                appearance
-                    .ui_builder()
-                    .link(
-                        "Link to Documentation".to_string(),
-                        Some(
-                            "https://docs.warp.dev/terminal/sessions/launch-configurations"
-                                .to_string(),
-                        ),
-                        None,
-                        self.mouse_states.documentation_link_state.clone(),
-                    )
-                    .soft_wrap(false)
-                    .build()
-                    .finish(),
-            )
-            .with_width(DOC_LINK_WIDTH)
-            .finish(),
-        )
-        .with_uniform_padding(SIDE_PADDING)
-        .finish();
-
         let info = match &self.save_state {
             SaveState::Success => header
                 .with_child(
@@ -553,8 +513,7 @@ impl LaunchConfigSaveModal {
                     ])
                     .with_padding_bottom(24.)
                     .finish(),
-                )
-                .with_child(link_to_docs),
+                ),
             SaveState::Failure(failure_type) => header.with_child(
                 self.render_text_block(
                     appearance,
@@ -591,7 +550,6 @@ impl LaunchConfigSaveModal {
                         .with_padding_bottom(24.)
                         .finish(),
                     )
-                    .with_child(link_to_docs)
                     .with_child(self.render_editor(app))
             }
         };

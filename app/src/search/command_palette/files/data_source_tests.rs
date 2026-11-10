@@ -43,7 +43,9 @@ fn any_file_result(results: &[QueryResult<CommandPaletteItemAction>]) -> bool {
 }
 fn current_folder_source(cached_contents: Vec<FileSearchResult>) -> FileDataSource {
     FileDataSource {
-        mode: FileDataSourceMode::CurrentFolder { cached_contents },
+        mode: FileDataSourceMode::CurrentFolder {
+            cached_contents: Arc::new(cached_contents),
+        },
     }
 }
 #[test]

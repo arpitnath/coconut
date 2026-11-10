@@ -1,31 +1,47 @@
 mod command_builder;
 pub use command_builder::CommandBuilder;
 
+mod candidate;
+pub use candidate::{InstallState, ManifestCandidate};
 mod config;
 mod language_server_candidate;
+#[cfg(not(target_arch = "wasm32"))]
+pub use language_server_candidate::CustomBinaryConfig;
 pub use language_server_candidate::LanguageServerCandidate;
 pub mod install;
 mod manager;
 mod model;
+pub mod registry;
+mod requests;
+pub use requests::{RequestKind, merge_completions, should_replay};
 
 #[cfg_attr(not(target_family = "wasm"), path = "server_repo_watcher.rs")]
 #[cfg_attr(target_family = "wasm", path = "server_repo_watcher_wasm.rs")]
 mod server_repo_watcher;
 
-pub mod servers;
 mod service;
-pub mod supported_servers;
 #[cfg(not(target_arch = "wasm32"))]
 mod transport;
 pub mod types;
+#[cfg(feature = "local_fs")]
+mod typescript;
 
-pub use config::{LanguageId, LspServerConfig, default_init_params};
+pub mod encoding;
+
+pub use config::{
+    LanguageId, LspServerConfig, default_init_params, lsp_uri_to_path, path_to_lsp_uri,
+};
 pub use jsonrpc::{JsonRpcService, ServerNotificationEvent, Transport};
 pub use lsp_types::notification::{self};
 pub use lsp_types::{Position, Range};
 pub use manager::{LspManagerModel, LspManagerModelEvent};
 pub use model::{
-    BackgroundTaskInfo, DocumentDiagnostics, LanguageServerId, LspEvent, LspServerModel, LspState,
+    BackgroundTaskInfo, DocumentDiagnostics, LanguageServerId, LspCapability, LspEvent,
+    LspServerModel, LspState,
+};
+pub use registry::{
+    Install, Origin, ServerId, ServerManifest, ServerRegistry, registry, reload_registry,
+    server_for, user_manifest_dir,
 };
 pub use service::LspService;
 pub use types::{HoverContents, HoverResult, MarkupKind, ReferenceLocation};
@@ -74,6 +90,7 @@ pub async fn spawn_lsp_service(
     logger: Option<SimpleLogger>,
 ) -> Result<LspServiceInitializationResult> {
     let workspace_root = config.initial_workspace().to_path_buf();
+    let settings = config.settings().clone();
 
     let resolved = match config.command_and_params().await {
         Ok(resolved) => resolved,
@@ -106,7 +123,13 @@ pub async fn spawn_lsp_service(
     );
 
     let (notify_tx, notify_rx) = async_channel::unbounded::<ServerNotificationEvent>();
-    let mut service = LspService::new(jsonrpc_service, notify_tx, workspace_root, logger.clone())?;
+    let mut service = LspService::new(
+        jsonrpc_service,
+        notify_tx,
+        workspace_root,
+        settings,
+        logger.clone(),
+    )?;
 
     if let Err(e) = service.initialize(resolved.params).await {
         if let Some(ref logger) = logger {

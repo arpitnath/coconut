@@ -7,8 +7,7 @@
 //! [Remote session initialization](https://www.figma.com/design/r0BO9cTZCK6pDE6qerg2K0/Remote-session-initialization).
 //!
 //! The view owns:
-//! - a child [`KeyboardNavigableButtons`] handle for the two selectable
-//!   cards ("Install Warp's SSH extension" / "Continue without installing"),
+//! - the two choice buttons ("Install Warp's SSH extension" / "Continue without installing"),
 //! - the [`SessionId`] this prompt is scoped to (used for event forwarding),
 //! - the current "Don't ask me this again" checked state (purely local to
 //!   this prompt instance; persisted to `ssh_extension_install_mode` only
@@ -24,25 +23,20 @@ use warpui::elements::{
     MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text,
 };
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonVariant;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity, TypedActionView, View, ViewContext,
     ViewHandle,
 };
 
-use crate::ai::blocklist::block::keyboard_navigable_buttons::{
-    KeyboardNavigableButtons, rich_navigation_button,
-};
-use crate::ai::blocklist::inline_action::inline_action_header::{
-    HeaderConfig, INLINE_ACTION_HORIZONTAL_PADDING,
-};
-use crate::server::telemetry::TelemetryEvent;
+use crate::Appearance;
 use crate::terminal::model::session::SessionId;
 use crate::terminal::warpify::settings::{SshExtensionInstallMode, WarpifySettings};
 use crate::ui_components::blended_colors;
-use crate::{Appearance, send_telemetry_from_ctx};
 
 const PROMPT_BORDER_RADIUS: f32 = 8.;
+const HORIZONTAL_PADDING: f32 = 16.;
 
 #[derive(Clone, Debug)]
 pub enum SshRemoteServerChoiceViewAction {
@@ -62,7 +56,8 @@ pub enum SshRemoteServerChoiceViewEvent {
 /// Choice block prompting the user to install the remote-server binary on the remote host or skip.
 pub struct SshRemoteServerChoiceView {
     session_id: SessionId,
-    buttons: ViewHandle<KeyboardNavigableButtons>,
+    install_mouse_state: MouseStateHandle,
+    skip_mouse_state: MouseStateHandle,
     do_not_ask_again_mouse_state: MouseStateHandle,
     do_not_ask_again_label_mouse_state: MouseStateHandle,
     manage_settings_mouse_state: MouseStateHandle,
@@ -71,37 +66,11 @@ pub struct SshRemoteServerChoiceView {
 }
 
 impl SshRemoteServerChoiceView {
-    pub fn new(session_id: SessionId, ctx: &mut ViewContext<Self>) -> Self {
-        let buttons = ctx.add_typed_action_view(|_| {
-            KeyboardNavigableButtons::new(vec![
-                rich_navigation_button(
-                    "Install Warp's SSH extension".to_string(),
-                    Some(
-                        "Install Warp's extension to enable agent features like file browsing, \
-                         code review, and intelligent command completions in this session."
-                            .to_string(),
-                    ),
-                    /* recommended */ true,
-                    MouseStateHandle::default(),
-                    SshRemoteServerChoiceViewAction::Install,
-                ),
-                rich_navigation_button(
-                    "Continue without installing".to_string(),
-                    Some(
-                        "You'll still get a Warpified experience just without the coding \
-                         features."
-                            .to_string(),
-                    ),
-                    /* recommended */ false,
-                    MouseStateHandle::default(),
-                    SshRemoteServerChoiceViewAction::Skip,
-                ),
-            ])
-        });
-
+    pub fn new(session_id: SessionId, _ctx: &mut ViewContext<Self>) -> Self {
         Self {
             session_id,
-            buttons,
+            install_mouse_state: MouseStateHandle::default(),
+            skip_mouse_state: MouseStateHandle::default(),
             do_not_ask_again_mouse_state: MouseStateHandle::default(),
             do_not_ask_again_label_mouse_state: MouseStateHandle::default(),
             manage_settings_mouse_state: MouseStateHandle::default(),
@@ -113,25 +82,51 @@ impl SshRemoteServerChoiceView {
         self.session_id
     }
 
-    pub fn buttons(&self) -> &ViewHandle<KeyboardNavigableButtons> {
-        &self.buttons
+    fn render_header(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        Container::new(
+            Text::new(
+                "Choose your experience for this remote session:",
+                appearance.ui_font_family(),
+                appearance.monospace_font_size(),
+            )
+            .with_color(theme.main_text_color(theme.background()).into_solid())
+            .finish(),
+        )
+        .with_uniform_padding(HORIZONTAL_PADDING)
+        .finish()
     }
 
-    fn render_header(&self, app: &AppContext) -> Box<dyn Element> {
-        // Match the Figma design: a plain title row, no icon / chevron /
-        // action buttons. `HeaderConfig` without an `interaction_mode` set
-        // renders exactly that.
-        HeaderConfig::new("Choose your experience for this remote session:", app)
-            .with_corner_radius_override(CornerRadius::with_top(Radius::Pixels(
-                PROMPT_BORDER_RADIUS,
-            )))
-            .render_header(app, None)
-    }
-
-    fn render_buttons(&self) -> Box<dyn Element> {
-        Container::new(ChildView::new(&self.buttons).finish())
-            .with_uniform_padding(INLINE_ACTION_HORIZONTAL_PADDING)
-            .finish()
+    fn render_buttons(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let install = appearance
+            .ui_builder()
+            .button(ButtonVariant::Accent, self.install_mouse_state.clone())
+            .with_centered_text_label("Install Coconut's SSH extension".to_owned())
+            .build()
+            .with_cursor(Cursor::PointingHand)
+            .on_click(|ctx, _, _| {
+                ctx.dispatch_typed_action(SshRemoteServerChoiceViewAction::Install)
+            })
+            .finish();
+        let skip = appearance
+            .ui_builder()
+            .button(ButtonVariant::Secondary, self.skip_mouse_state.clone())
+            .with_centered_text_label("Continue without installing".to_owned())
+            .build()
+            .with_cursor(Cursor::PointingHand)
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(SshRemoteServerChoiceViewAction::Skip))
+            .finish();
+        Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(install)
+                .with_child(Container::new(skip).with_margin_left(8.).finish())
+                .finish(),
+        )
+        .with_padding_left(HORIZONTAL_PADDING)
+        .with_padding_right(HORIZONTAL_PADDING)
+        .with_padding_bottom(HORIZONTAL_PADDING)
+        .finish()
     }
 
     fn render_footer(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -176,7 +171,7 @@ impl SshRemoteServerChoiceView {
         let manage_settings_link = appearance
             .ui_builder()
             .link(
-                "Manage Warpify settings".into(),
+                "Manage Attach shell settings".into(),
                 None,
                 Some(Box::new(|ctx| {
                     ctx.dispatch_typed_action(SshRemoteServerChoiceViewAction::OpenWarpifySettings);
@@ -205,8 +200,8 @@ impl SshRemoteServerChoiceView {
         Container::new(row)
             .with_padding_top(8.)
             .with_padding_bottom(8.)
-            .with_padding_left(INLINE_ACTION_HORIZONTAL_PADDING)
-            .with_padding_right(INLINE_ACTION_HORIZONTAL_PADDING)
+            .with_padding_left(HORIZONTAL_PADDING)
+            .with_padding_right(HORIZONTAL_PADDING)
             .with_border(Border::top(1.).with_border_fill(border_color))
             .finish()
     }
@@ -221,14 +216,6 @@ impl View for SshRemoteServerChoiceView {
         "SshRemoteServerChoiceView"
     }
 
-    // Forwards focus to the inner [`KeyboardNavigableButtons`].
-    fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
-        if !focus_ctx.is_self_focused() {
-            return;
-        }
-        ctx.focus(&self.buttons);
-    }
-
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
@@ -236,8 +223,8 @@ impl View for SshRemoteServerChoiceView {
         let content = Flex::column()
             .with_main_axis_size(MainAxisSize::Min)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_header(app))
-            .with_child(self.render_buttons())
+            .with_child(self.render_header(appearance))
+            .with_child(self.render_buttons(appearance))
             .with_child(self.render_footer(appearance))
             .finish();
 
@@ -272,12 +259,6 @@ impl TypedActionView for SshRemoteServerChoiceView {
                             );
                         }
                     });
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::SetSshExtensionInstallMode {
-                            mode: mode.display_name(),
-                        },
-                        ctx
-                    );
                 }
                 ctx.emit(SshRemoteServerChoiceViewEvent::Install);
             }
@@ -291,23 +272,11 @@ impl TypedActionView for SshRemoteServerChoiceView {
                             );
                         }
                     });
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::SetSshExtensionInstallMode {
-                            mode: mode.display_name(),
-                        },
-                        ctx
-                    );
                 }
                 ctx.emit(SshRemoteServerChoiceViewEvent::Skip);
             }
             SshRemoteServerChoiceViewAction::ToggleDoNotAskAgain => {
                 self.do_not_ask_again = !self.do_not_ask_again;
-                send_telemetry_from_ctx!(
-                    TelemetryEvent::SshRemoteServerChoiceDoNotAskAgainToggled {
-                        checked: self.do_not_ask_again,
-                    },
-                    ctx
-                );
                 ctx.notify();
             }
             SshRemoteServerChoiceViewAction::OpenWarpifySettings => {

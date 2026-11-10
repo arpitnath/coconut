@@ -1,12 +1,8 @@
 mod accessibility;
-pub mod ai;
 mod alias_expansion;
 pub mod app_icon;
 pub mod app_installation_detection;
 mod block_visibility;
-mod changelog;
-pub mod cloud_preferences;
-pub mod cloud_preferences_syncer;
 mod code;
 mod debug;
 mod editor;
@@ -15,7 +11,6 @@ pub mod font;
 mod gpu;
 pub mod import;
 mod init;
-pub mod initializer;
 mod input;
 mod input_mode;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -24,21 +19,18 @@ mod local_control;
 pub mod macros;
 pub mod manager;
 pub mod native_preference;
-mod onboarding;
 mod pane;
 mod privacy;
+mod projects;
+pub use projects::ProjectsSettings;
 mod same_line_prompt_block;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod schema_generation;
 mod scroll;
 mod select;
-mod shared_object_limit_banner;
+pub mod session;
 mod ssh;
 mod theme;
-mod tui_autoupdate;
-mod tui_theme;
-mod tui_voice;
-mod tui_zero_state;
 mod vim_banner;
 
 #[cfg(test)]
@@ -46,11 +38,8 @@ mod vim_banner;
 mod schema_validation_tests;
 
 pub use accessibility::*;
-pub use ai::*;
 pub use alias_expansion::*;
 pub use block_visibility::*;
-pub use changelog::*;
-pub use cloud_preferences::*;
 pub use code::*;
 pub use debug::*;
 pub use editor::*;
@@ -64,23 +53,18 @@ pub use input_mode::*;
 pub use linux::*;
 pub use local_control::*;
 pub use native_preference::*;
-pub(crate) use onboarding::*;
 pub use pane::*;
 pub use privacy::*;
+pub use projects::*;
 pub use same_line_prompt_block::*;
 #[cfg(not(target_family = "wasm"))]
 pub use schema_generation::dump_settings_schema;
 pub use scroll::*;
 pub use select::*;
-pub use shared_object_limit_banner::*;
+pub use session::*;
 pub use ssh::*;
 pub use theme::*;
-pub use tui_autoupdate::*;
-pub use tui_theme::*;
-pub use tui_voice::*;
-pub use tui_zero_state::*;
 pub use vim_banner::*;
-use warp_core::user_preferences::GetUserPreferences as _;
 
 /// Describes errors encountered when loading settings from `settings.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +123,7 @@ use lazy_static::lazy_static;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+
 use settings::Setting as _;
 use warp_core::features::FeatureFlag;
 use warpui::elements::DEFAULT_UI_LINE_HEIGHT_RATIO;
@@ -152,12 +136,10 @@ use crate::themes::theme::{ThemeKind, WarpTheme};
 use crate::user_config::WarpConfig;
 
 // The following are user preferences keys.
-pub const CHANGELOG_VERSIONS: &str = "ChangelogVersions";
 pub const RESTORE_SESSION: &str = "RestoreSession";
 pub const INPUT_MODE: &str = "InputMode";
 pub const ACTIVATION_HOTKEY_ENABLED: &str = "ActivationHotkeyEnabled";
 pub const ACTIVATION_HOTKEY_KEYBINDING: &str = "ActivationHotkeyKeybinding";
-pub const DISMISSED_AI_ASSISTANT_WELCOME_KEY: &str = "DismissedWarpAIWarmWelcome";
 
 pub const TIMES_TO_SHOW_AUTOSUGGESTION_HINT: i8 = 2;
 pub const QUAKE_WINDOW_AUTOHIDE_SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
@@ -498,44 +480,6 @@ pub enum EnforceMinimumContrast {
 }
 
 impl Settings {
-    pub fn has_changelog_been_shown(changelog_version: &str, ctx: &mut AppContext) -> bool {
-        let changelog_versions = ctx
-            .private_user_preferences()
-            .read_value(CHANGELOG_VERSIONS)
-            .unwrap_or_default();
-        changelog_versions.is_some_and(|versions| -> bool {
-            let res = serde_json::from_str::<Value>(&versions);
-            match res {
-                Ok(versions) => versions[&changelog_version].as_bool().unwrap_or(false),
-                Err(e) => {
-                    log::warn!("Error deserializing changelog user default {e}");
-                    false
-                }
-            }
-        })
-    }
-
-    pub fn mark_changelog_shown(changelog_version: &str, ctx: &mut AppContext) -> bool {
-        ctx.private_user_preferences()
-            .read_value(CHANGELOG_VERSIONS)
-            .unwrap_or_default()
-            .map_or(Ok(json!({})), |versions| {
-                serde_json::from_str::<Value>(&versions)
-            })
-            .is_ok_and(|mut versions| {
-                log::info!(
-                    "Marking changelog {changelog_version} as shown in versions {versions:?}"
-                );
-
-                versions[&changelog_version] = Value::Bool(true);
-                let _ = ctx.private_user_preferences().write_value(
-                    CHANGELOG_VERSIONS,
-                    serde_json::to_string(&versions).expect("changelog versions should serialize"),
-                );
-                true
-            })
-    }
-
     pub fn theme_for_theme_kind(theme_kind: &ThemeKind, ctx: &mut AppContext) -> WarpTheme {
         match theme_kind {
             ThemeKind::InMemory(in_memory_theme) => in_memory_theme.theme(),

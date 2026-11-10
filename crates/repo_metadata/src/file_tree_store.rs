@@ -1,4 +1,5 @@
 mod file_tree_state;
+mod persistent_map;
 
 use std::sync::Arc;
 
@@ -39,6 +40,28 @@ impl FileTreeEntry {
         self.state_map.contains(path)
     }
 
+    /// Visits every non-ignored file depth-first until `visit` returns `false`.
+    pub fn walk_files(&self, visit: &mut impl FnMut(&FileTreeFileMetadata) -> bool) {
+        self.walk_files_from(self.root_directory(), visit);
+    }
+
+    fn walk_files_from(
+        &self,
+        path: &StandardizedPath,
+        visit: &mut impl FnMut(&FileTreeFileMetadata) -> bool,
+    ) -> bool {
+        if self.ignored(path) {
+            return true;
+        }
+        match self.get(path) {
+            Some(FileTreeEntryState::File(file)) => visit(file),
+            Some(FileTreeEntryState::Directory(_)) => self
+                .child_paths(path)
+                .all(|child| self.walk_files_from(child, visit)),
+            None => true,
+        }
+    }
+
     pub fn root_directory(&self) -> &Arc<StandardizedPath> {
         &self.root_path
     }
@@ -66,6 +89,18 @@ impl FileTreeEntry {
         path: &StandardizedPath,
     ) -> impl Iterator<Item = &Arc<StandardizedPath>> {
         self.state_map.children(path)
+    }
+
+    /// Children of `path` ordered by `compare`. The order is cached per directory and dropped
+    /// when that directory's children change, so every caller of one tree must pass the same
+    /// ordering.
+    pub fn sorted_child_paths(
+        &self,
+        path: &StandardizedPath,
+        compare: fn(&StandardizedPath, &StandardizedPath, &FileTreeEntry) -> std::cmp::Ordering,
+    ) -> Arc<Vec<Arc<StandardizedPath>>> {
+        self.state_map
+            .sorted_children(path, |children| children.sort_by(|a, b| compare(a, b, self)))
     }
 
     pub fn get_mut(&mut self, path: &StandardizedPath) -> Option<&mut FileTreeEntryState> {

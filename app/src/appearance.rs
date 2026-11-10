@@ -8,7 +8,6 @@ mod macos_app_icon {
     pub use objc2::{AnyThread, MainThreadMarker};
     pub use objc2_app_kit::{NSApplication, NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
     pub use objc2_foundation::{NSBundle, NSString, ns_string};
-    pub use warp_core::channel::{Channel, ChannelState};
 
     pub use crate::settings::app_icon::{AppIcon, AppIconSettings, AppIconSettingsChangedEvent};
 }
@@ -19,8 +18,8 @@ pub use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 
 use crate::ASSETS;
 use crate::settings::{
-    FontSettings, FontSettingsChangedEvent, MonospaceFontSize, Settings, ThemeSettings,
-    active_theme_kind,
+    DEFAULT_MONOSPACE_FONT_NAME, FontSettings, FontSettingsChangedEvent, MonospaceFontSize,
+    Settings, ThemeSettings, active_theme_kind,
 };
 use crate::themes::theme::{ThemeKind, WarpTheme};
 
@@ -207,9 +206,7 @@ impl AppearanceManager {
             // revert to the icon we started up with. We therefore need to use an in-memory
             // override to display the default icon. This has the drawback of _not_ inheriting the
             // preferred icon style, but that icon style _will_ apply on next app restart.
-            if icon == AppIcon::Default
-                && ChannelState::channel() != Channel::Local
-                && self.app_icon_at_startup == AppIcon::Default
+            if icon == AppIcon::Default && self.app_icon_at_startup == AppIcon::Default
             {
                 log::debug!("User has default icon selected, resetting to bundle default");
                 // Reset to nil to use the bundle's default icon.
@@ -281,7 +278,7 @@ impl SingletonEntity for AppearanceManager {}
 
 fn load_default_monospace_font_family(ctx: &mut AppContext) -> anyhow::Result<FamilyId> {
     warpui::fonts::Cache::handle(ctx).update(ctx, |font_cache, _| {
-        let default_monospace_font_family = font_cache.load_family_from_bytes(
+        font_cache.load_family_from_bytes(
             "Hack",
             vec![
                 ASSETS.get("bundled/fonts/hack/Hack-Italic.ttf")?.to_vec(),
@@ -289,6 +286,23 @@ fn load_default_monospace_font_family(ctx: &mut AppContext) -> anyhow::Result<Fa
                 ASSETS.get("bundled/fonts/hack/Hack-Regular.ttf")?.to_vec(),
                 ASSETS
                     .get("bundled/fonts/hack/Hack-BoldItalic.ttf")?
+                    .to_vec(),
+            ],
+        )?;
+        let default_monospace_font_family = font_cache.load_family_from_bytes(
+            DEFAULT_MONOSPACE_FONT_NAME,
+            vec![
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Italic.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Bold.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-Regular.ttf")?
+                    .to_vec(),
+                ASSETS
+                    .get("bundled/fonts/jetbrains_mono/JetBrainsMonoNerdFont-BoldItalic.ttf")?
                     .to_vec(),
             ],
         )?;

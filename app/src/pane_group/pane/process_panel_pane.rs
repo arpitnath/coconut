@@ -2,8 +2,7 @@ use warpui::{AppContext, ModelHandle, SingletonEntity, View, ViewContext, ViewHa
 
 use super::view::PaneView;
 use super::{
-    DetachType, PaneConfiguration, PaneContent, PaneGroup, PaneId, ShareableLink,
-    ShareableLinkError,
+    DetachType, PaneConfiguration, PaneContent, PaneGroup, PaneId,
 };
 use crate::app_state::LeafContents;
 use crate::system::process_panel_manager::ProcessPanelManager;
@@ -114,13 +113,6 @@ impl PaneContent for ProcessPanelPane {
     fn focus(&self, ctx: &mut ViewContext<PaneGroup>) {
         self.process_panel_view(ctx)
             .update(ctx, |view, ctx| view.focus(ctx));
-    }
-
-    fn shareable_link(
-        &self,
-        _ctx: &mut ViewContext<PaneGroup>,
-    ) -> Result<ShareableLink, ShareableLinkError> {
-        Ok(ShareableLink::Base)
     }
 
     fn pane_configuration(&self) -> ModelHandle<PaneConfiguration> {

@@ -1,6 +1,6 @@
 //! A compact, read-only side pane listing this app's process tree, refreshed once a second while
 //! open. The full-width table lives in [`crate::system::process_monitor_view`]; this pane is the
-//! glance-while-working surface. Modelled on [`crate::server::network_log_view::NetworkLogView`].
+//! glance-while-working surface.
 use std::time::Duration;
 
 use warp_editor::content::buffer::InitialBufferState;
@@ -19,7 +19,7 @@ use crate::editor::InteractionState;
 use crate::pane_group::focus_state::PaneFocusHandle;
 use crate::pane_group::pane::view::{self, HeaderContent, StandardHeader, StandardHeaderOptions};
 use crate::pane_group::{BackingView, PaneConfiguration, PaneEvent};
-use crate::system::process_table::{ProcessTable, SortKey, shell_labels};
+use crate::system::process_table::{ProcessTable, shell_labels};
 
 /// Header text for the process panel pane.
 pub const PROCESS_PANEL_HEADER_TEXT: &str = "Processes";
@@ -116,7 +116,7 @@ impl ProcessPanelView {
             return;
         };
         let labels = shell_labels(ctx.window_id(), ctx);
-        let text = table.snapshot(&labels, SortKey::Memory).plain_text();
+        let text = table.snapshot(&labels).plain_text();
         self.editor.update(ctx, |view, ctx| {
             view.reset(InitialBufferState::plain_text(&text), ctx);
             // ponytail: every tick resets the buffer and scrolls to the top, so a tree taller than
@@ -194,7 +194,7 @@ impl BackingView for ProcessPanelView {
 
     fn render_header_content(
         &self,
-        _ctx: &view::HeaderRenderContext<'_>,
+        _ctx: &view::HeaderRenderContext,
         _app: &AppContext,
     ) -> HeaderContent {
         HeaderContent::Standard(StandardHeader {

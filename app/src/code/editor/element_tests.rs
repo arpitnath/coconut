@@ -10,9 +10,11 @@ fn config(
         text_color: ColorU::transparent_black(),
         highlight_text_color: ColorU::transparent_black(),
         starting_line_number,
+        max_line_number: 100,
         mode,
         active_line_number,
         active_cursor_is_visible: true,
+        change_marks: None,
     }
 }
 

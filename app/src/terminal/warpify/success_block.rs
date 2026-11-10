@@ -7,16 +7,13 @@ use warp_core::semantic_selection::SemanticSelection;
 use warp_core::ui::theme::WarpTheme;
 use warpui::elements::{
     Border, Container, CrossAxisAlignment, Flex, Icon, MainAxisAlignment, MainAxisSize,
-    MouseStateHandle, ParentElement, SelectableArea, SelectionHandle, Text,
+    ParentElement, SelectableArea, SelectionHandle, Text,
 };
-use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::{AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext};
 
-use super::render::{HORIZONTAL_TEXT_MARGIN, SSH_DOCS_URL, SUBSHELL_DOCS_URL};
+use super::render::HORIZONTAL_TEXT_MARGIN;
 use super::settings::WarpifySettings;
-use super::{WarpificationSource, render, subshell_bootstrap_success_block_bytes};
-use crate::ai::agent::ProgrammingLanguage;
-use crate::ai::blocklist::code_block::{CodeSnippetButtonHandles, render_runnable_code_snippet};
+use super::{render, subshell_bootstrap_success_block_bytes};
 use crate::appearance::Appearance;
 use crate::terminal::model::terminal_model::SubshellInitializationInfo;
 use crate::terminal::shell::{Shell, ShellType};
@@ -35,7 +32,6 @@ pub enum WarpifySuccessBlockEvent {
 pub enum WarpifySuccessBlockAction {
     ClearAutoWarpifySnippet,
     OpenWarpifySettings,
-    OpenUrl(String),
 }
 
 struct AutoWarpifySnippet {
@@ -48,21 +44,17 @@ struct AutoWarpifySnippet {
 
     shell_type: ShellType,
     description: Cow<'static, str>,
-    code_snippet_handles: CodeSnippetButtonHandles,
     can_write_to_rc: bool,
 }
 
 pub struct WarpifySuccessBlock {
-    source: WarpificationSource,
     spawning_command: String,
-    learn_more_link_mouse_states: MouseStateHandle,
     auto_warpify_snippet: Option<AutoWarpifySnippet>,
 }
 
 impl WarpifySuccessBlock {
     #[allow(clippy::new_without_default)]
     pub fn new(
-        source: WarpificationSource,
         spawning_command: String,
         subshell_info: Option<SubshellInitializationInfo>,
         shell: Shell,
@@ -111,22 +103,19 @@ impl WarpifySuccessBlock {
         let auto_warpify_snippet = auto_warpify_snippet.map(|(output_grid, can_write_to_rc)| {
             AutoWarpifySnippet {
                 description: (if !output_grid.is_empty() {
-                    "Run the following to automatically Warpify in the future:"
+                    "Run the following to automatically attach in the future:"
                 } else {
-                    "In remote subshells, Warp runs commands in the background to power completions, syntax highlighting, and other features."
+                    "In remote subshells, Coconut runs commands in the background to power completions, syntax highlighting, and other features."
                 }).into(),
                 output_grid: output_grid.into(),
                 selection_handle: Default::default(),
                 selected_text: Default::default(),
-                code_snippet_handles: Default::default(),
                 shell_type: shell.shell_type(),
                 can_write_to_rc,
             }
         });
 
         Self {
-            source,
-            learn_more_link_mouse_states: Default::default(),
             spawning_command,
             auto_warpify_snippet,
         }
@@ -151,20 +140,13 @@ impl WarpifySuccessBlock {
 
     pub fn render_title_ui(&self, theme: &WarpTheme, appearance: &Appearance) -> Box<dyn Element> {
         let header_contents = render::build_header_row(
-            "Session Warpified",
+            "Session attached",
             Icon::new(UiIcon::Warp.into(), theme.active_ui_detail()),
             theme,
             appearance,
         )
         .with_margin_right(8.)
         .finish();
-        let header_contents = Container::new(
-            Flex::row()
-                .with_children([header_contents, self.render_learn_more_link(appearance)])
-                .finish(),
-        )
-        .finish();
-
         Container::new(
             Flex::row()
                 .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
@@ -176,38 +158,6 @@ impl WarpifySuccessBlock {
         .with_horizontal_margin(HORIZONTAL_TEXT_MARGIN)
         .with_margin_top(VERTICAL_TEXT_MARGIN)
         .finish()
-    }
-
-    fn render_learn_more_link(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let url = match self.source {
-            WarpificationSource::Ssh => SSH_DOCS_URL,
-            WarpificationSource::Subshell => SUBSHELL_DOCS_URL,
-        };
-
-        let font_family_id = appearance.monospace_font_family();
-        let font_size = appearance.monospace_font_size();
-        appearance
-            .ui_builder()
-            .link(
-                "Learn more".into(),
-                None,
-                Some(Box::new({
-                    move |ctx| {
-                        ctx.dispatch_typed_action(WarpifySuccessBlockAction::OpenUrl(
-                            url.to_owned(),
-                        ));
-                    }
-                })),
-                self.learn_more_link_mouse_states.clone(),
-            )
-            .soft_wrap(false)
-            .with_style(UiComponentStyles {
-                font_size: Some(font_size),
-                font_family_id: Some(font_family_id),
-                ..Default::default()
-            })
-            .build()
-            .finish()
     }
 
     /// Fired when a block ends and we are not in a Warpified session.
@@ -233,31 +183,13 @@ impl WarpifySuccessBlock {
             return None;
         }
 
-        let shell_language = ProgrammingLanguage::Shell(auto_warpify_snippet.shell_type);
-        let runnable_command = render_runnable_code_snippet(
-            &auto_warpify_snippet.output_grid,
-            if auto_warpify_snippet.can_write_to_rc {
-                Some(&shell_language)
-            } else {
-                None
-            },
-            Some(Box::new({
-                move |code_snippet, ctx| {
-                    ctx.dispatch_typed_action(WorkspaceAction::RunCommand(
-                        code_snippet.to_string(),
-                    ));
-
-                    ctx.dispatch_typed_action(WarpifySuccessBlockAction::ClearAutoWarpifySnippet);
-                }
-            })),
-            Some(Box::new({
-                move |code_snippet, ctx| {
-                    ctx.dispatch_typed_action(WorkspaceAction::CopyTextToClipboard(code_snippet));
-                }
-            })),
-            Some(auto_warpify_snippet.code_snippet_handles.clone()),
-            app,
-        );
+        let runnable_command = Text::new(
+            auto_warpify_snippet.output_grid.clone(),
+            appearance.monospace_font_family(),
+            appearance.monospace_font_size(),
+        )
+        .with_color(blended_colors::text_main(theme, theme.background()))
+        .finish();
 
         let semantic_selection = SemanticSelection::as_ref(app);
         let selected_text = auto_warpify_snippet.selected_text.clone();
@@ -343,9 +275,6 @@ impl TypedActionView for WarpifySuccessBlock {
         match action {
             WarpifySuccessBlockAction::OpenWarpifySettings => {
                 ctx.emit(WarpifySuccessBlockEvent::OpenWarpifySettings);
-            }
-            WarpifySuccessBlockAction::OpenUrl(url) => {
-                ctx.open_url(url);
             }
             WarpifySuccessBlockAction::ClearAutoWarpifySnippet => {
                 self.clear_auto_warpify_snippet(ctx);

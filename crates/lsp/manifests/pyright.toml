@@ -1,0 +1,11 @@
+id = "pyright"
+name = "Pyright"
+languages = ["python"]
+command = "pyright-langserver"
+args = ["--stdio"]
+root_markers = ["pyproject.toml", "setup.py", "requirements.txt", "Pipfile"]
+priority = 10
+
+[install]
+kind = "npm"
+packages = ["pyright"]

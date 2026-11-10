@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ai::agent::action::InsertReviewComment;
 use chrono::Local;
+use code_types::InsertReviewComment;
 use lsp::LspManagerModel;
 use repo_metadata::repositories::DetectedRepositories;
 use warp_core::ui::appearance::Appearance;
@@ -15,13 +15,10 @@ use warpui::{App, ViewHandle};
 
 use super::*;
 use crate::NotebookKeybindings;
-use crate::ai::persisted_workspace::PersistedWorkspace;
-use crate::ai::request_usage_model::AIRequestUsageModel;
-use crate::auth::AuthStateProvider;
-use crate::cloud_object::model::persistence::CloudModel;
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor::view::{CodeEditorRenderOptions, CodeEditorView};
 use crate::code::local_code_editor::LocalCodeEditorView;
+use crate::code::lsp_workspace::PersistedWorkspace;
 use crate::code_review::GlobalCodeReviewModel;
 use crate::code_review::comments::{
     AttachedReviewComment, AttachedReviewCommentTarget, CommentId, CommentOrigin,
@@ -33,17 +30,12 @@ use crate::code_review::diff_state::{DiffStateModel, FileDiff, GitFileStatus};
 use crate::code_review::editor_state::CodeReviewEditorState;
 use crate::code_review::git_repo_model::GitRepoModels;
 use crate::pane_group::WorkingDirectoriesModel;
-use crate::server::server_api::ServerApiProvider;
-use crate::server::server_api::team::MockTeamClient;
-use crate::server::server_api::workspace::MockWorkspaceClient;
-use crate::server::telemetry::context_provider::AppTelemetryContextProvider;
 use crate::settings_view::keybindings::KeybindingChangedNotifier;
 use crate::terminal::local_shell::LocalShellState;
 use crate::test_util::settings::initialize_settings_for_tests;
 use crate::vim_registers::VimRegisters;
 use crate::workspace::ActiveSession;
 use crate::workspace::sync_inputs::SyncedInputState;
-use crate::workspaces::user_workspaces::UserWorkspaces;
 
 #[derive(Default)]
 struct TestView;
@@ -69,8 +61,6 @@ impl warpui::TypedActionView for TestView {
 /// Initialize required singletons for testing
 fn initialize_test_app(app: &mut App) {
     initialize_settings_for_tests(app);
-    app.add_singleton_model(|_| AuthStateProvider::new_for_test());
-    app.add_singleton_model(AppTelemetryContextProvider::new_context_provider);
     app.add_singleton_model(|_| Appearance::mock());
     app.add_singleton_model(|_| SyncedInputState::mock());
     app.add_singleton_model(|_| VimRegisters::new());
@@ -81,23 +71,10 @@ fn initialize_test_app(app: &mut App) {
     app.add_singleton_model(|_| LocalShellState::NotLoaded);
     app.add_singleton_model(PersistedWorkspace::new_for_test);
     app.add_singleton_model(|_| GlobalCodeReviewModel);
-    app.add_singleton_model(|ctx| {
-        UserWorkspaces::mock(
-            Arc::new(MockTeamClient::new()),
-            Arc::new(MockWorkspaceClient::new()),
-            vec![],
-            ctx,
-        )
-    });
 
     // Add mocks required by rich text editor (used in the CommentEditor)
-    app.add_singleton_model(CloudModel::mock);
     app.add_singleton_model(|_| ActiveSession::default());
     app.add_singleton_model(NotebookKeybindings::new);
-    app.add_singleton_model(|_| ServerApiProvider::new_for_test());
-    app.add_singleton_model(|ctx| {
-        AIRequestUsageModel::new_for_test(ServerApiProvider::as_ref(ctx).get_ai_client(), ctx)
-    });
 }
 
 /// Creates a LocalCodeEditorView with the given content
@@ -281,8 +258,6 @@ fn make_pending_comment(
     pending
 }
 
-use crate::view_components::action_button::{ActionButton, NakedTheme};
-
 /// Test context that holds all common test state
 struct TestContext {
     repo_path: PathBuf,
@@ -302,8 +277,7 @@ impl TestContext {
         let repo_path = PathBuf::from("/repo");
 
         let (window_id, _) = app.add_window(WindowStyle::NotStealFocus, |_| TestView);
-        let state =
-            create_loaded_state_with_editors(app, window_id, vec![(file_path.into(), editor)]);
+        let state = create_loaded_state_with_editors(vec![(file_path.into(), editor)]);
 
         let diff_state_model = app.add_model(DiffStateModel::new_for_test);
 
@@ -335,21 +309,12 @@ impl TestContext {
 }
 
 /// Creates a minimal LoadedState with file states containing editors.
-/// Must be called within an App context.
 fn create_loaded_state_with_editors(
-    app: &mut App,
-    window_id: warpui::WindowId,
     file_editors: Vec<(String, ViewHandle<LocalCodeEditorView>)>,
 ) -> LoadedState {
     let file_states = file_editors
         .into_iter()
         .map(|(file_path, editor)| {
-            let chevron_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let open_in_tab_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let discard_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let add_context_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-            let copy_path_button = app.add_view(window_id, |_| ActionButton::new("", NakedTheme));
-
             let state = FileState {
                 file_diff: FileDiff {
                     file_path: file_path.clone(),
@@ -362,14 +327,11 @@ fn create_loaded_state_with_editors(
                     size: DiffSize::Normal,
                 },
                 editor_state: Some(CodeReviewEditorState::new_loaded(editor)),
+                unmounted: None,
                 is_expanded: true,
                 sidebar_mouse_state: MouseStateHandle::default(),
                 header_mouse_state: MouseStateHandle::default(),
-                chevron_button,
-                open_in_tab_button,
-                discard_button,
-                add_context_button,
-                copy_path_button,
+                buttons: HeaderButtons::default(),
             };
             (file_path, state)
         })

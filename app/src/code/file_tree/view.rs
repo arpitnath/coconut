@@ -4,20 +4,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use editing::sort_entries_for_file_tree;
-use itertools::Itertools;
+use instant::Instant;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use render::RenderState;
+pub use render::render_tree_row;
 use repo_metadata::file_tree_store::{
     FileTreeDirectoryEntryState, FileTreeEntryState, FileTreeFileMetadata,
 };
 use repo_metadata::local_model::IndexedRepoState;
 use repo_metadata::repositories::DetectedRepositories;
 use repo_metadata::{FileTreeEntry, RepoMetadataModel};
+use warp_core::HostId;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::theme::Fill;
 use warp_core::ui::theme::color::internal_colors;
-use warp_core::{HostId, send_telemetry_from_ctx};
 use warp_util::path::LineAndColumnArg;
 use warp_util::standardized_path::StandardizedPath;
 use warpui::clipboard::ClipboardContent;
@@ -44,13 +45,10 @@ use crate::code::buffer_location::LocalOrRemotePath;
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::editor::{EditorOptions, EditorView, TextOptions};
 use crate::menu::{Menu, MenuItem, MenuItemFields};
-#[cfg(feature = "local_fs")]
-use crate::server::telemetry::CodePanelsFileOpenEntrypoint;
-use crate::server::telemetry::TelemetryEvent;
 use crate::terminal::input::InputDropTargetData;
 use crate::terminal::view::{TerminalDropTargetData, TerminalView};
 use crate::ui_components::icons::Icon;
-use crate::ui_components::item_highlight::{ImageOrIcon, ItemHighlightState};
+use crate::ui_components::item_highlight::ItemHighlightState;
 #[cfg(feature = "local_fs")]
 use crate::util::file::external_editor::EditorSettings;
 use crate::util::openable_file_type::{
@@ -172,7 +170,7 @@ pub fn init(app: &mut AppContext) {
 }
 
 // Constants matching the Drive panel styling
-const ITEM_FONT_SIZE: f32 = 14.;
+pub const ITEM_FONT_SIZE: f32 = 14.;
 const FOLDER_INDENT: f32 = 16.; // Indentation per folder level
 const ITEM_PADDING: f32 = 4.;
 
@@ -202,6 +200,14 @@ impl FileTreeItem {
         match self {
             FileTreeItem::File { metadata, .. } => &metadata.path,
             FileTreeItem::DirectoryHeader { directory, .. } => &directory.path,
+        }
+    }
+
+    fn depth(&self) -> usize {
+        match self {
+            FileTreeItem::File { depth, .. } | FileTreeItem::DirectoryHeader { depth, .. } => {
+                *depth
+            }
         }
     }
 }
@@ -290,6 +296,9 @@ pub struct FileTreeView {
     pending_focus_target: Option<PendingFocusTarget>,
     /// Whether to show hidden files (dotfiles) in the file tree.
     show_hidden_files: bool,
+    /// The agent session the roots follow, shown as a chip above the tree.
+    follow_label: Option<String>,
+    follow_close_mouse_state: MouseStateHandle,
 }
 
 /// Directory the file tree wants to focus once its entry becomes available.
@@ -726,7 +735,59 @@ impl FileTreeView {
             registered_lazy_loaded_paths: HashSet::new(),
             pending_focus_target: None,
             show_hidden_files: *CodeSettings::as_ref(ctx).show_hidden_files,
+            follow_label: None,
+            follow_close_mouse_state: Default::default(),
         }
+    }
+
+    pub fn set_follow_label(&mut self, label: Option<String>, ctx: &mut ViewContext<Self>) {
+        if self.follow_label != label {
+            self.follow_label = label;
+            ctx.notify();
+        }
+    }
+
+    fn render_follow_chip(&self, label: &str, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let text_color = internal_colors::text_sub(theme, theme.background());
+        let close = Hoverable::new(self.follow_close_mouse_state.clone(), move |state| {
+            let color = if state.is_hovered() {
+                theme.active_ui_text_color().into_solid()
+            } else {
+                text_color
+            };
+            ConstrainedBox::new(Icon::X.to_warpui_icon(Fill::Solid(color)).finish())
+                .with_width(12.)
+                .with_height(12.)
+                .finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(crate::workspace::WorkspaceAction::StopFollowingAgentWorktree)
+        })
+        .finish();
+        let text = Text::new_inline(
+            label.to_owned(),
+            appearance.ui_font_family(),
+            ITEM_FONT_SIZE,
+        )
+        .with_color(text_color)
+        .finish();
+        Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Shrinkable::new(1., Clipped::new(text).finish()).finish())
+                .with_child(Container::new(close).with_margin_left(6.).finish())
+                .finish(),
+        )
+        .with_horizontal_padding(8.)
+        .with_vertical_padding(3.)
+        .with_margin_bottom(4.)
+        .with_background(internal_colors::fg_overlay_1(theme))
+        .with_corner_radius(warpui::elements::CornerRadius::with_all(
+            warpui::elements::Radius::Pixels(4.),
+        ))
+        .finish()
     }
 
     /// Sets [`ActiveFileModel`] for the [`FileTreeView`] to track
@@ -1526,8 +1587,75 @@ impl FileTreeView {
             }
         }
 
-        self.rebuild_flattened_items();
+        if !self.reflatten_folder(root_path, folder_path) {
+            self.rebuild_flattened_items();
+        }
         ctx.notify();
+    }
+
+    /// Re-flattens only `folder_path`'s subtree in place. Returns `false` when the folder is not
+    /// among the root's flattened items.
+    fn reflatten_folder(
+        &mut self,
+        root_path: &StandardizedPath,
+        folder_path: &StandardizedPath,
+    ) -> bool {
+        let started = Instant::now();
+        let Some(root_dir) = self.root_directories.get(root_path) else {
+            return false;
+        };
+        let Some(index) = root_dir.items.iter().position(|item| {
+            matches!(item, FileTreeItem::DirectoryHeader { .. }) && item.path() == folder_path
+        }) else {
+            return false;
+        };
+        let depth = root_dir.items[index].depth();
+        let subtree_end = index
+            + 1
+            + root_dir.items[index + 1..]
+                .iter()
+                .take_while(|item| item.depth() > depth)
+                .count();
+        let entry = root_dir.entry.clone();
+
+        let mut subtree = Vec::new();
+        if self.is_folder_expanded(root_path, folder_path) {
+            let children = entry.sorted_child_paths(folder_path, sort_entries_for_file_tree);
+            for child in children.iter() {
+                self.flatten_entry_for_root(
+                    root_path,
+                    child,
+                    &entry,
+                    depth + 1,
+                    None,
+                    None,
+                    &mut subtree,
+                );
+            }
+        }
+
+        let Some(root_dir) = self.root_directories.get_mut(root_path) else {
+            return false;
+        };
+        let removed = subtree_end - (index + 1);
+        let added = subtree.len();
+        root_dir.items.splice(index + 1..subtree_end, subtree);
+
+        let mut selection_removed = false;
+        if let Some(selected) = &mut self.selected_item
+            && selected.root == *root_path
+        {
+            if selected.index >= subtree_end {
+                selected.index = selected.index - removed + added;
+            } else {
+                selection_removed = selected.index > index;
+            }
+        }
+        if selection_removed {
+            self.selected_item = None;
+        }
+        log::debug!("[perf] file tree folder reflatten {:?}", started.elapsed());
+        true
     }
 
     fn is_folder_expanded(&self, root_path: &StandardizedPath, path: &StandardizedPath) -> bool {
@@ -1629,6 +1757,7 @@ impl FileTreeView {
         path_to_remove: Option<&StandardizedPath>,
         target_root: Option<&StandardizedPath>,
     ) -> bool {
+        let started = Instant::now();
         let mut any_item_removed = false;
 
         // Clone the ID to preserve so we don't hold a borrow on self.selected_item
@@ -1688,6 +1817,7 @@ impl FileTreeView {
             any_item_removed = any_item_removed || removed_item;
         }
 
+        log::debug!("[perf] file tree flatten {:?}", started.elapsed());
         any_item_removed
     }
     /// Recursively flattens entries for a specific root.
@@ -1772,10 +1902,8 @@ impl FileTreeView {
 
                 // Add children if expanded
                 if is_expanded {
-                    for child in entry_map
-                        .child_paths(&dir.path)
-                        .sorted_by(|a, b| sort_entries_for_file_tree(a, b, entry_map))
-                    {
+                    let children = entry_map.sorted_child_paths(&dir.path, sort_entries_for_file_tree);
+                    for child in children.iter() {
                         let (child_selected_index, child_removed) = self.flatten_entry_for_root(
                             root_path,
                             child,
@@ -1809,68 +1937,6 @@ impl FileTreeView {
         item_highlight_state: ItemHighlightState,
         editor_view: Option<&ViewHandle<EditorView>>,
     ) -> Box<dyn Element> {
-        // Create the folder header row
-        let mut header_row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center);
-
-        // Add an indentation spacer based on the depth of the item in the file tree.
-        if render_state.depth > 0 {
-            header_row.add_child(
-                Container::new(
-                    ConstrainedBox::new(Empty::new().finish())
-                        .with_width(render_state.depth as f32 * FOLDER_INDENT)
-                        .finish(),
-                )
-                .finish(),
-            );
-        }
-
-        // Add expand/collapse button if the item is expandable.
-        let expand_icon = render_state.is_expanded.map(|expanded| {
-            if expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            }
-        });
-
-        let expand_icon = match expand_icon {
-            Some(icon) => {
-                let chevron_icon_color = item_highlight_state.text_and_icon_color(appearance);
-                icon.to_warpui_icon(chevron_icon_color.into()).finish()
-            }
-            None => Empty::new().finish(),
-        };
-
-        header_row.add_child(
-            Container::new(
-                ConstrainedBox::new(expand_icon)
-                    .with_width(FOLDER_INDENT)
-                    .with_height(FOLDER_INDENT)
-                    .finish(),
-            )
-            .with_margin_right(4.)
-            .finish(),
-        );
-
-        // Add the icon for the item.
-        let icon_color = item_highlight_state.text_and_icon_color(appearance);
-        let icon = match render_state.icon {
-            ImageOrIcon::Icon(icon) => icon.to_warpui_icon(icon_color.into()).finish(),
-            ImageOrIcon::Image(image) => image,
-        };
-        header_row.add_child(
-            Container::new(
-                ConstrainedBox::new(icon)
-                    .with_width(FOLDER_INDENT)
-                    .with_height(FOLDER_INDENT)
-                    .finish(),
-            )
-            .with_margin_right(8.)
-            .finish(),
-        );
-
         let text_color = item_highlight_state.text_and_icon_color(appearance);
         let text_style = if render_state.is_ignored {
             Properties::default()
@@ -1879,53 +1945,32 @@ impl FileTreeView {
         } else {
             Properties::default()
         };
-        match editor_view {
+        let label = match editor_view {
             Some(editor_view) => {
-                header_row.add_child(
-                    Shrinkable::new(
-                        1.,
-                        Dismiss::new(Clipped::new(ChildView::new(editor_view).finish()).finish())
-                            .on_dismiss(|ctx, _app| {
-                                ctx.dispatch_typed_action(FileTreeAction::DismissEditor);
-                            })
-                            .finish(),
-                    )
-                    .finish(),
-                );
+                Dismiss::new(Clipped::new(ChildView::new(editor_view).finish()).finish())
+                    .on_dismiss(|ctx, _app| {
+                        ctx.dispatch_typed_action(FileTreeAction::DismissEditor);
+                    })
+                    .finish()
             }
-            None => {
-                header_row.add_child(
-                    Shrinkable::new(
-                        1.,
-                        Text::new_inline(
-                            render_state.display_name,
-                            appearance.ui_font_family(),
-                            ITEM_FONT_SIZE,
-                        )
-                        .with_color(text_color)
-                        .with_style(text_style)
-                        .finish(),
-                    )
-                    .finish(),
-                );
-            }
-        }
-
-        let mut container = Container::new(header_row.finish())
-            .with_padding_top(ITEM_PADDING)
-            .with_padding_bottom(ITEM_PADDING)
-            .with_padding_left(8.)
-            .with_padding_right(8.);
-
-        if let Some(background_color) = item_highlight_state.background_color(appearance) {
-            container = container.with_background(background_color);
-        }
-
-        if let Some(corner_radius) = item_highlight_state.corner_radius() {
-            container = container.with_corner_radius(corner_radius);
-        }
-
-        container.finish()
+            None => Text::new_inline(
+                render_state.display_name,
+                appearance.ui_font_family(),
+                ITEM_FONT_SIZE,
+            )
+            .with_color(text_color)
+            .with_style(text_style)
+            .finish(),
+        };
+        render_tree_row(
+            render_state.icon,
+            render_state.is_expanded,
+            render_state.depth,
+            label,
+            Vec::new(),
+            item_highlight_state,
+            appearance,
+        )
     }
 
     fn is_item_expanded(&self, root_path: &StandardizedPath, item: &FileTreeItem) -> Option<bool> {
@@ -1938,28 +1983,14 @@ impl FileTreeView {
     }
 
     fn render_item_while_dragging(
-        &self,
-        id: &FileTreeIdentifier,
+        display_name: String,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let Some(root_dir) = self.root_directories.get(&id.root) else {
-            return Empty::new().finish();
-        };
-        let Some(item) = root_dir.items.get(id.index) else {
-            return Empty::new().finish();
-        };
-
         let item_highlight_state = ItemHighlightState::Selected;
-        let render_state = item.to_render_state(None /* is_expanded */, appearance);
-
         let text_color = item_highlight_state.text_and_icon_color(appearance);
-        let text = Text::new(
-            render_state.display_name,
-            appearance.ui_font_family(),
-            ITEM_FONT_SIZE,
-        )
-        .with_color(text_color)
-        .finish();
+        let text = Text::new(display_name, appearance.ui_font_family(), ITEM_FONT_SIZE)
+            .with_color(text_color)
+            .finish();
 
         let mut container = Container::new(text)
             .with_padding_top(ITEM_PADDING)
@@ -1988,8 +2019,7 @@ impl FileTreeView {
         let is_expanded = self.is_item_expanded(&id.root, item);
         let render_state = item.to_render_state(is_expanded, appearance);
 
-        let item_display_name = render_state.display_name.clone();
-        let item_position_id = format!("file_tree_item:{item_display_name}");
+        let item_position_id = format!("file_tree_item:{}", render_state.display_name);
 
         let position_id = self.position_id.clone();
         let draggable_state = render_state.draggable_state.clone();
@@ -2004,7 +2034,7 @@ impl FileTreeView {
         let id_for_click = id.clone();
         let id_for_context = id.clone();
         let id_for_drop = id.clone();
-        let id_for_drag = id.clone();
+        let drag_name = render_state.display_name.clone();
         let hoverable = Hoverable::new(render_state.mouse_state.clone(), move |mouse_state| {
             let item_highlight_state = ItemHighlightState::new(is_selected, mouse_state);
             Self::render_item_with_hover(
@@ -2081,7 +2111,9 @@ impl FileTreeView {
                     });
                 }
             })
-            .with_alternate_drag_element(self.render_item_while_dragging(&id_for_drag, appearance))
+            .with_alternate_drag_element_builder(move |app| {
+                Self::render_item_while_dragging(drag_name.clone(), Appearance::as_ref(app))
+            })
             .with_keep_original_visible(true)
             .finish();
 
@@ -2224,14 +2256,6 @@ impl FileTreeView {
                 editor_layout,
             )
         };
-
-        send_telemetry_from_ctx!(
-            TelemetryEvent::CodePanelsFileOpened {
-                entrypoint: CodePanelsFileOpenEntrypoint::ProjectExplorer,
-                target: target.clone(),
-            },
-            ctx
-        );
 
         ctx.emit(FileTreeEvent::OpenFile {
             path: LocalOrRemotePath::Local(path.to_path_buf()),
@@ -2483,19 +2507,13 @@ impl FileTreeView {
         let Some(root_dir) = self.root_directories.get(&id.root) else {
             return;
         };
-        let Some(item) = root_dir.items.get(id.index) else {
+        let Some(_item) = root_dir.items.get(id.index) else {
             return;
         };
 
         let Some(relative_path) = self.relative_path_for_item(id) else {
             return;
         };
-
-        let is_directory = matches!(item, FileTreeItem::DirectoryHeader { .. });
-        send_telemetry_from_ctx!(
-            TelemetryEvent::FileTreeItemAttachedAsContext { is_directory },
-            ctx
-        );
 
         ctx.emit(FileTreeEvent::AttachAsContext {
             path: relative_path,
@@ -2687,8 +2705,11 @@ impl FileTreeView {
             },
         )
         .finish_scrollable();
-        let content_column = Flex::column()
-            .with_main_axis_size(MainAxisSize::Max)
+        let mut content_column = Flex::column().with_main_axis_size(MainAxisSize::Max);
+        if let Some(label) = &self.follow_label {
+            content_column.add_child(self.render_follow_chip(label, appearance));
+        }
+        let content_column = content_column
             .with_child(
                 Shrinkable::new(
                     1.,

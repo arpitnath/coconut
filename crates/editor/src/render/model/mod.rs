@@ -164,7 +164,7 @@ pub const DEFAULT_BLOCK_SPACINGS: BlockSpacings = BlockSpacings {
 
 const MIN_HIDDEN_BLOCK_WIDTH: Pixels = Pixels::new(20.);
 const HIDDEN_BLOCK_HEIGHT: Pixels = Pixels::new(20.);
-pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 25;
+pub const CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES: usize = 20;
 
 /// Thickness of underline decorations in pixels.
 const UNDERLINE_THICKNESS: f32 = 2.;
@@ -175,7 +175,7 @@ const DASHED_UNDERLINE_GAP_LENGTH: f32 = 4.;
 
 /// In the future, we should also support MinimumWidth(f32) setting so the content will
 /// be laid out with a minimum width that could be larger than the viewport.
-#[derive(Default)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum WidthSetting {
     #[default]
     FitViewport,
@@ -225,13 +225,46 @@ impl RenderBufferVersion {
 ///   rendering, so they need to be modeled in the buffer.
 #[derive(Default, Debug)]
 pub struct RenderDecoration {
-    text: Vec<Decoration>,
+    text: [Vec<Decoration>; DecorationLayer::COUNT],
     line: Vec<LineDecoration>,
 }
 
+/// Independent slots of text decorations. Layers are painted in declaration order, so later
+/// layers draw over earlier ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecorationLayer {
+    Diff,
+    /// Other places the word under the cursor appears.
+    Occurrences,
+    /// The bracket next to the cursor and its partner.
+    Brackets,
+    Diagnostics,
+    Search,
+}
+
+impl DecorationLayer {
+    const COUNT: usize = 5;
+}
+
 impl RenderDecoration {
-    pub(super) fn text(&self) -> &[Decoration] {
-        &self.text
+    /// Text decoration layers in paint order, each sorted by end offset.
+    pub(super) fn text_layers(&self) -> impl Iterator<Item = &[Decoration]> {
+        self.text.iter().map(Vec::as_slice)
+    }
+
+    pub fn text(&self, layer: DecorationLayer) -> &[Decoration] {
+        &self.text[layer as usize]
+    }
+
+    /// Replaces one layer, returning whether it changed.
+    fn set_text(&mut self, layer: DecorationLayer, mut decorations: Vec<Decoration>) -> bool {
+        // Generally, callers will provide already-sorted decorations, in which case the current
+        // Rust sorting algorithm aims for linear time.
+        decorations.sort_unstable_by_key(|decoration| decoration.end);
+        let slot = &mut self.text[layer as usize];
+        let changed = *slot != decorations;
+        *slot = decorations;
+        changed
     }
 
     pub fn line_decoration_ranges(&self) -> &[LineDecoration] {
@@ -1102,6 +1135,11 @@ pub struct RenderState {
     /// this channel, along with updates that must be ordered with respect to text layout (like
     /// cursor movement).
     layout_tx: async_channel::Sender<LayoutAction>,
+    /// Receiving end of `layout_tx`, drained synchronously by [`Self::flush_small_layouts`].
+    layout_rx: async_channel::Receiver<LayoutAction>,
+    /// Queued layout actions that must stay on the async path; while non-zero nothing is
+    /// flushed synchronously, which keeps the queue ordered.
+    deferred_layouts: usize,
 
     /// A count of outstanding layouts.
     #[cfg(any(test, feature = "test-util"))]
@@ -2466,12 +2504,13 @@ impl RenderState {
         ctx.spawn_stream_local(element_rx, Self::apply_element_update, |_, _| {});
 
         let (layout_tx, layout_rx) = async_channel::unbounded();
-        ctx.spawn_stream_local(layout_rx, Self::handle_layout_action, |_, _| {});
+        ctx.spawn_stream_local(layout_rx.clone(), Self::handle_layout_action, |_, _| {});
 
         Self::new_internal(
             ctx.model_id(),
             element_tx,
             layout_tx,
+            layout_rx,
             styles,
             lazy_layout,
             Pixels::zero(),
@@ -2507,7 +2546,7 @@ impl RenderState {
         ctx.spawn_stream_local(element_rx, Self::apply_element_update, |_, _| {});
 
         let (layout_tx, layout_rx) = async_channel::unbounded();
-        ctx.spawn_stream_local(layout_rx, Self::handle_layout_action, |_, _| {});
+        ctx.spawn_stream_local(layout_rx.clone(), Self::handle_layout_action, |_, _| {});
 
         // In CharCell mode the SumTree<BlockItem> is never queried for layout, so
         // we create an empty tree rather than the usual style-dependent trailing newline.
@@ -2523,6 +2562,8 @@ impl RenderState {
             content: RefCell::new(SumTree::new()),
             element_tx,
             layout_tx,
+            layout_rx,
+            deferred_layouts: 0,
             width_setting: Default::default(),
             saved_positions: SavedPositions::new(entity_id),
             buffer_version: RefCell::new(Default::default()),
@@ -2548,11 +2589,12 @@ impl RenderState {
         viewport_height: Pixels,
     ) -> Self {
         let (element_tx, _) = async_channel::unbounded();
-        let (layout_tx, _) = async_channel::unbounded();
+        let (layout_tx, layout_rx) = async_channel::unbounded();
         Self::new_internal(
             EntityId::new(),
             element_tx,
             layout_tx,
+            layout_rx,
             styles,
             false,
             viewport_width,
@@ -2569,6 +2611,7 @@ impl RenderState {
         entity_id: EntityId,
         element_tx: async_channel::Sender<ElementUpdate>,
         layout_tx: async_channel::Sender<LayoutAction>,
+        layout_rx: async_channel::Receiver<LayoutAction>,
         styles: RichTextStyles,
         lazy_layout: bool,
         viewport_width: Pixels,
@@ -2587,6 +2630,8 @@ impl RenderState {
             content: RefCell::new(content),
             element_tx,
             layout_tx,
+            layout_rx,
+            deferred_layouts: 0,
             width_setting: Default::default(),
             saved_positions: SavedPositions::new(entity_id),
             buffer_version: RefCell::new(Default::default()),
@@ -2684,6 +2729,23 @@ impl RenderState {
     pub fn with_width_setting(mut self, setting: WidthSetting) -> Self {
         self.width_setting = setting;
         self
+    }
+
+    /// Returns whether the setting changed; the caller relays out the content when it did.
+    pub fn set_width_setting(&mut self, setting: WidthSetting) -> bool {
+        if self.width_setting == setting {
+            return false;
+        }
+        self.width_setting = setting;
+        if setting == WidthSetting::FitViewport {
+            let width = self.width();
+            self.viewport.scroll_horizontally_to(Pixels::zero(), width);
+        }
+        true
+    }
+
+    pub fn wraps_to_viewport(&self) -> bool {
+        self.width_setting == WidthSetting::FitViewport
     }
 
     /// Whether the surrounding container for this render state already provides horizontal
@@ -3093,18 +3155,16 @@ impl RenderState {
         self.submit_layout_action(LayoutAction::DecorationChanged(decoration_update));
     }
 
+    /// Replaces the text decorations of one layer, leaving the other layers untouched.
     pub fn set_text_decorations(
         &mut self,
+        layer: DecorationLayer,
         decorations: impl Into<Vec<Decoration>>,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.decorations.text = decorations.into();
-        // Generally, callers will provide already-sorted decorations, in which case the current
-        // Rust sorting algorithm aims for linear time.
-        self.decorations
-            .text
-            .sort_unstable_by_key(|decoration| decoration.end);
-        ctx.notify();
+        if self.decorations.set_text(layer, decorations.into()) {
+            ctx.notify();
+        }
     }
 
     /// The current render-time decorations, sorted by end offset.
@@ -3204,6 +3264,9 @@ impl RenderState {
     }
 
     fn handle_layout_action(&mut self, action: LayoutAction, ctx: &mut ModelContext<Self>) {
+        if action.is_deferred() {
+            self.deferred_layouts -= 1;
+        }
         match action {
             LayoutAction::SelectionChanged {
                 selections,
@@ -3239,10 +3302,7 @@ impl RenderState {
                         changed = true;
                     }
 
-                    if text != self.decorations.text {
-                        self.decorations.text = text;
-                        changed = true;
-                    }
+                    changed |= self.decorations.set_text(DecorationLayer::Diff, text);
 
                     if changed {
                         ctx.notify();
@@ -3349,6 +3409,8 @@ impl RenderState {
 
                     self.flush_pending_selection_update(Some(buffer_version));
                 }
+                #[cfg(debug_assertions)]
+                log::trace!("edit {buffer_version:?} laid out");
                 self.buffer_version.borrow_mut().next_render_version = Some(buffer_version);
                 ctx.emit(RenderEvent::LayoutUpdated);
                 ctx.notify();
@@ -3487,12 +3549,29 @@ impl RenderState {
         self.outstanding_layouts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
+        if action.is_deferred() {
+            self.deferred_layouts += 1;
+        }
         let result = self.layout_tx.try_send(action);
         debug_assert!(result.is_ok(), "Could not submit layout action: {result:?}");
     }
 
+    /// Lays out every queued layout action now, in order, unless a large edit or temporary
+    /// blocks are queued. Call after queueing a small edit or selection change so the new text
+    /// and cursor are laid out before the next frame.
+    pub fn flush_small_layouts(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.deferred_layouts > 0 {
+            return;
+        }
+        while let Ok(action) = self.layout_rx.try_recv() {
+            self.handle_layout_action(action, ctx);
+        }
+    }
+
     /// Push a pending edit to the queue.
     pub fn add_pending_edit(&mut self, pending_edit: EditDelta, buffer_version: BufferVersion) {
+        #[cfg(debug_assertions)]
+        log::trace!("edit {buffer_version:?} queued");
         self.submit_layout_action(LayoutAction::BufferEdit {
             delta: pending_edit,
             buffer_version,
@@ -4307,6 +4386,26 @@ enum LayoutAction {
         fraction: f32,
         minimum_version: BufferVersion,
     },
+}
+
+impl LayoutAction {
+    /// Whether this action must go through the async layout task rather than
+    /// [`RenderState::flush_small_layouts`].
+    fn is_deferred(&self) -> bool {
+        match self {
+            LayoutAction::BufferEdit { delta, .. } => !is_small_edit(delta),
+            LayoutAction::LayoutTemporaryBlock(_) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Edits touching at most this many lines are laid out synchronously.
+const SYNC_LAYOUT_MAX_LINES: usize = 8;
+
+/// Whether `delta` is cheap enough to lay out on the same turn as the keystroke.
+pub fn is_small_edit(delta: &EditDelta) -> bool {
+    delta.new_lines.len() <= SYNC_LAYOUT_MAX_LINES
 }
 
 impl From<Pixels> for Height {
@@ -5721,6 +5820,7 @@ pub struct Decoration {
 }
 
 impl Decoration {
+    /// `start` and `end` count characters of the buffer's plain text, as the render model does.
     pub fn new(start: CharOffset, end: CharOffset) -> Self {
         debug_assert!(start <= end);
         Self {
@@ -5729,6 +5829,16 @@ impl Decoration {
             background: None,
             dashed_underline: None,
         }
+    }
+
+    /// A decoration over a range of the buffer's plain text.
+    pub fn over_text(range: Range<usize>) -> Self {
+        Self::new(range.start.into(), range.end.into())
+    }
+
+    /// A decoration over a range of buffer offsets.
+    pub fn over_buffer_range(range: Range<CharOffset>) -> Self {
+        Self::over_text(crate::content::text_index::range_from_offsets(range))
     }
 
     pub fn with_background(mut self, background: ThemeFill) -> Self {

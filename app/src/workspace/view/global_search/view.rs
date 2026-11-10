@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,6 @@ use pathfinder_geometry::vector::vec2f;
 use remote_server::HostId;
 use string_offset::{ByteOffset, CharCounter};
 use warp_core::r#async::debounce;
-use warp_core::send_telemetry_from_ctx;
 use warp_core::ui::Icon;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
@@ -32,6 +32,7 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::FixedBinding;
 use warpui::platform::Cursor;
+use warpui::r#async::{SpawnedFutureHandle, Timer};
 use warpui::text_layout::{TextAlignment, TextStyle};
 use warpui::ui_components::components::{UiComponent as _, UiComponentStyles};
 use warpui::ui_components::text::Span;
@@ -40,8 +41,9 @@ use warpui::{
     ViewHandle, WeakViewHandle,
 };
 
-use crate::TelemetryEvent;
 use crate::code::icon_from_file_path;
+#[cfg(not(target_family = "wasm"))]
+use crate::code::multi_buffer::{MatchSpan, MultiBufferEvent, MultiBufferView};
 use crate::coding_panel_enablement_state::CodingPanelEnablementState;
 use crate::editor::{
     EditorOptions, EditorView, Event as EditorEvent, InteractionState,
@@ -67,6 +69,8 @@ const MAX_MATCH_COUNT: usize = 20000;
 const QUERY_EDITOR_MAX_LINES: usize = 6;
 
 const QUERY_DEBOUNCE_PERIOD: Duration = Duration::from_millis(300);
+
+const PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalSearchEntryFocus {
@@ -107,6 +111,9 @@ pub enum GlobalSearchAction {
     FocusResultsList,
     ToggleRegexSearch,
     ToggleCaseSensitivity,
+    ToggleWholeWord,
+    FocusIncludeEditor,
+    FocusExcludeEditor,
 }
 
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -148,6 +155,27 @@ pub enum Event {
         line_number: u32,
         column_num: Option<usize>,
     },
+    /// A search started; its excerpts stream into this view.
+    #[cfg(not(target_family = "wasm"))]
+    ShowResults(ViewHandle<MultiBufferView>),
+}
+
+/// The excerpt span of one match: its 0-based line, column and char length.
+#[cfg(not(target_family = "wasm"))]
+fn match_span(item: &GlobalSearchMatch) -> MatchSpan {
+    let len = item
+        .submatches
+        .first()
+        .and_then(|sub| {
+            item.line_text
+                .get(sub.byte_start.as_usize()..sub.byte_end.as_usize())
+        })
+        .map_or(0, |text| text.chars().count());
+    MatchSpan {
+        line: (item.line_number as usize).saturating_sub(1),
+        column: item.column_num.unwrap_or(1).saturating_sub(1),
+        len,
+    }
 }
 
 enum SelectionDirection {
@@ -197,17 +225,6 @@ impl DirectoryEntry {
         }
     }
 
-    /// Returns the number of visible rows for this directory entry.
-    /// If collapsed, only the directory header is visible (1 row).
-    /// Otherwise, includes directory header + all visible file rows.
-    fn visible_count(&self) -> usize {
-        if self.is_collapsed {
-            1
-        } else {
-            1 + self.matched_paths.visible_count()
-        }
-    }
-
     /// Returns the total number of matches across all files in this directory.
     fn total_match_count(&self) -> usize {
         self.matched_paths
@@ -230,11 +247,6 @@ impl MatchedPaths {
             paths: Vec::new(),
             index_by_path: HashMap::new(),
         }
-    }
-
-    /// Returns the total number of visible rows across all files.
-    fn visible_count(&self) -> usize {
-        self.paths.iter().map(|p| p.visible_count()).sum()
     }
 
     /// Gets or creates a MatchedPath entry for the given file location.
@@ -289,6 +301,41 @@ impl MatchedPath {
     }
 }
 
+/// Cumulative visible row counts, so global row indexes resolve by binary search.
+struct RowPrefix {
+    /// First global row of each directory, followed by the total row count.
+    dirs: Vec<usize>,
+    /// Per directory, the first row of each file relative to the directory's first file row,
+    /// followed by the directory's file row count.
+    files: Vec<Vec<usize>>,
+}
+
+impl RowPrefix {
+    fn new(directories: &[DirectoryEntry]) -> Self {
+        let mut dirs = Vec::with_capacity(directories.len() + 1);
+        let mut files = Vec::with_capacity(directories.len());
+        let mut running = 0;
+        for directory in directories {
+            dirs.push(running);
+            let mut starts = Vec::with_capacity(directory.matched_paths.paths.len() + 1);
+            let mut within = 0;
+            for path in &directory.matched_paths.paths {
+                starts.push(within);
+                within += path.visible_count();
+            }
+            starts.push(within);
+            running += if directory.is_collapsed { 1 } else { 1 + within };
+            files.push(starts);
+        }
+        dirs.push(running);
+        Self { dirs, files }
+    }
+
+    fn total(&self) -> usize {
+        self.dirs.last().copied().unwrap_or(0)
+    }
+}
+
 /// A single match within a file.
 struct Match {
     line_text: String,
@@ -336,6 +383,9 @@ pub struct GlobalSearchView {
     active_search_remote_host_count: usize,
     scroll_state: ScrollStateHandle,
     uniform_list_state: UniformListState,
+    row_prefix: RefCell<Option<Arc<RowPrefix>>>,
+    progress_cooldown: Option<SpawnedFutureHandle>,
+    progress_dirty: bool,
     handle: WeakViewHandle<GlobalSearchView>,
     focus_mode: FocusMode,
     enablement: CodingPanelEnablementState,
@@ -344,6 +394,17 @@ pub struct GlobalSearchView {
     regex_button: ViewHandle<ActionButton>,
     case_sensitivity_enabled: bool,
     case_sensitivity_button: ViewHandle<ActionButton>,
+    whole_word_enabled: bool,
+    whole_word_button: ViewHandle<ActionButton>,
+    include_editor: ViewHandle<EditorView>,
+    exclude_editor: ViewHandle<EditorView>,
+    /// Set when a glob field changed, so the next debounced run is not skipped.
+    globs_changed: bool,
+    /// The results as excerpts, shown as a tab in the Editor view.
+    #[cfg(not(target_family = "wasm"))]
+    results: Option<ViewHandle<MultiBufferView>>,
+    /// Whether the current search has delivered its first excerpt.
+    first_result_logged: bool,
 }
 
 impl Entity for GlobalSearchView {
@@ -502,6 +563,21 @@ impl TypedActionView for GlobalSearchView {
                     button.set_active(self.case_sensitivity_enabled, ctx);
                 });
                 self.rerun_search_from_query(ctx, true);
+            }
+            GlobalSearchAction::ToggleWholeWord => {
+                self.whole_word_enabled = !self.whole_word_enabled;
+                self.whole_word_button.update(ctx, |button, ctx| {
+                    button.set_active(self.whole_word_enabled, ctx);
+                });
+                self.rerun_search_from_query(ctx, true);
+            }
+            GlobalSearchAction::FocusIncludeEditor => {
+                self.set_query_mode_state(ctx);
+                ctx.focus(&self.include_editor);
+            }
+            GlobalSearchAction::FocusExcludeEditor => {
+                self.set_query_mode_state(ctx);
+                ctx.focus(&self.exclude_editor);
             }
         }
     }
@@ -676,6 +752,23 @@ impl GlobalSearchView {
                 })
         });
 
+        let whole_word_button = ctx.add_typed_action_view(|_ctx| {
+            ActionButton::new_with_boxed_theme("ab", Arc::new(NakedTheme))
+                .with_tooltip("Toggle Whole Word")
+                .with_size(ButtonSize::Small)
+                .on_click(|ctx| {
+                    ctx.dispatch_typed_action(GlobalSearchAction::ToggleWholeWord);
+                })
+        });
+
+        let include_editor = Self::add_glob_editor("Files to include, e.g. *.rs, src/**", ctx);
+        let exclude_editor = Self::add_glob_editor("Files to exclude", ctx);
+        for editor in [&include_editor, &exclude_editor] {
+            ctx.subscribe_to_view(editor, |me, _handle, event, ctx| {
+                me.handle_glob_editor_event(event, ctx);
+            });
+        }
+
         let regex_button = ctx.add_typed_action_view(|_ctx| {
             ActionButton::new_with_boxed_theme(String::new(), Arc::new(NakedTheme))
                 .with_icon(UiIcon::Regex)
@@ -713,6 +806,9 @@ impl GlobalSearchView {
             active_search_remote_host_count: 0,
             scroll_state: ScrollStateHandle::default(),
             uniform_list_state: UniformListState::new(),
+            row_prefix: RefCell::new(None),
+            progress_cooldown: None,
+            progress_dirty: false,
             handle,
             focus_mode: FocusMode::QueryEditor,
             enablement: CodingPanelEnablementState::Enabled,
@@ -721,7 +817,105 @@ impl GlobalSearchView {
             regex_button,
             case_sensitivity_enabled: false,
             case_sensitivity_button,
+            whole_word_enabled: false,
+            whole_word_button,
+            include_editor,
+            exclude_editor,
+            globs_changed: false,
+            #[cfg(not(target_family = "wasm"))]
+            results: None,
+            first_result_logged: false,
         }
+    }
+
+    /// The results view, created on first use; re-running from it re-runs this search.
+    #[cfg(not(target_family = "wasm"))]
+    fn results_view(&mut self, ctx: &mut ViewContext<Self>) -> ViewHandle<MultiBufferView> {
+        if let Some(results) = &self.results {
+            return results.clone();
+        }
+        let results = ctx.add_typed_action_view(|ctx| MultiBufferView::new("Search", ctx));
+        ctx.subscribe_to_view(&results, |me, _, event, ctx| {
+            if let MultiBufferEvent::Requery = event {
+                me.rerun_search_from_query(ctx, true);
+            }
+        });
+        self.results = Some(results.clone());
+        results
+    }
+
+    /// Adds `items` to the results view as excerpts, one call per run of matches in one file.
+    #[cfg_attr(target_family = "wasm", allow(unused_variables))]
+    fn push_results(&mut self, items: &[GlobalSearchMatch], ctx: &mut ViewContext<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(results) = self.results.clone() else {
+                return;
+            };
+            if items.is_empty() {
+                return;
+            }
+            if !self.first_result_logged
+                && let Some(started) = self.search_started_at
+            {
+                self.first_result_logged = true;
+                log::info!(
+                    "[Global search] first results after {:?}",
+                    started.elapsed()
+                );
+            }
+            results.update(ctx, |results, ctx| {
+                for run in items.chunk_by(|a, b| a.location == b.location) {
+                    results.add_matches(run[0].location.clone(), run.iter().map(match_span), ctx);
+                }
+            });
+        }
+    }
+
+    fn add_glob_editor(
+        placeholder: &'static str,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<EditorView> {
+        ctx.add_typed_action_view(|ctx| {
+            let appearance = Appearance::as_ref(ctx);
+            let options = EditorOptions {
+                text: TextOptions::ui_text(Some(12.), appearance),
+                select_all_on_focus: true,
+                clear_selections_on_blur: true,
+                propagate_horizontal_navigation_keys: PropagateHorizontalNavigationKeys::Always,
+                single_line: true,
+                ..Default::default()
+            };
+            let mut editor = EditorView::new(options, ctx);
+            editor.set_placeholder_text(placeholder, ctx);
+            editor
+        })
+    }
+
+    fn handle_glob_editor_event(&mut self, event: &EditorEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            EditorEvent::Edited(_)
+            | EditorEvent::BufferReplaced
+            | EditorEvent::BufferReinitialized => {
+                self.globs_changed = true;
+                self.notify_query_changed();
+            }
+            EditorEvent::Enter => {
+                self.rerun_search_from_query(ctx, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn globs(editor: &ViewHandle<EditorView>, ctx: &AppContext) -> Vec<String> {
+        editor
+            .as_ref(ctx)
+            .buffer_text(ctx)
+            .split(',')
+            .map(str::trim)
+            .filter(|glob| !glob.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     pub fn on_left_panel_focused(
@@ -781,6 +975,8 @@ impl GlobalSearchView {
         }
         let matching_directories: Vec<_> = matching_directories.cloned().collect();
 
+        self.invalidate_row_prefix();
+
         // Populate hierarchical data model (directory_entries)
         let (directory_entries, directory_path_to_directory_index_entry) = (
             &mut self.directory_entries,
@@ -816,6 +1012,24 @@ impl GlobalSearchView {
             self.abort_search(ctx);
         }
     }
+
+    fn notify_progress(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.progress_cooldown.is_some() {
+            self.progress_dirty = true;
+            return;
+        }
+        ctx.notify();
+        self.progress_cooldown = Some(ctx.spawn(
+            async { Timer::after(PROGRESS_NOTIFY_INTERVAL).await },
+            |me, _, ctx| {
+                me.progress_cooldown = None;
+                if std::mem::take(&mut me.progress_dirty) {
+                    me.notify_progress(ctx);
+                }
+            },
+        ));
+    }
+
     fn abort_search(&mut self, ctx: &mut ViewContext<Self>) {
         self.capped_matches = true;
         self.cancel_search(ctx);
@@ -871,6 +1085,7 @@ impl GlobalSearchView {
 
     fn reset_search_state(&mut self, clear_last_pattern: bool) {
         self.directory_entries.clear();
+        self.invalidate_row_prefix();
         self.directory_path_to_directory_index_entry.clear();
         self.selected_row = None;
         self.total_match_count = 0;
@@ -901,7 +1116,7 @@ impl GlobalSearchView {
             return;
         }
 
-        let should_run_search = if force {
+        let should_run_search = if force || self.globs_changed {
             true
         } else {
             match self.last_searched_pattern.as_deref() {
@@ -915,8 +1130,11 @@ impl GlobalSearchView {
         }
 
         self.last_searched_pattern = Some(pattern.clone());
+        self.globs_changed = false;
 
         let roots = self.search_roots.clone();
+        let include = Self::globs(&self.include_editor, ctx);
+        let exclude = Self::globs(&self.exclude_editor, ctx);
         self.find_model.update(ctx, |model, model_ctx| {
             model.run_search(
                 pattern.clone(),
@@ -924,6 +1142,9 @@ impl GlobalSearchView {
                 SearchConfig {
                     use_regex: self.regex_search_enabled,
                     use_case_sensitivity: self.case_sensitivity_enabled,
+                    whole_word: self.whole_word_enabled,
+                    include,
+                    exclude,
                 },
                 model_ctx,
             );
@@ -936,14 +1157,32 @@ impl GlobalSearchView {
                 search_id,
                 remote_host_count,
             } => {
-                send_telemetry_from_ctx!(TelemetryEvent::GlobalSearchQueryStarted, ctx);
-
                 self.current_search_id = Some(*search_id);
                 self.search_started_at = Some(Instant::now());
                 self.active_search_remote_host_count = *remote_host_count;
 
                 self.is_search_in_progress = true;
                 self.reset_search_state(false);
+                self.first_result_logged = false;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let results = self.results_view(ctx);
+                    let title = format!(
+                        "Search: {}",
+                        self.last_searched_pattern.as_deref().unwrap_or_default()
+                    );
+                    let roots = self
+                        .search_roots
+                        .iter()
+                        .filter_map(|root| root.to_local_path().map(Path::to_path_buf))
+                        .collect();
+                    results.update(ctx, |results, ctx| {
+                        results.clear(title, ctx);
+                        results.set_roots(roots);
+                        results.set_in_progress(true, ctx);
+                    });
+                    ctx.emit(Event::ShowResults(results));
+                }
                 ctx.notify();
             }
             GlobalSearchEvent::Progress { search_id, result } => {
@@ -952,28 +1191,32 @@ impl GlobalSearchView {
                 }
 
                 self.apply_progress_item(result.clone(), ctx);
-                ctx.notify();
+                self.push_results(std::slice::from_ref(result), ctx);
+                self.notify_progress(ctx);
             }
             GlobalSearchEvent::ProgressBatch { search_id, items } => {
                 if Some(*search_id) != self.current_search_id {
                     return;
                 }
 
+                let mut applied = 0;
                 for item in items {
                     self.apply_progress_item(item.clone(), ctx);
+                    applied += 1;
 
                     if self.capped_matches {
                         break;
                     }
                 }
-                ctx.notify();
+                self.push_results(&items[..applied], ctx);
+                self.notify_progress(ctx);
             }
             GlobalSearchEvent::Completed {
                 search_id,
                 total_match_count,
                 capped,
-                local_source_failed,
-                remote_source_failures,
+                local_source_failed: _,
+                remote_source_failures: _,
             } => {
                 if Some(*search_id) != self.current_search_id {
                     return;
@@ -983,18 +1226,15 @@ impl GlobalSearchView {
                 self.total_match_count = *total_match_count;
                 self.capped_matches |= capped;
 
-                if let Some(started_at) = self.search_started_at.take() {
-                    send_telemetry_from_ctx!(
-                        TelemetryEvent::GlobalSearchQueryCompleted {
-                            duration_ms: started_at.elapsed().as_millis() as u64,
-                            remote_host_count: self.active_search_remote_host_count,
-                            total_match_count: *total_match_count,
-                            capped: self.capped_matches,
-                            local_source_failed: *local_source_failed,
-                            remote_source_failures: *remote_source_failures,
-                        },
-                        ctx
+                if let Some(started) = self.search_started_at.take() {
+                    log::info!(
+                        "[Global search] {total_match_count} matches in {:?}",
+                        started.elapsed()
                     );
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(results) = &self.results {
+                    results.update(ctx, |results, ctx| results.set_in_progress(false, ctx));
                 }
                 ctx.notify();
             }
@@ -1165,6 +1405,11 @@ impl GlobalSearchView {
             .strip_repo_prefix(&file_path)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(file_path.display_path()));
+        let display_path = if self.root_directories.len() > 1 {
+            Path::new(directory_path.display_name()).join(display_path)
+        } else {
+            display_path
+        };
 
         Hoverable::new(file_mouse_state, move |mouse_state| {
             let item_highlight_state = ItemHighlightState::new(is_selected, mouse_state);
@@ -1400,146 +1645,79 @@ impl GlobalSearchView {
     }
 
     fn items_count(&self) -> usize {
-        self.items_count_from_entries()
+        self.row_prefix().total()
     }
 
-    /// Converts a global (flat) index to a hierarchical RowIndex.
+    /// Prefix sums over the visible rows, rebuilt on first use after results or collapse state
+    /// change.
+    fn row_prefix(&self) -> Arc<RowPrefix> {
+        self.row_prefix
+            .borrow_mut()
+            .get_or_insert_with(|| Arc::new(RowPrefix::new(&self.directory_entries)))
+            .clone()
+    }
+
+    fn invalidate_row_prefix(&self) {
+        *self.row_prefix.borrow_mut() = None;
+    }
+
+    /// Converts a global (flat) index to a hierarchical RowIndex in O(log n).
     /// Returns None if the index is out of bounds.
     fn to_row_index(&self, global: GlobalIndex) -> Option<RowIndex> {
-        let mut running_count = 0;
-        for (dir_idx, dir_entry) in self.directory_entries.iter().enumerate() {
-            let dir_visible = dir_entry.visible_count();
-            if running_count + dir_visible > global.0 {
-                // The target row is within this directory
-                let offset_within_dir = global.0 - running_count;
-                return self.find_row_within_directory(dir_idx, offset_within_dir);
-            }
-            running_count += dir_visible;
+        let prefix = self.row_prefix();
+        if global.0 >= prefix.total() {
+            return None;
         }
-        None
-    }
-
-    /// Helper to find a specific row within a directory given an offset.
-    /// offset=0 means the directory header itself.
-    fn find_row_within_directory(&self, dir_idx: usize, offset: usize) -> Option<RowIndex> {
-        let dir_entry = self.directory_entries.get(dir_idx)?;
-
-        // offset 0 is the directory header
+        let directory_index = prefix.dirs.partition_point(|start| *start <= global.0) - 1;
+        let offset = global.0 - prefix.dirs[directory_index];
         if offset == 0 {
             return Some(RowIndex {
-                directory_index: dir_idx,
+                directory_index,
                 index_type: RowIndexType::DirectoryHeader,
             });
         }
-
-        // If directory is collapsed, only the header is visible
-        if dir_entry.is_collapsed {
-            return None;
-        }
-
-        // Skip the directory header
-        let mut remaining = offset - 1;
-
-        for (path_idx, matched_path) in dir_entry.matched_paths.paths.iter().enumerate() {
-            let path_visible = matched_path.visible_count();
-            if remaining < path_visible {
-                // The target row is within this file
-                if remaining == 0 {
-                    // It's the file header
-                    return Some(RowIndex {
-                        directory_index: dir_idx,
-                        index_type: RowIndexType::FileHeader {
-                            path_index: path_idx,
-                        },
-                    });
-                }
-                // It's a match row (remaining - 1 because we skip the file header)
-                let match_index = remaining - 1;
-                if match_index < matched_path.matches.len() {
-                    return Some(RowIndex {
-                        directory_index: dir_idx,
-                        index_type: RowIndexType::Match {
-                            path_index: path_idx,
-                            match_index,
-                        },
-                    });
-                }
-                return None;
-            }
-            remaining -= path_visible;
-        }
-
-        None
-    }
-
-    /// Converts a hierarchical RowIndex to a global (flat) index.
-    fn to_global_index(&self, row: &RowIndex) -> usize {
-        let mut running_count = 0;
-
-        // Sum up all visible rows from directories before the target
-        for dir_entry in self.directory_entries.iter().take(row.directory_index) {
-            running_count += dir_entry.visible_count();
-        }
-
-        // Add the offset within the target directory
-        running_count + self.offset_within_directory(row)
-    }
-
-    /// Calculates the offset of a RowIndex within its directory.
-    fn offset_within_directory(&self, row: &RowIndex) -> usize {
-        match &row.index_type {
-            RowIndexType::DirectoryHeader => 0,
-            RowIndexType::FileHeader { path_index } => {
-                let Some(dir_entry) = self.directory_entries.get(row.directory_index) else {
-                    debug_assert!(
-                        false,
-                        "RowIndex.directory_index {} out of bounds",
-                        row.directory_index
-                    );
-                    return 0;
-                };
-                // 1 for directory header + sum of visible counts before this file
-                1 + dir_entry
-                    .matched_paths
-                    .paths
-                    .iter()
-                    .take(*path_index)
-                    .map(|p| p.visible_count())
-                    .sum::<usize>()
-            }
+        let remaining = offset - 1;
+        let files = &prefix.files[directory_index];
+        let path_index = files.partition_point(|start| *start <= remaining) - 1;
+        let within_file = remaining - files[path_index];
+        let index_type = if within_file == 0 {
+            RowIndexType::FileHeader { path_index }
+        } else {
             RowIndexType::Match {
                 path_index,
-                match_index,
-            } => {
-                let Some(dir_entry) = self.directory_entries.get(row.directory_index) else {
-                    debug_assert!(
-                        false,
-                        "RowIndex.directory_index {} out of bounds",
-                        row.directory_index
-                    );
-                    return 0;
-                };
-                // 1 for directory header + sum of visible counts before this file
-                // + 1 for file header + match_index
-                1 + dir_entry
-                    .matched_paths
-                    .paths
-                    .iter()
-                    .take(*path_index)
-                    .map(|p| p.visible_count())
-                    .sum::<usize>()
-                    + 1
-                    + match_index
+                match_index: within_file - 1,
             }
-        }
+        };
+        Some(RowIndex {
+            directory_index,
+            index_type,
+        })
     }
 
-    /// Returns the total number of visible rows
-    fn items_count_from_entries(&self) -> usize {
-        self.directory_entries
-            .iter()
-            .map(|d| d.visible_count())
-            .sum()
+    /// Converts a hierarchical RowIndex to a global (flat) index in O(1).
+    fn to_global_index(&self, row: &RowIndex) -> usize {
+        let prefix = self.row_prefix();
+        let (Some(directory_start), Some(files)) = (
+            prefix.dirs.get(row.directory_index),
+            prefix.files.get(row.directory_index),
+        ) else {
+            debug_assert!(
+                false,
+                "RowIndex.directory_index {} out of bounds",
+                row.directory_index
+            );
+            return prefix.total();
+        };
+        let files_before = |path_index: usize| files[path_index.min(files.len() - 1)];
+        directory_start
+            + match &row.index_type {
+                RowIndexType::DirectoryHeader => 0,
+                RowIndexType::FileHeader { path_index } => 1 + files_before(*path_index),
+                RowIndexType::Match {
+                    path_index,
+                    match_index,
+                } => 1 + files_before(*path_index) + 1 + match_index,
+            }
     }
 
     /// Returns the total number of unique matches across all directories.
@@ -1744,7 +1922,7 @@ impl GlobalSearchView {
     }
 
     fn move_selection(&mut self, direction: SelectionDirection, ctx: &mut ViewContext<Self>) {
-        let total_items = self.items_count_from_entries();
+        let total_items = self.items_count();
         if total_items == 0 {
             return;
         }
@@ -1825,6 +2003,7 @@ impl GlobalSearchView {
 
         let was_collapsed = dir_entry.is_collapsed;
         dir_entry.is_collapsed = !was_collapsed;
+        self.invalidate_row_prefix();
 
         // If collapsing and selection was inside this directory, move to directory header
         if !was_collapsed
@@ -1864,6 +2043,7 @@ impl GlobalSearchView {
 
         let was_collapsed = matched_path.is_collapsed;
         matched_path.is_collapsed = !was_collapsed;
+        self.invalidate_row_prefix();
 
         // If collapsing and selection was on a match in this file, move to file header
         if !was_collapsed
@@ -2115,6 +2295,8 @@ impl View for GlobalSearchView {
                 .finish(),
             );
         editor_row.add_child(case_sensitivity_button);
+        editor_row
+            .add_child(Container::new(ChildView::new(&self.whole_word_button).finish()).finish());
         editor_row.add_child(regex_button);
         let editor_row = editor_row.finish();
 
@@ -2133,10 +2315,39 @@ impl View for GlobalSearchView {
             })
             .finish();
 
+        let glob_row = |editor: &ViewHandle<EditorView>, focus: GlobalSearchAction| {
+            let row = Flex::row()
+                .with_child(
+                    Shrinkable::new(1.0, Clipped::new(ChildView::new(editor).finish()).finish())
+                        .finish(),
+                )
+                .finish();
+            let container = Container::new(row)
+                .with_padding(Padding::uniform(6.))
+                .with_border(Border::all(BORDER_WIDTH).with_border_fill(theme.surface_3()))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(BORDER_RADIUS)))
+                .with_margin_bottom(4.)
+                .finish();
+            EventHandler::new(container)
+                .on_left_mouse_down(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(focus.clone());
+                    DispatchEventResult::StopPropagation
+                })
+                .finish()
+        };
+
         let mut header_column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_child(search_label)
-            .with_child(query_row);
+            .with_child(query_row)
+            .with_child(glob_row(
+                &self.include_editor,
+                GlobalSearchAction::FocusIncludeEditor,
+            ))
+            .with_child(glob_row(
+                &self.exclude_editor,
+                GlobalSearchAction::FocusExcludeEditor,
+            ));
 
         let files = self.unique_match_count();
         let file_word = if files == 1 { "file" } else { "files" };

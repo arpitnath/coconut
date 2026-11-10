@@ -23,8 +23,6 @@ fn planned_replacement_completes_without_sharing_or_an_ai_action() {
         assert!(receiver.try_recv().unwrap().is_none());
         terminal.update(&mut app, |view, ctx| {
             let id = view.pending_shell_replacement.as_ref().unwrap().0;
-            assert!(view.pending_cloud_shell_recovery.is_none());
-            assert!(!view.model.lock().is_shared_ambient_agent_session());
             view.complete_shell_replacement(id, Ok(()), ctx);
         });
         receiver.await.unwrap().unwrap();
@@ -92,7 +90,6 @@ fn replacement_exit_returns_error_without_recovery_guidance() {
                 },
                 ctx,
             );
-            assert!(view.pending_cloud_shell_recovery.is_none());
             assert!(view.model.lock().is_read_only());
             receiver
         });

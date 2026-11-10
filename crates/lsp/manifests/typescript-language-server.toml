@@ -1,0 +1,12 @@
+id = "typescript-language-server"
+name = "TypeScript Language Server"
+languages = ["typescript", "typescriptreact", "javascript", "javascriptreact"]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json", "tsconfig.json", "jsconfig.json"]
+priority = 10
+formatting = false
+
+[install]
+kind = "npm"
+packages = ["typescript-language-server", "typescript@5"]

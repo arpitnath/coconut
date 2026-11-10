@@ -40,7 +40,6 @@ use super::terminal_model::{HistoryEntry, SubshellInitializationInfo};
 use crate::features::FeatureFlag;
 #[cfg(feature = "local_tty")]
 use crate::remote_server::manager::{RemoteServerManager, RemoteServerManagerEvent};
-use crate::server::telemetry::{BootstrappingInfo, TelemetryEvent};
 use crate::terminal::event::{ExecutedExecutorCommandEvent, RemoteServerSetupState};
 use crate::terminal::shell::{Shell, ShellType};
 use crate::terminal::warpify::SubshellSource;
@@ -225,7 +224,6 @@ impl Sessions {
                 | RemoteServerManagerEvent::CommitChainResponse { .. }
                 | RemoteServerManagerEvent::GitPushResponse { .. }
                 | RemoteServerManagerEvent::CreatePrResponse { .. }
-                | RemoteServerManagerEvent::GenerateCommitMessageResponse { .. }
                 | RemoteServerManagerEvent::GetCommittedBranchFilesResponse { .. }
                 | RemoteServerManagerEvent::GitStatusPushReceived { .. }
                 | RemoteServerManagerEvent::GitHubPrInfoPushReceived { .. }
@@ -352,12 +350,11 @@ impl Sessions {
         session_info: SessionInfo,
         spawning_command: String,
         restored_block_commands: Vec<HistoryEntry>,
-        rcfiles_duration_seconds: Option<f64>,
+        _rcfiles_duration_seconds: Option<f64>,
         ctx: &mut ModelContext<Self>,
     ) {
         // Remove the session from the list of pending sessions.
-        let pending_session_start_time = self
-            .pending_session_start_times
+        self.pending_session_start_times
             .remove(&session_info.session_id);
 
         let session_id = session_info.session_id;
@@ -413,36 +410,6 @@ impl Sessions {
         {
             session.set_remote_host_id(Some(host_id.clone()));
         }
-
-        let bootstrap_duration_seconds =
-            pending_session_start_time.map(|start| start.elapsed().as_secs_f64());
-        let warp_attributed_bootstrap_duration_seconds =
-            match (bootstrap_duration_seconds, rcfiles_duration_seconds) {
-                (Some(total), Some(rcfiles)) => Some(total - rcfiles),
-                _ => None,
-            };
-        let was_triggered_by_rc_file = session
-            .subshell_info()
-            .clone()
-            .map(|info| info.was_triggered_by_rc_file_snippet)
-            .unwrap_or(false);
-
-        crate::send_telemetry_from_ctx!(
-            TelemetryEvent::BootstrappingSucceeded(BootstrappingInfo {
-                shell: session.shell().shell_type().name(),
-                shell_version: session.shell().version().clone(),
-                is_ssh: session.is_ssh_wrapper_session(),
-                was_triggered_by_rc_file,
-                is_subshell: session.subshell_info().is_some(),
-                is_wsl: session.is_wsl(),
-                bootstrap_duration_seconds,
-                rcfiles_duration_seconds,
-                warp_attributed_bootstrap_duration_seconds,
-                is_msys2: session.is_msys2(),
-                terminal_session_id: Some(session.id()),
-            }),
-            ctx
-        );
 
         History::handle(ctx).update(ctx, |history, ctx| {
             let session_id = session.id();
@@ -1581,14 +1548,9 @@ impl Session {
         &self.info.environment_variable_names
     }
 
-    #[cfg(feature = "integration_tests")]
-    pub fn external_commands(&self) -> &OnceCell<HashSet<SmolStr>> {
-        &self.external_commands
-    }
-
     /// Returns a reference to the session's command executor for integration
     /// test assertions (e.g. to verify `RemoteServerCommandExecutor` is wired).
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     pub fn command_executor(&self) -> Arc<dyn CommandExecutor> {
         self.command_executor.read().clone()
     }

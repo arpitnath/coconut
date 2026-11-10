@@ -12,12 +12,7 @@ use warpui::elements::Empty;
 use warpui::{App, AppContext, Element, SingletonEntity};
 
 use super::*;
-use crate::ai::blocklist::AIQueryHistoryOutputStatus;
 use crate::appearance::Appearance;
-use crate::auth::AuthStateProvider;
-use crate::auth::auth_manager::AuthManager;
-use crate::search::ai_queries::fuzzy_match::FuzzyMatchAIQueryResults;
-use crate::search::command_search::ai_queries::AIQuerySearchResultItem;
 use crate::search::command_search::history::{
     history_data_source, history_data_source_for_session,
 };
@@ -31,8 +26,6 @@ use crate::search::mixer::{
 use crate::search::result_renderer::ItemHighlightState;
 use crate::search::workflows::fuzzy_match::FuzzyMatchWorkflowResult;
 use crate::search::{QueryFilter, SyncDataSource};
-use crate::server::server_api::ServerApiProvider;
-use crate::server::telemetry::context_provider::AppTelemetryContextProvider;
 use crate::terminal::model::session::command_executor::testing::TestCommandExecutor;
 use crate::terminal::model::session::{Session, SessionId, SessionInfo};
 use crate::terminal::{History, HistoryEntry};
@@ -141,17 +134,9 @@ impl<T: SearchItem<Action = CommandSearchItemAction> + Clone + 'static> SyncData
     }
 }
 
-fn initialize_app(app: &mut App) {
-    app.add_singleton_model(|_| ServerApiProvider::new_for_test());
-    app.add_singleton_model(|_| AuthStateProvider::new_for_test());
-    app.add_singleton_model(AppTelemetryContextProvider::new_context_provider);
-    app.add_singleton_model(AuthManager::new_for_test);
-}
-
 #[test]
 fn test_add_source_to_mixer() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
         let mixer = app.add_model(|_| CommandSearchMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
             mixer.add_async_source(
@@ -256,7 +241,6 @@ fn test_exact_matches_rank_above_prefix_matches() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(true);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
         let short_command = "git".to_owned();
         let long_command = "git checkout master".to_owned();
         let unrelated_command = "echo hello!".to_owned();
@@ -324,7 +308,6 @@ fn test_blank_query_preserves_chronological_order_despite_differing_priors() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(true);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         // Both entries share a timestamp so recency can't be what preserves order; only ignoring
         // the session prior can.
@@ -389,7 +372,6 @@ fn test_history_score_stays_comparable_to_other_sources_raw_skim_scale() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(true);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let history_command = "npm test -- widgets".to_owned();
         let weak_match_text = "archive old logs then send email summary tonight";
@@ -418,7 +400,6 @@ fn test_history_score_stays_comparable_to_other_sources_raw_skim_scale() {
             author: None,
             author_url: None,
             shells: vec![],
-            environment_variables: None,
         };
         let fuzzy_matched_workflow =
             FuzzyMatchWorkflowResult::try_match("test", &weak_workflow, "")
@@ -444,24 +425,11 @@ fn test_history_score_stays_comparable_to_other_sources_raw_skim_scale() {
             fuzzy_matched_workflow: fuzzy_matched_saved_prompt,
         };
 
-        let ai_prompt_item = AIQuerySearchResultItem {
-            query_text: weak_match_text.to_owned(),
-            start_time: Local::now(),
-            output_status: AIQueryHistoryOutputStatus::Completed,
-            working_directory: None,
-            fuzzy_match_results: FuzzyMatchAIQueryResults::try_match("test", weak_match_text)
-                .expect("the AI query text should fuzzy-match \"test\""),
-        };
-
         let mixer = app.add_model(|_| CommandSearchMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
             mixer.add_sync_source(
                 FixedResults(vec![workflow_item, saved_prompt_item]),
                 HashSet::from([QueryFilter::Workflows]),
-            );
-            mixer.add_sync_source(
-                FixedResults(vec![ai_prompt_item]),
-                HashSet::from([QueryFilter::PromptHistory]),
             );
             mixer.add_async_source(
                 history_data_source(vec![HistoryEntry::command_only(history_command.clone())]),
@@ -483,7 +451,7 @@ fn test_history_score_stays_comparable_to_other_sources_raw_skim_scale() {
 
         app.read(|app| {
             let results = mixer.as_ref(app).results();
-            assert_eq!(results.len(), 4);
+            assert_eq!(results.len(), 3);
 
             assert!(matches!(
                 results.last().map(|result| result.accept_result()),
@@ -501,7 +469,6 @@ fn test_no_query_filter_runs_all_data_sources() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(true);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
         let mixer = app.add_model(|_| CommandSearchMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
             mixer.add_async_source(
@@ -549,7 +516,6 @@ fn test_query_filter_limits_data_sources() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(true);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
         let mixer = app.add_model(|_| CommandSearchMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
             mixer.add_async_source(
@@ -625,7 +591,6 @@ fn test_query_filter_limits_data_sources() {
 #[test]
 fn test_async_data_source() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -671,7 +636,6 @@ fn test_async_data_source() {
 #[test]
 fn test_async_data_source_run_twice_with_debounce() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -734,7 +698,6 @@ fn test_async_data_source_run_twice_with_debounce() {
 #[test]
 fn test_async_data_source_run_twice_without_debounce() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -788,7 +751,6 @@ fn test_async_data_source_run_twice_without_debounce() {
 #[test]
 fn test_async_source_with_include_in_unfiltered_runs_on_empty_filters() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -831,7 +793,6 @@ fn test_async_source_with_include_in_unfiltered_runs_on_empty_filters() {
 #[test]
 fn test_async_source_without_include_in_unfiltered_skipped_on_empty_filters() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -871,7 +832,6 @@ fn test_history_search_disabled_flag_skips_whitespace_tokenization() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(false);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| CommandSearchMixer::new());
         mixer.update(&mut app, |mixer, ctx| {
@@ -910,7 +870,6 @@ fn test_history_search_disabled_flag_scores_raw_skim_with_no_priors() {
     let _flag = FeatureFlag::HistorySearchRankingV2.override_enabled(false);
 
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let command = "git status".to_owned();
         let raw_score = fuzzy_match::match_indices_case_insensitive(&command, "git status")
@@ -956,7 +915,6 @@ fn test_history_search_disabled_flag_scores_raw_skim_with_no_priors() {
 #[test]
 fn test_sync_and_async_data_sources() {
     App::test((), |mut app| async move {
-        initialize_app(&mut app);
 
         let mixer = app.add_model(|_| TestMixer::new());
         mixer.update(&mut app, |mixer, ctx| {

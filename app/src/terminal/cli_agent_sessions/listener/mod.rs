@@ -1,6 +1,8 @@
 use warpui::{EntityId, ModelContext, ModelHandle, SingletonEntity};
 
 use super::{CLIAgentEvent, CLIAgentSessionsModel};
+use crate::code::edit_log::{self, LogLocation};
+use crate::code::session_names::SessionNames;
 use crate::features::FeatureFlag;
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::event::{
@@ -159,6 +161,44 @@ impl CLIAgentSessionHandler for Osc9FallbackSessionHandler {
     }
 }
 
+fn observe_edits(event: &CLIAgentEvent, ctx: &mut ModelContext<CLIAgentSessionListener>) {
+    if event.agent != CLIAgent::Claude {
+        return;
+    }
+    let Some(location) = LogLocation::current(ctx) else {
+        return;
+    };
+    if let Some(session_id) = &event.session_id
+        && matches!(
+            event.event,
+            CLIAgentEventType::PromptSubmit | CLIAgentEventType::SessionStart
+        )
+        && ctx.has_singleton_model::<SessionNames>()
+    {
+        let project = event
+            .cwd
+            .as_deref()
+            .and_then(|cwd| location.project_for(std::path::Path::new(cwd)));
+        let agent = event.agent.command_prefix();
+        SessionNames::handle(ctx)
+            .update(ctx, |names, ctx| names.register(session_id, agent, project, ctx));
+    }
+    if let (Some(session_id), Some(transcript)) =
+        (&event.session_id, &event.payload.transcript_path)
+        && matches!(
+            event.event,
+            CLIAgentEventType::SessionStart | CLIAgentEventType::Stop
+        )
+        && ctx.has_singleton_model::<SessionNames>()
+    {
+        let (session_id, transcript) = (session_id.clone(), transcript.clone());
+        SessionNames::handle(ctx).update(ctx, |names, ctx| {
+            names.read_title_from_transcript(session_id, transcript, ctx)
+        });
+    }
+    edit_log::observe(event, location, ctx);
+}
+
 /// Per-agent listener that subscribes to PTY events and forwards them to the
 /// sessions model. Stored on [`super::CLIAgentSession`] so its lifetime is
 /// tied to the session; dropping the handle cleans up the subscription.
@@ -197,6 +237,7 @@ impl CLIAgentSessionListener {
                     return;
                 };
                 if let Some(event) = me.inner.handle_event(parsed) {
+                    observe_edits(&event, ctx);
                     CLIAgentSessionsModel::handle(ctx).update(ctx, |sessions_model, ctx| {
                         sessions_model.update_from_event(view_id, &event, ctx);
                     });

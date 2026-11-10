@@ -1,6 +1,5 @@
 //! WASM-only view functions for the Workspace.
 
-use warp_core::channel::ChannelState;
 use warpui::elements::{ChildView, Element};
 use warpui::{AppContext, SingletonEntity, ViewContext, ViewHandle};
 
@@ -10,61 +9,16 @@ use crate::ai::agent_conversations_model::AgentConversationsModel;
 use crate::ai::conversation_details_panel::{
     ConversationDetailsData, ConversationDetailsPanel, ConversationDetailsPanelEvent,
 };
+use crate::server::ids::SyncId;
 use crate::terminal::TerminalView;
 use crate::ui_components::icons;
-use crate::uri::browser_url_handler::parse_current_url;
-use crate::view_components::action_button::{
-    ActionButton, ButtonSize, NakedTheme, PrimaryTheme, SecondaryTheme,
-};
-use crate::wasm_nux_dialog::{WasmNUXDialog, WasmNUXDialogEvent};
+use crate::view_components::action_button::{ActionButton, ButtonSize, NakedTheme};
 use crate::workspace::action::WorkspaceAction;
-use crate::workspace::view::{NotebookSource, OpenWarpDriveObjectSettings, Workspace};
+use crate::workspace::view::Workspace;
 
 const TRANSCRIPT_PANEL_WIDTH: f32 = 280.0;
 
-/// Builds the OZ runs URL for viewing all cloud runs.
-fn build_oz_runs_url() -> String {
-    format!("{}/runs", ChannelState::oz_root_url())
-}
-
 impl Workspace {
-    pub(super) fn build_wasm_nux_dialog(ctx: &mut ViewContext<Self>) -> ViewHandle<WasmNUXDialog> {
-        let wasm_nux_dialog = ctx.add_typed_action_view(|_| WasmNUXDialog::new());
-        ctx.subscribe_to_view(&wasm_nux_dialog, |me, _, event, ctx| match event {
-            WasmNUXDialogEvent::Close => {
-                me.show_wasm_nux_dialog = false;
-                ctx.notify();
-            }
-        });
-        wasm_nux_dialog
-    }
-
-    pub(super) fn build_open_in_warp_button(
-        ctx: &mut ViewContext<Self>,
-    ) -> ViewHandle<ActionButton> {
-        ctx.add_typed_action_view(|_ctx| {
-            ActionButton::new("Open in Warp", PrimaryTheme).on_click(move |ctx| {
-                // Get the current URL and dispatch action to open it on desktop
-                if let Some(url) = parse_current_url() {
-                    ctx.dispatch_typed_action(WorkspaceAction::OpenLinkOnDesktop(url));
-                } else {
-                    log::warn!("Could not get URL for Open in Warp button");
-                }
-            })
-        })
-    }
-
-    pub(super) fn build_view_cloud_runs_button(
-        ctx: &mut ViewContext<Self>,
-    ) -> ViewHandle<ActionButton> {
-        let url = build_oz_runs_url();
-        ctx.add_typed_action_view(|_ctx| {
-            ActionButton::new("View all cloud runs", SecondaryTheme).on_click(move |ctx| {
-                ctx.dispatch_typed_action(WorkspaceAction::OpenLink(url.clone()));
-            })
-        })
-    }
-
     pub(super) fn build_transcript_info_button(
         ctx: &mut ViewContext<Self>,
     ) -> ViewHandle<ActionButton> {
@@ -96,12 +50,7 @@ impl Workspace {
                 ctx.notify();
             }
             ConversationDetailsPanelEvent::OpenPlanNotebook { notebook_uid } => {
-                me.open_notebook(
-                    &NotebookSource::Existing((*notebook_uid).into()),
-                    &OpenWarpDriveObjectSettings::default(),
-                    ctx,
-                    true,
-                );
+                me.open_plan_notebook(SyncId::ServerId((*notebook_uid).into()), ctx);
             }
         });
 

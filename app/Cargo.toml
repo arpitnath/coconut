@@ -1,7 +1,7 @@
 [package]
-authors = ["Warp Team <dev@warp.dev>"]
-default-run = "warp-oss"
-description = "The cloud-backed terminal for individuals and teams"
+authors = ["Coconut"]
+default-run = "coconut"
+description = "A terminal IDE for reading and reviewing agent-written code"
 edition = "2024"
 autobins = false
 name = "warp"
@@ -13,18 +13,9 @@ license.workspace = true
 name = "warp"
 path = "src/lib.rs"
 
-# We define separate targets for each channel (stable, preview, dev) so that we can
-# bundle with its own icon, app name, and channel-specific configuration (such as
-# flag overrides). Otherwise these binaries are exactly identical to our main binary.
-
 [[bin]]
-name = "warp-oss"
-path = "src/bin/oss.rs"
-test = false
-
-[[bin]]
-name = "warp"
-path = "src/bin/local.rs"
+name = "coconut"
+path = "src/bin/coconut.rs"
 test = false
 
 [[bin]]
@@ -32,26 +23,9 @@ name = "integration"
 path = "src/bin/integration.rs"
 test = false
 
-[[bin]]
-name = "stable"
-path = "src/bin/stable.rs"
-test = false
-
-[[bin]]
-name = "dev"
-path = "src/bin/dev.rs"
-test = false
-
-[[bin]]
-name = "preview"
-path = "src/bin/preview.rs"
-required-features = ["preview_channel"]
-test = false
-
 [dependencies]
 addr = "0.15.6"
-ai.workspace = true
-ai_types.workspace = true
+code_types.workspace = true
 alphanumeric-sort = "1.5.7"
 anyhow.workspace = true
 arrayvec.workspace = true
@@ -78,12 +52,9 @@ cfg-if.workspace = true
 channel_versions.workspace = true
 chrono.workspace = true
 clap.workspace = true
-cloud_object_client.workspace = true
-cloud_object_models.workspace = true
-cloud_objects.workspace = true
+coconut_tools.workspace = true
 command = { workspace = true }
 command-corrections.workspace = true
-computer_use.workspace = true
 crc.workspace = true
 content_inspector = "0.2.4"
 concat-idents.workspace = true
@@ -116,8 +87,6 @@ http.workspace = true
 http_client.workspace = true
 image.workspace = true
 infer = "0.19.0"
-jaq-json.workspace = true
-jaq-all.workspace = true
 # Built WITHOUT the `symbolize` feature: `dump_pprof()` then returns a raw
 # pprof (sample addresses + mappings + GNU build-id), which is symbolized
 # offline against the debug-info file uploaded to Sentry by the release
@@ -126,7 +95,6 @@ jaq-all.workspace = true
 jemalloc_pprof = { version = "0.8.1", optional = true }
 lsp-types = "0.97.0"
 indexmap = { version = "2.0.2", features = ["serde"] }
-input_classifier.workspace = true
 instant.workspace = true
 ipc.workspace = true
 iso8601-duration.workspace = true
@@ -141,11 +109,8 @@ log.workspace = true
 log-panics = { version = "2.1.0", features = ["with-backtrace"] }
 lsp.workspace = true
 warp_logging.workspace = true
-warp_harness_usage.workspace = true
-sentry = { workspace = true, optional = true }
 lz4_flex = "0.11"
 markdown_parser.workspace = true
-mcp.workspace = true
 memchr.workspace = true
 memo-map.workspace = true
 mermaid_to_svg.workspace = true
@@ -173,7 +138,6 @@ regex-automata.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rust-embed.workspace = true
-sentry-log = { workspace = true, optional = true }
 inventory = "0.3"
 schemars = "1"
 secret_redaction.workspace = true
@@ -228,27 +192,20 @@ vte.workspace = true
 walkdir.workspace = true
 warp-workflows.workspace = true
 warp_assets.workspace = true
-warp_channel_config.workspace = true
 warp_completer.workspace = true
 warp_core.workspace = true
 warp_errors = { workspace = true, features = ["reqwest-errors"] }
 warp_editor.workspace = true
-warp_graphql.workspace = true
 warp_search_core.workspace = true
-warp_server_auth.workspace = true
-warp_server_client.workspace = true
 warp_util.workspace = true
 warpui = { workspace = true, features = ["schema_gen", "settings_value"] }
 warpui_core.workspace = true
-voice_input = { workspace = true, optional = true }
 warpui_extras = { workspace = true, features = ["default", "user_preferences-toml"] }
 syntax_tree.workspace = true
 languages.workspace = true
 warp_terminal.workspace = true
 websocket.workspace = true
 wgpu = { workspace = true, optional = true }
-natural_language_detection.workspace = true
-onboarding.workspace = true
 aho-corasick = "1.1.3"
 strum.workspace = true
 strum_macros.workspace = true
@@ -258,15 +215,12 @@ counter = "0.6.0"
 typed-path.workspace = true
 urlencoding = "2.1.3"
 mime_guess = "2.0"
-warp_multi_agent_api.workspace = true
 remote_server.workspace = true
 repo_metadata.workspace = true
 vim.workspace = true
 rmcp.workspace = true
 warp_isolation_platform.workspace = true
 warp_ripgrep.workspace = true
-warp_managed_secrets.workspace = true
-warp_multi_agent_client.workspace = true
 local_control.workspace = true
 hashbrown.workspace = true
 rustc-hash.workspace = true
@@ -302,15 +256,14 @@ winit = { workspace = true }
 wgpu.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-app-installation-detection.workspace = true
 async-io.workspace = true
 axum.workspace = true
 build_cache.workspace = true
-cloud_object_persistence.workspace = true
 comfy-table = "7.1.4"
 inquire = "0.9.1"
 diesel = { workspace = true, features = ["sqlite", "chrono"] }
 diesel_migrations = { version = "2.2.0", features = ["sqlite"] }
+sha1 = "0.10"
 env_logger.workspace = true
 git2 = { version = "0.20.4", default-features = false, features = [
     "vendored-libgit2",
@@ -384,11 +337,8 @@ nix = { workspace = true, features = [
     "mman",
 ] }
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
-crash-handler = { version = "0.6.3", optional = true }
-minidumper = { version = "0.8.3", optional = true }
-
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+
 freedesktop-desktop-entry = "0.5.0"
 x11rb.workspace = true
 zbus.workspace = true
@@ -417,15 +367,11 @@ windows-result = { workspace = true }
 winreg.workspace = true
 
 [dev-dependencies]
-ai = { workspace = true, features = ["test-util"] }
 async-process.workspace = true
-computer_use = { workspace = true, features = ["test-util"] }
-firebase.workspace = true
 jsonschema = { workspace = true, default-features = false }
 async-executor = "1.5.1"
 command = { workspace = true, features = ["test-util"] }
 ctor = "0.1.18"
-cloud_object_client = { workspace = true, features = ["test-util"] }
 http_client = { workspace = true, features = ["test-util"] }
 mockall.workspace = true
 mockito.workspace = true
@@ -435,8 +381,6 @@ virtual-fs.workspace = true
 warp_completer = { workspace = true, features = ["test-util"] }
 warp_core = { workspace = true, features = ["test-util"] }
 warp_editor = { workspace = true, features = ["test-util"] }
-warp_server_client = { workspace = true, features = ["test-util"] }
-warp_server_auth = { workspace = true, features = ["test-util"] }
 warp_terminal = { workspace = true, features = ["test-util"] }
 warpui = { workspace = true, features = ["test-util"] }
 warpui_core = { workspace = true, features = ["test-util"] }
@@ -462,9 +406,7 @@ embed-resource = "3.0"
 
 # Note that we support channel-specific enables for these features
 [features]
-tui = ["warp_terminal/tui", "warpui_core/tui"]
 ai_resume_button = []
-autoupdate = []
 figma_detection = []
 bundled_skills = []
 supergrok = []
@@ -484,18 +426,7 @@ async_find = []
 changelog = []
 clear_autosuggestion_on_escape = []
 codebase_index_speedbump = []
-cocoa_sentry = ["crash_reporting"]
 context_line_review_comments = []
-crash_reporting = [
-    "dep:sentry",
-    "dep:sentry-log",
-    "dep:minidumper",
-    "dep:crash-handler",
-    "warp_logging/crash_reporting",
-    "warp_errors/crash_reporting",
-    "warp_terminal/crash_reporting",
-    "ai/crash_reporting",
-]
 creating_shared_sessions = []
 cross_repo_context = []
 codebase_index_persistence = ["full_source_code_embedding"]
@@ -525,7 +456,6 @@ default = [
     "suggested_rules",
     "default_waterfall_mode",
     "am_workflows",
-    "autoupdate_ui_revamp",
     "render_agent_mode_output_markdown",
     "agent_mode_primary_xml",
     "agent_mode_pre_plan_xml",
@@ -541,8 +471,6 @@ default = [
     "image_as_context",
     "command_palette_file_search",
     "usage_based_pricing",
-    "ai_context_menu",
-    "at_menu_outside_of_ai_mode",
     "agent_management_view",
     "agent_management_details_view",
     "interactive_conversation_management_view",
@@ -550,7 +478,6 @@ default = [
     "tab_close_button_on_left",
     "ai_resume_button",
     "code_find_replace",
-    "ai_context_menu_code",
     "agent_decides_command_execution",
     "linked_code_blocks",
     "drive_objects_as_context",
@@ -604,7 +531,6 @@ default = [
     "force_classic_completions",
     "team_api_keys",
     "named_agents",
-    "agent_tips",
     "pluggable_notifications",
     "agent_onboarding",
     "account_first_onboarding",
@@ -658,13 +584,10 @@ default = [
     "revert_to_checkpoints",
     "rewind_slash_command",
     "hoa_code_review",
-    "warpify_footer",
-    "agent_toolbar_editor",
     "configurable_toolbar",
     "transfer_control_tool",
     "hoa_notifications",
     "open_code_notifications",
-    "cli_agent_rich_input",
     "vertical_tabs",
     "vertical_tabs_summary_mode",
     "tab_configs",
@@ -690,7 +613,6 @@ default = [
     "handoff_cloud_cloud",
     "remote_codebase_indexing",
     "solo_user_byok",
-    "custom_model_routers",
     "supergrok",
     "chatgpt_subscription",
     "gemini_enterprise",
@@ -736,12 +658,7 @@ grep_tool = []
 # feature set is for a minimal build of Warp, and we add on GUI-specific features here.
 # For the most part, including GUI code in headless builds is fine; the main use case is
 # for things that pull in external dependencies.
-gui = ["voice_input"]
-nld_classifier_v1 = ["input_classifier/nld_classifier_v1"]
-nld_classifier_v2 = ["input_classifier/nld_classifier_v2"]
-nld_classifier_v3 = ["input_classifier/nld_classifier_v3"]
-nld_heuristic_v1 = ["input_classifier/nld_heuristic_v1"]
-nld_heuristic_v2 = ["input_classifier/nld_heuristic_v2"]
+gui = []
 nld_prompt_history_match = []
 msys2_shells = []
 file_backed_execution_profiles = []
@@ -750,18 +667,6 @@ get_started_tab = []
 code_mode_chip = []
 github_pr_prompt_chip = []
 create_project_flow = []
-agent_mode_evals = [
-    "integration_tests",
-    "warpui/defer_scene_build",
-    "full_source_code_embedding",
-    "cross_repo_context",
-    "cloud_object_models/agent_mode_evals",
-    "rust-embed/debug-embed",
-    "warpui/log_named_telemetry_events",
-    "warp_logging/agent_mode_evals",
-    "warp_multi_agent_client/agent_mode_evals",
-    "warp_server_client/agent_mode_evals",
-]
 ambient_agents_command_line = []
 ambient_agents_image_upload = []
 scheduled_ambient_agents = []
@@ -772,10 +677,10 @@ inline_slash_commands = ["agent_view"]
 # profile report when app memory usage exceeds a 10GB threshold.
 #
 # Enabled on WarpDev by default.
-heap_usage_tracking = ["jemalloc_pprof", "crash_reporting"]
+heap_usage_tracking = ["jemalloc_pprof"]
 image_as_context = []
 in_band_generators_ssh = []
-jemalloc = ["dep:tikv-jemallocator", "ai/jemalloc"]
+jemalloc = ["dep:tikv-jemallocator"]
 jemalloc_with_profiling = ["jemalloc", "tikv-jemallocator/profiling"]
 jemalloc_auto_heap_profiling = ["jemalloc_with_profiling"]
 jemalloc_pprof = ["jemalloc_with_profiling", "dep:jemalloc_pprof"]
@@ -784,7 +689,6 @@ kitty_images = []
 kitty_keyboard_protocol = []
 ligatures = []
 trim_trailing_blank_lines = []
-cli_agent_rich_input = []
 list_skills = []
 # This feature is enabled in build.rs when compiling for platforms which
 # support having a local tty/shell session.  It can be used to conditionally
@@ -797,14 +701,12 @@ local_claude_codex_child_harnesses = []
 # conditionally include dependencies that should only exist in such
 # environments.
 local_fs = [
-    "ai/local_fs",
     "lsp/local_fs",
     "persistence/local_fs",
     "repo_metadata/local_fs",
     "warp_core/local_fs",
     "warp_terminal/local_fs",
 ]
-log_expensive_frames_in_sentry = []
 jupyter_notebook_rendering = []
 markdown_tables = []
 markdown_mermaid = []
@@ -831,7 +733,7 @@ remote_codebase_indexing = ["full_source_code_embedding"]
 # This feature should only be enabled when building a release bundle with
 # the bundle script, and can be used to conditionally enable functionality
 # accordingly.
-release_bundle = ["rust-embed/debug-embed", "warp_core/release_bundle"]
+release_bundle = ["rust-embed/debug-embed"]
 render_agent_mode_output_markdown = []
 render_continuous_block_selections_with_single_border = []
 richtext_multiselect = []
@@ -840,31 +742,17 @@ selectable_prompt = []
 settings_file = []
 sequential_storage = []
 session_sharing_acls = []
-skip_login = ["warp_server_client/skip_login"]
+skip_login = []
 # This feature should only be enabled when building a self-contained binary with the bundle script.
 standalone = ["warp_assets/standalone", "warp_core/standalone"]
 prompt_suggestions_via_maa = []
-voice_input = ["dep:voice_input"]
 tab_close_button_on_left = []
 test-util = [
-    "cloud_object_client/test-util",
-    "warp_server_auth/test-util",
     "http_client/test-util",
     "warp_core/test-util",
     "warp_terminal/test-util",
-    "ai/test-util",
-    "warp_server_client/test-util",
 ]
 terminal_lifecycle_recovery = []
-# Feature enabled only when app is compiled for integration tests.
-integration_tests = [
-    "warp_cli/integration_tests",
-    "warpui/integration_tests",
-    "warpui/test-util",
-    "warp_core/integration_tests",
-    "warp_terminal/integration_tests",
-    "warp_server_client/integration_tests",
-]
 traces = []
 viewing_shared_sessions = []
 workflow_aliases = []
@@ -889,7 +777,6 @@ partial_next_command_suggestions = []
 drive_objects_as_context = []
 iterm_images = []
 validate_autosuggestions = []
-autoupdate_ui_revamp = []
 warp_packs = []
 suggested_rules = []
 command_correction_key = []
@@ -900,15 +787,11 @@ reload_stale_conversation_files = []
 shared_block_title_generation = []
 retry_truncated_code_responses = []
 usage_based_pricing = []
-ai_context_menu = []
-at_menu_outside_of_ai_mode = []
 agent_decides_command_execution = []
 fast_forward_autoexecute_button = []
 code_find_replace = []
 command_palette_file_search = []
-ai_context_menu_commands = []
 preview_channel = []
-ai_context_menu_code = []
 expand_edit_to_pane = []
 fallback_model_load_output_messaging = []
 warping_model_name = []
@@ -964,8 +847,6 @@ agent_view = []
 agent_view_block_context = ["agent_view"]
 warp_managed_secrets = []
 v4a_file_diffs = []
-agent_tips = []
-agent_toolbar_editor = ["agent_view"]
 cloud_conversations = []
 agent_view_prompt_chip = ["agent_view"]
 ambient_agents_rtc = []
@@ -1016,12 +897,10 @@ hoa_notifications = []
 open_code_notifications = []
 transfer_control_tool = []
 skip_firebase_anonymous_user = []
-custom_model_routers = []
 solo_user_byok = []
 billing_and_usage_page_v2 = []
 gpt_configurable_context_window = []
 configurable_toolbar = []
-warpify_footer = []
 hoa_onboarding_flow = []
 git_operations_in_code_review = []
 hoa_remote_control = []
@@ -1041,55 +920,14 @@ stored_screenshots = []
 cloud_agent_shell_respawn = []
 acp_harness = []
 
-[package.metadata.bundle.bin.warp-oss]
+[package.metadata.bundle.bin.coconut]
 category = "public.app-category.developer-tools"
-copyright = "© 2025, Denver Technologies, Inc"
-identifier = "dev.warp.WarpOss"
-name = "WarpOss"
+copyright = "© 2025, Coconut"
+identifier = "dev.coconut.Coconut"
+name = "Coconut"
 resources = ["assets/onboarding"]
-icon = ["channels/oss/icon/no-padding/512x512.png", "channels/oss/icon/no-padding/icon.ico"]
-short_description = "The open-source, cloud-backed terminal for individuals and teams."
-
-[package.metadata.bundle.bin.stable]
-category = "public.app-category.developer-tools"
-copyright = "© 2025, Denver Technologies, Inc"
-identifier = "dev.warp.Warp-Stable"
-name = "Warp"
-osx_frameworks = [
-    "frameworks/default/Sentry-Dynamic-WithARM64e.xcframework/macos-arm64_arm64e_x86_64/Sentry.framework",
-]
-resources = ["assets/onboarding"]
-short_description = "The cloud-backed terminal for individuals and teams, stable build."
-
-[package.metadata.bundle.bin.preview]
-category = "public.app-category.developer-tools"
-copyright = "© 2025, Denver Technologies, Inc"
-identifier = "dev.warp.Warp-Preview"
-name = "WarpPreview"
-osx_frameworks = [
-    "frameworks/default/Sentry-Dynamic-WithARM64e.xcframework/macos-arm64_arm64e_x86_64/Sentry.framework",
-]
-resources = ["assets/onboarding"]
-short_description = "The cloud-backed terminal for individuals and teams, feature preview build."
-
-[package.metadata.bundle.bin.dev]
-category = "public.app-category.developer-tools"
-copyright = "© 2025, Denver Technologies, Inc"
-identifier = "dev.warp.Warp-Dev"
-name = "WarpDev"
-osx_frameworks = [
-    "frameworks/dev/Sentry-Dynamic-WithARM64e.xcframework/macos-arm64_arm64e_x86_64/Sentry.framework",
-]
-resources = ["assets/onboarding"]
-short_description = "The cloud-backed terminal for individuals and teams, developer build."
-
-[package.metadata.bundle.bin.warp]
-category = "public.app-category.developer-tools"
-copyright = "© 2025, Denver Technologies, Inc"
-identifier = "dev.warp.Warp-Local"
-name = "WarpLocal"
-resources = ["assets/onboarding"]
-short_description = "The cloud-backed terminal for individuals and teams, developer build."
+icon = ["channels/coconut/icon/no-padding/512x512.png", "channels/coconut/icon/no-padding/icon.ico"]
+short_description = "A terminal IDE for reading and reviewing agent-written code."
 
 [package.metadata.cargo-udeps.ignore]
 normal = ["embed_plist"]

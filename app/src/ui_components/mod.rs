@@ -3,6 +3,7 @@
 //! of colors (aka blended colors from the figma designs derived from Warp theme) and icons used
 //! within the app.
 pub(crate) mod agent_icon;
+pub(crate) mod agent_status;
 pub(crate) mod avatar;
 pub(crate) mod blended_colors;
 pub(crate) mod breadcrumb;

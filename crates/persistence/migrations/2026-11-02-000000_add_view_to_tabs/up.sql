@@ -1,0 +1,2 @@
+ALTER TABLE tabs ADD COLUMN view_kind TEXT;
+ALTER TABLE tabs ADD COLUMN view_root TEXT;

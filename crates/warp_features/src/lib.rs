@@ -6,12 +6,8 @@ pub use overrides::{get_overrides, set_overrides};
 
 #[derive(Copy, Clone, Hash, PartialEq, Eq, Debug, Sequence)]
 pub enum FeatureFlag {
-    Changelog,
-    CocoaSentry,
-    CrashReporting,
     DebugMode,
     Autoupdate,
-    LogExpensiveFramesInSentry,
     WithSandboxTelemetry,
     RecordAppActiveEvents,
 
@@ -152,7 +148,6 @@ pub enum FeatureFlag {
 
     /// Enables support for ACLs in Session Sharing. Should be disabled if the
     /// corresponding `use_acls` flag in the session sharing server is disabled.
-    /// https://github.com/warpdotdev/session-sharing-server/blob/b6590ebd0b0e7f6847d6b2228b4e77d63939ce22/server/Cargo.toml#L13
     SessionSharingAcls,
 
     /// Enables the full-screen "zen mode" setting, where we hide the tab bar if there's only one
@@ -212,9 +207,6 @@ pub enum FeatureFlag {
 
     /// If enabled, the default theme is set to Adeberry for new users.
     DefaultAdeberryTheme,
-
-    /// New, less intrusive autoupdate UI.
-    AutoupdateUIRevamp,
 
     /// Enables Kitty image rendering
     KittyImages,
@@ -298,12 +290,6 @@ pub enum FeatureFlag {
     /// Persist codebase indices to disk.
     CodebaseIndexPersistence,
 
-    /// Enables the AI context menu, or at-menu.
-    AIContextMenuEnabled,
-
-    /// Enables the AI context menu outside of AI input mode.
-    AtMenuOutsideOfAIMode,
-
     /// Enables the resume button for cancelled AI conversations.
     AIResumeButton,
 
@@ -328,14 +314,9 @@ pub enum FeatureFlag {
     /// Enables file search functionality in command palette
     CommandPaletteFileSearch,
 
-    /// Enables the AI context menu nesting and commands
-    AIContextMenuCommands,
-
     /// Enables sending stderr warnings in FileGlobV2 results.
     FileGlobV2Warnings,
 
-    /// Enables code symbols in AI context menu
-    AIContextMenuCode,
 
     /// Enables Warp Drive objects (like workflows) as context in AI context menu
     DriveObjectsAsContext,
@@ -578,8 +559,6 @@ pub enum FeatureFlag {
     /// Enables loading conversations in the Agent Management View.
     InteractiveConversationManagementView,
 
-    /// Enables agent tips displayed below the warping indicator in Agent Mode.
-    AgentTips,
 
     /// Allows agent mode to use computer use tools.
     AgentModeComputerUse,
@@ -591,14 +570,6 @@ pub enum FeatureFlag {
     /// raising it or moving the cursor.  Currently only supported on macOS.
     BackgroundComputerUse,
 
-    /// Enables video recording of computer-use sessions for cloud agents.
-    VideoRecording,
-
-    /// Gates the Windows `gdigrab` recorder behind its own switch, on top of
-    /// [`FeatureFlag::VideoRecording`]. Windows capture is newer and less proven than the
-    /// macOS/Linux ffmpeg paths, so it rolls out and can be killed independently of them.
-    WindowsVideoRecording,
-
     /// Enables team API key creation in the API key management UI.
     TeamApiKeys,
 
@@ -609,9 +580,6 @@ pub enum FeatureFlag {
     ///
     /// When disabled (the default), the terminal message bar is shown instead.
     AgentViewPromptChip,
-
-    /// Enables editing the agent input footer layout from the prompt context menu.
-    AgentToolbarEditor,
 
     /// Enables configuring header toolbar item order, side placement, and visibility.
     ConfigurableToolbar,
@@ -700,10 +668,6 @@ pub enum FeatureFlag {
 
     /// Enables attaching conversations as context in Agent Mode via the @ menu.
     ConversationsAsContext,
-
-    /// Enables the rich input editor for CLI agents (e.g., Claude Code).
-    /// Ctrl-G intercepts the keystroke and opens Warp's input editor instead of $EDITOR.
-    CLIAgentRichInput,
 
     /// Enables incremental (diff-based) buffer updates for auto-reload instead of full replace.
     IncrementalAutoReload,
@@ -816,9 +780,6 @@ pub enum FeatureFlag {
     /// When enabled, solo users (not on a team) can use BYO API keys.
     SoloUserByok,
 
-    /// Replaces the in-block warpification banner with a warpify footer.
-    WarpifyFooter,
-
     /// Enables conversation retrieval via the CLI (oz run conversation get, oz run get --conversation).
     ConversationApi,
 
@@ -911,10 +872,6 @@ pub enum FeatureFlag {
     /// `DOGFOOD_FLAGS` once the underlying issues are resolved.
     NldPromptHistoryMatch,
 
-    /// Gates the custom model router feature, which allows users to define
-    /// their own model routers.
-    CustomModelRouters,
-
     /// Enables state-mutating recovery for abnormal terminal lifecycle sequences.
     TerminalLifecycleRecovery,
 
@@ -964,11 +921,6 @@ pub enum FeatureFlag {
     /// to agent runs, so a cloud run can expose a sandbox port as a preview URL.
     PreviewUrlsMcp,
 
-    /// Enables periodic workspace-handoff checkpoints during a cloud agent run,
-    /// rather than only uploading a workspace snapshot once at end-of-run.
-    /// Requires `OzHandoff` to also be enabled; a no-op for local runs and when
-    /// `--no-snapshot` is set.
-    PeriodicHandoffCheckpoints,
 
     /// Observes Ctrl-C (`0x03`) written on the shared-session viewer input
     /// path to a terminal with a working, rich-status-capable CLI agent
@@ -1027,7 +979,6 @@ pub const LOCAL_FLAGS: &[FeatureFlag] = &[FeatureFlag::LocalClaudeCodexChildHarn
 /// Features enabled for the development team.  The expectation is that, over
 /// time, these will move on to PREVIEW_FLAGS before being launched.
 pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
-    FeatureFlag::LogExpensiveFramesInSentry,
     FeatureFlag::ToggleBootstrapBlock,
     FeatureFlag::CreatingSharedSessions,
     FeatureFlag::RemoveAutosuggestionDuringTabCompletions,
@@ -1049,8 +1000,6 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
     FeatureFlag::FileGlobV2Warnings,
     FeatureFlag::SummarizationViaMessageReplacement,
     FeatureFlag::LocalComputerUse,
-    FeatureFlag::VideoRecording,
-    FeatureFlag::WindowsVideoRecording,
     FeatureFlag::OzLaunchModal,
     // These are enabled via 100% experiment on prod warp-server,
     // but we need to enable here for dogfood builds.
@@ -1088,24 +1037,6 @@ pub const DOGFOOD_FLAGS: &[FeatureFlag] = &[
 /// Features enabled for feature preview build users (e.g.: Friends of Warp).
 /// All PREVIEW_FLAGS are also automatically added to dogfood builds (WarpDev).
 pub const PREVIEW_FLAGS: &[FeatureFlag] = &[];
-
-/// Features enabled for all release builds (i.e.: everything but WarpLocal).
-/// NOTE: if you are promoting a feature from Preview to launch, you'll likely
-/// want to enable the feature by default in app/Cargo.toml, rather than add it to RELEASE_FLAGS.
-pub const RELEASE_FLAGS: &[FeatureFlag] = &[
-    FeatureFlag::Autoupdate,
-    FeatureFlag::Changelog,
-    FeatureFlag::CrashReporting,
-    FeatureFlag::PeriodicHandoffCheckpoints,
-    FeatureFlag::VideoRecording,
-    FeatureFlag::WindowsVideoRecording,
-    FeatureFlag::ImeMarkedText,
-    // Remote server binary is not yet supported on Windows.
-    #[cfg(not(windows))]
-    FeatureFlag::SshRemoteServer,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    FeatureFlag::DragTabsToWindows,
-];
 
 /// Flags that we want to allow to switch at runtime (assuming RuntimeFeatureFlags is set)
 pub const RUNTIME_FEATURE_FLAGS: &[FeatureFlag] = &[FeatureFlag::LocalClaudeCodexChildHarnesses];

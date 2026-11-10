@@ -29,7 +29,7 @@ use warpui::{
     AppContext, Element, Entity, SingletonEntity, TypedActionView, View, ViewContext, ViewHandle,
 };
 
-use super::editor::view::{CodeEditorRenderOptions, CodeEditorView};
+use super::editor::view::{CODE_EDITOR_LINE_HEIGHT_RATIO, CodeEditorRenderOptions, CodeEditorView};
 use super::global_buffer_model::GlobalBufferModel;
 use crate::editor::InteractionState;
 use crate::search::result_renderer::ItemHighlightState;
@@ -632,7 +632,7 @@ fn render_reference_entry(
             // the Flex::row (Align::layout always takes constraint.max as its size).
             // Use the monospace line height so the editor matches the text children.
             let content_max_height =
-                appearance.monospace_font_size() * appearance.line_height_ratio();
+                appearance.monospace_font_size() * CODE_EDITOR_LINE_HEIGHT_RATIO;
             let content_element: Box<dyn Element> = if line_content.is_some() {
                 ConstrainedBox::new(
                     Align::new(ChildView::new(editor_view).finish())

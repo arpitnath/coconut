@@ -1,8 +1,6 @@
-use self::parse_url_paths::{WarpWebLink, get_item_data_from_warp_link};
 use super::*;
 use crate::ChannelState;
 use crate::launch_configs::launch_config::make_mock_single_window_launch_config;
-use crate::linear::{LinearAction, LinearIssueWork};
 
 #[test]
 fn test_find_matching_config() {
@@ -200,226 +198,6 @@ fn test_remove_extension() {
     assert_eq!(remove_extension("🍞.yaml"), Some("🍞"));
 }
 
-#[test]
-fn test_warp_web_link_notebook() {
-    assert_eq!(
-        get_item_data_from_warp_link(
-            &Url::parse(&format!(
-                "{}/drive/notebook/Performance-Analysis-LkDlnAe34vfYD2JXsAkssc?focused_folder_id=test_uid00000000000123&invitee_email=test@example.com",
-                ChannelState::server_root_url()
-            ))
-            .unwrap()
-        ),
-        Some(WarpWebLink::DriveObject(Box::new(OpenWarpDriveObjectArgs {
-            object_type: ObjectType::Notebook,
-server_id: ServerId::from_string_lossy("LkDlnAe34vfYD2JXsAkssc"),
-            settings: OpenWarpDriveObjectSettings {
-                focused_folder_id: Some(ServerId::from(123)),
-                invitee_email: Some(String::from("test@example.com")),
-            },
-        })))
-    );
-}
-
-#[test]
-fn test_warp_web_link_session() {
-    assert_eq!(
-        get_item_data_from_warp_link(
-            &Url::parse(&format!(
-                "{}/session/317d0686-7a0b-4b67-806b-aaa3e9df501b?
-                pwd=6f727249-af9f-4025-a240-59df40a4c64b",
-                ChannelState::server_root_url()
-            ))
-            .unwrap()
-        ),
-        Some(WarpWebLink::Session)
-    );
-}
-
-#[test]
-fn test_warp_web_link_workflow() {
-    assert_eq!(
-        get_item_data_from_warp_link(
-            &Url::parse(&format!(
-                "{}/drive/workflow/Remove-all-stopped-docker-container-image-and-volumes-ZCJSkai2gpwTqpBFs5HOfZ",
-                ChannelState::server_root_url()
-            ))
-            .unwrap()
-        ),
-        Some(WarpWebLink::DriveObject(Box::new(OpenWarpDriveObjectArgs {
-            object_type: ObjectType::Workflow,
-server_id: ServerId::from_string_lossy("ZCJSkai2gpwTqpBFs5HOfZ"),
-            settings: OpenWarpDriveObjectSettings::default(),
-        })))
-    );
-}
-
-#[test]
-fn test_warp_web_link_failure() {
-    assert_eq!(
-        get_item_data_from_warp_link(&Url::parse("https://google.com").unwrap()),
-        None
-    );
-}
-#[test]
-fn test_app_web_link_rewrites_to_new_cloud_agent_conversation() {
-    let url = Url::parse(&format!("{}/app", ChannelState::server_root_url())).unwrap();
-    let intent = web_intent_parser::maybe_rewrite_web_url_to_intent(&url).unwrap();
-
-    assert_eq!(
-        intent.as_str(),
-        format!(
-            "{}://action/new_cloud_agent_conversation?source=web_home",
-            ChannelState::url_scheme()
-        )
-    );
-}
-
-// `resolve_browser_url` is what both browser-URL write paths
-// (`PaneGroup::focus` and the `JoinedSession` handler) delegate to, so
-// testing it here covers both.
-
-#[test]
-fn resolve_browser_url_keeps_parent_conversation_view_when_child_pane_has_its_own_link() {
-    let parent_url = Url::parse(&format!(
-        "{}/conversation/parent-token",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-    let child_session_url = Url::parse(&format!(
-        "{}/session/317d0686-7a0b-4b67-806b-aaa3e9df501b",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-
-    let resolved = browser_url_resolution::resolve_browser_url(
-        Some(parent_url.clone()),
-        Some(child_session_url),
-        false,
-    );
-
-    assert_eq!(resolved, Some(parent_url));
-}
-
-#[test]
-fn resolve_browser_url_keeps_parent_conversation_view_when_focused_pane_has_no_link() {
-    let parent_url = Url::parse(&format!(
-        "{}/conversation/parent-token",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-
-    let resolved =
-        browser_url_resolution::resolve_browser_url(Some(parent_url.clone()), None, false);
-
-    assert_eq!(resolved, Some(parent_url));
-}
-
-#[test]
-fn resolve_browser_url_uses_requested_url_outside_the_viewer() {
-    let base_app_url = Url::parse(&format!("{}/app", ChannelState::server_root_url())).unwrap();
-    let requested_url = Url::parse(&format!(
-        "{}/session/317d0686-7a0b-4b67-806b-aaa3e9df501b",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-
-    let resolved = browser_url_resolution::resolve_browser_url(
-        Some(base_app_url),
-        Some(requested_url.clone()),
-        false,
-    );
-
-    assert_eq!(resolved, Some(requested_url));
-}
-
-#[test]
-fn resolve_browser_url_falls_back_to_base_app_url_outside_the_viewer() {
-    let current_url = Url::parse(&format!(
-        "{}/drive/notebook/some-notebook?focused_folder_id=abc",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-
-    let resolved = browser_url_resolution::resolve_browser_url(Some(current_url), None, false);
-
-    assert_eq!(
-        resolved,
-        Some(Url::parse(&format!("{}/app", ChannelState::server_root_url())).unwrap())
-    );
-}
-
-#[test]
-fn resolve_browser_url_bypasses_the_guard_when_force_redirect_is_set() {
-    let parent_url = Url::parse(&format!(
-        "{}/conversation/parent-token",
-        ChannelState::server_root_url()
-    ))
-    .unwrap();
-    let login_url = Url::parse(&format!("{}/login", ChannelState::server_root_url())).unwrap();
-
-    let resolved = browser_url_resolution::resolve_browser_url(
-        Some(parent_url),
-        Some(login_url.clone()),
-        true,
-    );
-
-    assert_eq!(resolved, Some(login_url));
-}
-
-#[test]
-fn resolve_browser_url_returns_none_when_neither_url_is_known() {
-    let resolved = browser_url_resolution::resolve_browser_url(None, None, false);
-
-    assert_eq!(resolved, None);
-}
-
-#[test]
-fn test_action_create_environment_parse() {
-    let url = Url::parse(&format!(
-        "{}://action/create_environment?repo=foo&repo=bar",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    match action {
-        Action::CreateEnvironment { repos } => {
-            assert_eq!(repos, vec!["foo".to_owned(), "bar".to_owned()]);
-        }
-        _ => panic!("unexpected action: {action:?}"),
-    }
-}
-
-#[test]
-fn test_action_focus_cloud_mode_parse() {
-    let url = Url::parse(&format!(
-        "{}://action/focus_cloud_mode",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(action, Action::FocusCloudMode));
-}
-
-#[test]
-fn test_action_create_environment_parse_no_repos() {
-    let url = Url::parse(&format!(
-        "{}://action/create_environment",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    match action {
-        Action::CreateEnvironment { repos } => {
-            assert!(repos.is_empty());
-        }
-        _ => panic!("unexpected action: {action:?}"),
-    }
-}
-
 fn open_file_editor_test_path(file_name: &str) -> (String, PathBuf) {
     #[cfg(windows)]
     let path = format!("C:/tmp/{file_name}");
@@ -608,149 +386,6 @@ fn test_action_open_file_editor_parse_rejects_invalid_line_or_column() {
     assert!(Action::parse(&invalid_column).is_err());
 }
 
-#[test]
-fn test_action_cloud_agent_setup_parse() {
-    let url = Url::parse(&format!(
-        "{}://action/cloud_agent_setup",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(action, Action::CloudAgentSetup));
-}
-#[test]
-fn test_action_auto_handoff_to_cloud_parse_default_trigger() {
-    let url = Url::parse(&format!(
-        "{}://action/auto_handoff_to_cloud",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(
-        action,
-        Action::AutoHandoffToCloud {
-            trigger: AutoCloudHandoffTrigger::Uri,
-        }
-    ));
-}
-
-#[test]
-fn test_action_auto_handoff_to_cloud_parse_alias_path() {
-    let url = Url::parse(&format!(
-        "{}://action/auto-handoff-to-cloud",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(
-        action,
-        Action::AutoHandoffToCloud {
-            trigger: AutoCloudHandoffTrigger::Uri,
-        }
-    ));
-}
-
-#[test]
-fn test_action_auto_handoff_to_cloud_parse_sleep_trigger() {
-    let url = Url::parse(&format!(
-        "{}://action/auto_handoff_to_cloud?trigger=sleep",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(
-        action,
-        Action::AutoHandoffToCloud {
-            trigger: AutoCloudHandoffTrigger::MacOsSleep,
-        }
-    ));
-}
-
-#[test]
-fn test_action_new_cloud_agent_conversation_parse() {
-    let url = Url::parse(&format!(
-        "{}://action/new_cloud_agent_conversation",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(action, Action::NewCloudAgentConversation));
-}
-
-#[test]
-fn test_action_new_agent_conversation_parse() {
-    let url = Url::parse(&format!(
-        "{}://action/new_agent_conversation",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-
-    let action = Action::parse(&url).unwrap();
-    assert!(matches!(action, Action::NewAgentConversation));
-}
-
-#[test]
-fn test_validate_custom_uri_linear() {
-    let url = Url::parse(&format!(
-        "{}://linear/work?prompt=hello",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-    let host = validate_custom_uri(&url).unwrap();
-    assert!(matches!(host, UriHost::Linear));
-}
-
-#[test]
-fn test_linear_action_parse_work() {
-    let url = Url::parse(&format!(
-        "{}://linear/work?prompt=hello",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-    let action = LinearAction::parse(&url).unwrap();
-    assert_eq!(action, LinearAction::WorkOnIssue);
-}
-
-#[test]
-fn test_linear_action_parse_unknown_path() {
-    let url = Url::parse(&format!("{}://linear/unknown", ChannelState::url_scheme())).unwrap();
-    assert!(LinearAction::parse(&url).is_err());
-}
-
-#[test]
-fn test_linear_issue_work_with_prompt() {
-    let url = Url::parse(&format!(
-        "{}://linear/work?prompt=fix+the+bug",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-    let args = LinearIssueWork::from_url(&url);
-    assert_eq!(args.prompt.as_deref(), Some("fix the bug"));
-}
-
-#[test]
-fn test_linear_issue_work_without_prompt() {
-    let url = Url::parse(&format!("{}://linear/work", ChannelState::url_scheme())).unwrap();
-    let args = LinearIssueWork::from_url(&url);
-    assert!(args.prompt.is_none());
-}
-
-#[test]
-fn test_linear_issue_work_empty_prompt() {
-    let url = Url::parse(&format!(
-        "{}://linear/work?prompt=",
-        ChannelState::url_scheme()
-    ))
-    .unwrap();
-    let args = LinearIssueWork::from_url(&url);
-    assert!(args.prompt.is_none());
-}
-
 // -- handle_incoming_uri validation errors -----------------------------------
 
 /// `validate_custom_uri` returns `anyhow::Error`s whose messages feed the
@@ -792,7 +427,7 @@ fn validate_custom_uri_errors_do_not_leak_query_string() {
 
 #[test]
 fn test_parse_tab_path_expands_tilde() {
-    let url = Url::parse("warp://action/new_tab?path=~/Projects").unwrap();
+    let url = Url::parse("coconut://action/new_tab?path=~/Projects").unwrap();
     let home = dirs::home_dir().expect("HOME must be set for this test");
     assert_eq!(parse_tab_path(&url), Some(home.join("Projects")));
 }
@@ -800,52 +435,47 @@ fn test_parse_tab_path_expands_tilde() {
 #[test]
 fn test_parse_tab_path_expands_url_encoded_tilde() {
     // `%7E` and `%2F` are URL-encoded `~` and `/`.
-    let url = Url::parse("warp://action/new_tab?path=%7E%2FProjects").unwrap();
+    let url = Url::parse("coconut://action/new_tab?path=%7E%2FProjects").unwrap();
     let home = dirs::home_dir().expect("HOME must be set for this test");
     assert_eq!(parse_tab_path(&url), Some(home.join("Projects")));
 }
 
 #[test]
 fn test_parse_tab_path_absolute_path_unchanged() {
-    let url = Url::parse("warp://action/new_tab?path=/tmp/foo").unwrap();
+    let url = Url::parse("coconut://action/new_tab?path=/tmp/foo").unwrap();
     assert_eq!(parse_tab_path(&url), Some(PathBuf::from("/tmp/foo")));
 }
 
 #[test]
 fn test_parse_tab_path_relative_path_unchanged() {
-    let url = Url::parse("warp://action/new_tab?path=relative/dir").unwrap();
+    let url = Url::parse("coconut://action/new_tab?path=relative/dir").unwrap();
     assert_eq!(parse_tab_path(&url), Some(PathBuf::from("relative/dir")));
 }
 
 #[test]
 fn test_parse_tab_path_missing_returns_none() {
-    let url = Url::parse("warp://action/new_tab").unwrap();
+    let url = Url::parse("coconut://action/new_tab").unwrap();
     assert_eq!(parse_tab_path(&url), None);
 }
 
 #[test]
 fn test_parse_tab_path_bare_tilde() {
-    let url = Url::parse("warp://action/new_tab?path=~").unwrap();
+    let url = Url::parse("coconut://action/new_tab?path=~").unwrap();
     let home = dirs::home_dir().expect("HOME must be set for this test");
     assert_eq!(parse_tab_path(&url), Some(home));
 }
 
-// -- warp://settings deeplink parsing ----------------------------------------
+// -- coconut://settings deeplink parsing ----------------------------------------
 
 #[test]
 fn test_settings_widget_deeplink_target() {
     assert_eq!(
         settings_widget_deeplink_target("global_hotkey").map(|(section, _)| section),
-        Some(SettingsSection::Features),
+        Some(SettingsSection::Terminal),
     );
     assert_eq!(
         settings_widget_deeplink_target("custom_router").map(|(section, _)| section),
-        Some(SettingsSection::WarpAgent),
-    );
-    #[cfg(not(target_family = "wasm"))]
-    assert_eq!(
-        settings_widget_deeplink_target("cli_agents").map(|(section, _)| section),
-        Some(SettingsSection::ThirdPartyCLIAgents),
+        None,
     );
     // Unknown / empty slugs are not linkable (allowlist only).
     assert!(settings_widget_deeplink_target("not_a_widget").is_none());
@@ -858,57 +488,7 @@ fn test_settings_section_for_simple_subpage() {
         settings_section_for_simple_subpage("appearance"),
         Some(SettingsSection::Appearance),
     );
-    assert_eq!(
-        settings_section_for_simple_subpage("billing_and_usage"),
-        Some(SettingsSection::BillingAndUsage),
-    );
-    assert_eq!(
-        settings_section_for_simple_subpage("platform"),
-        Some(SettingsSection::WarpCloudAgentAPIKeys),
-    );
-    assert_eq!(
-        settings_section_for_simple_subpage("warp_agent"),
-        Some(SettingsSection::WarpAgent),
-    );
     assert!(settings_section_for_simple_subpage("not_a_subpage").is_none());
-}
-
-// -- post-checkout desktop hand-off ------------------------------------------
-
-/// Regression coverage for REV-1952: the confirmation page reports a completed
-/// purchase by riding `checkoutSuccessful=true` on the ordinary desktop
-/// redirect, so onboarding can advance without opening a settings page.
-#[test]
-fn test_url_reports_checkout_success() {
-    let scheme = ChannelState::url_scheme();
-
-    let with_flag = Url::parse(&format!(
-        "{scheme}://auth/desktop_redirect?refresh_token=abc&checkoutSuccessful=true"
-    ))
-    .unwrap();
-    assert!(url_reports_checkout_success(&with_flag));
-
-    let plain_redirect = Url::parse(&format!(
-        "{scheme}://auth/desktop_redirect?refresh_token=abc"
-    ))
-    .unwrap();
-    assert!(!url_reports_checkout_success(&plain_redirect));
-
-    // Only an explicit `true` counts, so an abandoned checkout that reports
-    // failure never advances onboarding.
-    let failed = Url::parse(&format!(
-        "{scheme}://auth/desktop_redirect?checkoutSuccessful=false"
-    ))
-    .unwrap();
-    assert!(!url_reports_checkout_success(&failed));
-
-    // The flag is not tied to the auth host: an older confirmation page can
-    // still send it on the settings deeplink.
-    let on_settings = Url::parse(&format!(
-        "{scheme}://settings/billing_and_usage?checkoutSuccessful=true"
-    ))
-    .unwrap();
-    assert!(url_reports_checkout_success(&on_settings));
 }
 
 // Regression coverage for issue #9005: shell scripts opened via `file://` should run,

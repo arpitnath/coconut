@@ -6,7 +6,8 @@ cfg_if::cfg_if! {
     }
 }
 
-pub mod process_monitor_view;
+pub mod agents_panel_view;
+pub mod process_monitor;
 pub mod process_panel_manager;
 pub mod process_panel_view;
 pub mod process_table;
@@ -40,15 +41,3 @@ impl Entity for SystemStats {
 }
 
 impl SingletonEntity for SystemStats {}
-
-#[cfg(not(target_family = "wasm"))]
-pub fn long_os_version(ctx: &warpui::AppContext) -> Option<String> {
-    crate::system::SystemInfo::as_ref(ctx)
-        .long_os_version()
-        .map(ToOwned::to_owned)
-}
-
-#[cfg(target_family = "wasm")]
-pub fn long_os_version(_ctx: &warpui::AppContext) -> Option<String> {
-    None
-}

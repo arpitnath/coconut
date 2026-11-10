@@ -35,7 +35,6 @@ use warpui::{
     ViewHandle, WeakViewHandle,
 };
 
-use crate::ai::request_usage_model::{AIRequestUsageModel, AIRequestUsageModelEvent};
 use crate::appearance::Appearance;
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code::editor::comment_editor::DEFAULT_COMMENT_MAX_WIDTH;
@@ -46,18 +45,14 @@ use crate::code_review::comments::{
     AttachedReviewComment, AttachedReviewCommentTarget, CommentId, CommentOrigin,
     ReviewCommentBatch, ReviewCommentBatchEvent,
 };
-use crate::code_review::telemetry_event::CodeReviewTelemetryEvent;
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::notebooks::editor::view::{EditorViewEvent, RichTextEditorView};
-use crate::send_telemetry_from_ctx;
-use crate::settings::AISettings;
 use crate::ui_components::icons::Icon;
 use crate::view_components::action_button::{
     ActionButton, ActionButtonTheme, ButtonSize, KeystrokeSource, NakedTheme, PrimaryTheme,
     SecondaryTheme,
 };
 use crate::workspace::view::right_panel::ReviewDestination;
-use crate::workspaces::user_workspaces::UserWorkspaces;
 
 /// Header text for the outdated section when there is exactly one outdated comment.
 const OUTDATED_SECTION_HEADER_SINGULAR: &str = "1 comment will be omitted because it is outdated.";
@@ -123,8 +118,6 @@ pub struct CommentListDebugState {
     pub sendable_comments: usize,
     pub is_collapsed: bool,
     pub is_outdated_section_collapsed: Option<bool>,
-    pub ai_available: bool,
-    pub ai_enabled: bool,
     pub send_button_tooltip_text: String,
 }
 
@@ -173,7 +166,6 @@ impl CommentDisplayState {
 }
 
 pub struct CommentListView {
-    view_handle: WeakViewHandle<Self>,
     parent: WeakViewHandle<CodeReviewView>,
 
     comment_model: Option<ModelHandle<ReviewCommentBatch>>,
@@ -235,19 +227,7 @@ impl CommentListView {
             Event::ItemHovered => {}
         });
 
-        // Keep the stored button state in sync when AI availability changes.
-        ctx.subscribe_to_model(&AIRequestUsageModel::handle(ctx), |me, _, event, ctx| {
-            if matches!(
-                event,
-                AIRequestUsageModelEvent::RequestUsageUpdated
-                    | AIRequestUsageModelEvent::CreditAvailabilityUpdated
-            ) {
-                me.sync_send_button(ctx);
-            }
-        });
-
         Self {
-            view_handle: ctx.handle(),
             parent,
             comment_model: None,
             comments_by_id: IndexMap::new(),
@@ -303,15 +283,7 @@ impl CommentListView {
         }
     }
 
-    fn repo_is_local(&self) -> Option<bool> {
-        self.repo_path.as_ref().map(LocalOrRemotePath::is_local)
-    }
-
-    pub fn debug_state(&self, ctx: &AppContext) -> CommentListDebugState {
-        let user_workspaces = UserWorkspaces::as_ref(ctx);
-        let scope = user_workspaces.team_context(&self.view_handle, ctx);
-        let ai_available = AIRequestUsageModel::as_ref(ctx).has_any_ai_remaining(&scope, ctx);
-        let ai_enabled = AISettings::as_ref(ctx).is_any_ai_enabled(ctx);
+    pub fn debug_state(&self) -> CommentListDebugState {
         let sendable_comments = self
             .comments_by_id
             .values()
@@ -320,8 +292,6 @@ impl CommentListView {
         let send_button_tooltip_text = Self::send_button_tooltip_text(
             &self.review_destination,
             sendable_comments > 0,
-            ai_available,
-            ai_enabled,
         )
         .into_owned();
 
@@ -331,8 +301,6 @@ impl CommentListView {
             sendable_comments,
             is_collapsed: self.is_collapsed,
             is_outdated_section_collapsed: self.is_outdated_section_collapsed,
-            ai_available,
-            ai_enabled,
             send_button_tooltip_text,
         }
     }
@@ -919,36 +887,20 @@ impl CommentListView {
     }
 
     /// Whether the queued review comments can currently be sent to an agent.
-    pub fn can_send(&self, ctx: &AppContext) -> bool {
-        let has_sendable_comments = self.has_non_outdated_comments();
+    pub fn can_send(&self) -> bool {
         match &self.review_destination {
             ReviewDestination::None => false,
-            // CLI agents don't consume AI credits, so bypass the ai check.
-            ReviewDestination::Cli(_) => has_sendable_comments,
-            ReviewDestination::Warp => {
-                let user_workspaces = UserWorkspaces::as_ref(ctx);
-                let scope = user_workspaces.team_context(&self.view_handle, ctx);
-                AIRequestUsageModel::as_ref(ctx).has_any_ai_remaining(&scope, ctx)
-                    && has_sendable_comments
-            }
+            ReviewDestination::Cli(_) => self.has_non_outdated_comments(),
         }
     }
 
     /// Keep the stored "Send to Agent" button's enabled state and tooltip in sync with the current
     /// destination / comment / AI-availability state.
     fn sync_send_button(&mut self, ctx: &mut ViewContext<Self>) {
-        let ai_available = {
-            let user_workspaces = UserWorkspaces::as_ref(ctx);
-            let scope = user_workspaces.team_context_for_view(ctx);
-            AIRequestUsageModel::as_ref(ctx).has_any_ai_remaining(&scope, ctx)
-        };
-        let ai_enabled = AISettings::as_ref(ctx).is_any_ai_enabled(ctx);
-        let enabled = self.can_send(ctx);
+        let enabled = self.can_send();
         let tooltip = Self::send_button_tooltip_text(
             &self.review_destination,
             self.has_non_outdated_comments(),
-            ai_available,
-            ai_enabled,
         )
         .into_owned();
         self.send_button.update(ctx, |button, ctx| {
@@ -961,25 +913,15 @@ impl CommentListView {
     fn send_button_tooltip_text(
         destination: &ReviewDestination,
         has_sendable_comments: bool,
-        ai_available: bool,
-        ai_enabled: bool,
     ) -> Cow<'static, str> {
-        if let ReviewDestination::Cli(agent) = destination {
-            if !has_sendable_comments {
+        match destination {
+            ReviewDestination::None => Cow::Borrowed("No terminal is running a CLI agent"),
+            ReviewDestination::Cli(_) if !has_sendable_comments => {
                 Cow::Borrowed("No non-outdated comments to send")
-            } else {
+            }
+            ReviewDestination::Cli(agent) => {
                 Cow::Owned(format!("Send diff comments to {}", agent.display_name()))
             }
-        } else if !ai_enabled {
-            Cow::Borrowed("AI must be enabled to send comments to Agent")
-        } else if !ai_available {
-            Cow::Borrowed("Agent code review requires AI credits")
-        } else if matches!(destination, ReviewDestination::None) {
-            Cow::Borrowed("All terminals are busy")
-        } else if !has_sendable_comments {
-            Cow::Borrowed("No non-outdated comments to send")
-        } else {
-            Cow::Borrowed("Send diff comments to Agent")
         }
     }
 
@@ -1050,6 +992,55 @@ impl CommentListView {
         }
     }
 
+    fn resizable(&self, panel: Box<dyn Element>) -> Box<dyn Element> {
+        Resizable::new(self.view_state.resizable_state.clone(), panel)
+            .with_dragbar_side(DragBarSide::Top)
+            .with_dragbar_color(warpui::elements::Fill::Solid(
+                warpui::color::ColorU::transparent_black(),
+            ))
+            .with_bounds_callback(Box::new(|window_size| {
+                (100.0, (window_size.y() * 0.8).max(100.0))
+            }))
+            .on_resize(|ctx, _| {
+                ctx.notify();
+            })
+            .finish()
+    }
+
+    /// A pull request review's conversation in place of the comment batch, whose Send stays.
+    fn render_thread(
+        &self,
+        filters: Box<dyn Element>,
+        thread: Box<dyn Element>,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(self.render_visibility_toggle(appearance))
+            .with_child(Expanded::new(1., Clipped::new(filters).finish()).finish());
+        if self.has_non_outdated_comments() {
+            row.add_child(self.render_header_right(appearance));
+        }
+        let header = Container::new(row.finish())
+            .with_background(neutral_3(theme))
+            .with_vertical_padding(8.)
+            .with_horizontal_padding(16.)
+            .with_corner_radius(CornerRadius::with_top(Radius::Pixels(8.)))
+            .finish();
+        if self.is_collapsed {
+            return header;
+        }
+        self.resizable(
+            Flex::column()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_child(header)
+                .with_child(Expanded::new(1., thread).finish())
+                .finish(),
+        )
+    }
+
     fn close_overflow_menu(&mut self, ctx: &mut ViewContext<Self>) {
         self.active_overflow_comment_id.take();
         ctx.notify();
@@ -1111,11 +1102,16 @@ impl Entity for CommentListView {
 
 impl View for CommentListView {
     fn render(&self, ctx: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(ctx);
+        if let Some(parent) = self.parent.upgrade(ctx)
+            && let Some((filters, thread)) = parent.as_ref(ctx).render_pr_thread(ctx)
+        {
+            return self.render_thread(filters, thread, appearance);
+        }
+
         if self.comments_by_id.is_empty() {
             return Empty::new().finish();
         }
-
-        let appearance = Appearance::as_ref(ctx);
 
         if self.is_collapsed {
             self.render_header(appearance)
@@ -1146,18 +1142,7 @@ impl View for CommentListView {
                 panel = stack.finish();
             }
 
-            Resizable::new(self.view_state.resizable_state.clone(), panel)
-                .with_dragbar_side(DragBarSide::Top)
-                .with_dragbar_color(warpui::elements::Fill::Solid(
-                    warpui::color::ColorU::transparent_black(),
-                ))
-                .with_bounds_callback(Box::new(|window_size| {
-                    (100.0, (window_size.y() * 0.8).max(100.0))
-                }))
-                .on_resize(|ctx, _| {
-                    ctx.notify();
-                })
-                .finish()
+            self.resizable(panel)
         }
     }
 
@@ -1179,15 +1164,6 @@ impl TypedActionView for CommentListView {
                     for comment in self.comments_by_id.values_mut() {
                         comment.card.refresh_last_updated_duration();
                     }
-
-                    // Telemetry: comment list view expanded.
-                    send_telemetry_from_ctx!(
-                        CodeReviewTelemetryEvent::CommentListExpanded {
-                            is_local: self.repo_is_local(),
-                            comment_count: self.comments_by_id.len(),
-                        },
-                        ctx
-                    );
                 }
                 ctx.notify();
             }
@@ -1200,7 +1176,7 @@ impl TypedActionView for CommentListView {
                 ctx.emit(CommentListEvent::Cancelled);
             }
             CommentListAction::Submit => {
-                if self.can_send(ctx) {
+                if self.can_send() {
                     ctx.emit(CommentListEvent::Submitted);
                 }
             }
@@ -1274,12 +1250,6 @@ impl TypedActionView for CommentListView {
                 self.close_overflow_menu(ctx);
             }
             CommentListAction::JumpToCommentLocation(comment_id) => {
-                send_telemetry_from_ctx!(
-                    CodeReviewTelemetryEvent::CommentListItemClicked {
-                        is_local: self.repo_is_local(),
-                    },
-                    ctx
-                );
                 ctx.emit(CommentListEvent::JumpToCommentLocation(*comment_id));
             }
         }

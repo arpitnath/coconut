@@ -11,7 +11,7 @@ use self::internal_colors::{
     accent_overlay_2, fg_overlay_1, fg_overlay_2, fg_overlay_3, neutral_1, neutral_2, neutral_3,
     neutral_4,
 };
-use super::{AnsiColor, AnsiColorIdentifier, Fill, TerminalColors, WarpTheme};
+use super::{AnsiColor, AnsiColorIdentifier, Fill, TerminalColors, TextColors, WarpTheme};
 use crate::ui::color::Opacity;
 use crate::ui::color::blend::Blend;
 use crate::ui::color::contrast::{MinimumAllowedContrast, pick_best_foreground_color};
@@ -128,28 +128,51 @@ impl WarpTheme {
         Fill::Solid(neutral_1(self))
     }
 
+    /// Left sidebar background; `None` lets the window background show through.
+    pub fn sidebar_background(&self) -> Option<Fill> {
+        self.surfaces.map(|s| Fill::Solid(s.sidebar))
+    }
+
+    /// Code editor pane background; `None` lets the window background show through.
+    pub fn editor_background(&self) -> Option<Fill> {
+        self.surfaces.map(|s| Fill::Solid(s.editor))
+    }
+
     pub fn cursor(&self) -> Fill {
         self.cursor.unwrap_or(self.accent())
     }
 
     pub fn ui_warning_color(&self) -> ColorU {
-        ColorU::new(194, 128, 0, 255)
+        self.semantic
+            .map_or(ColorU::new(194, 128, 0, 255), |s| s.warning)
     }
 
     pub fn ui_error_color(&self) -> ColorU {
-        ColorU::new(188, 54, 42, 255)
+        self.semantic
+            .map_or(ColorU::new(188, 54, 42, 255), |s| s.error)
     }
 
     pub fn ui_yellow_color(&self) -> ColorU {
-        ColorU::new(229, 160, 26, 255)
+        self.semantic
+            .map_or(ColorU::new(229, 160, 26, 255), |s| s.warning)
     }
 
     pub fn ui_green_color(&self) -> ColorU {
-        ColorU::new(28, 160, 90, 255)
+        self.semantic
+            .map_or(ColorU::new(28, 160, 90, 255), |s| s.success)
+    }
+
+    /// Colour for unsaved or modified indicators.
+    pub fn modified_color(&self) -> Fill {
+        self.semantic.map_or_else(
+            || self.sub_text_color(self.background()),
+            |s| Fill::Solid(s.modified),
+        )
     }
 
     pub fn outline(&self) -> Fill {
-        fg_overlay_2(self)
+        self.surfaces
+            .map_or_else(|| fg_overlay_2(self), |s| Fill::Solid(s.border))
     }
 
     // text colors
@@ -171,9 +194,18 @@ impl WarpTheme {
     }
 
     pub fn hint_text_color(&self, background: Fill) -> Fill {
+        if let Some(muted) = self.text_token(background.into(), |t| t.muted) {
+            return muted.into();
+        }
         let details = self.details();
         self.font_color(background)
             .with_opacity(details.hint_text_opacity)
+    }
+
+    /// The theme's text token, when one is set and `background` takes the theme foreground.
+    fn text_token(&self, background: ColorU, pick: fn(&TextColors) -> ColorU) -> Option<ColorU> {
+        let text = self.text.as_ref()?;
+        (self.font_color(background).into_solid() == self.foreground).then(|| pick(text))
     }
 
     pub fn disabled_text_color(&self, background: Fill) -> Fill {
@@ -247,7 +279,8 @@ impl WarpTheme {
     }
 
     pub fn split_pane_border_color(&self) -> Fill {
-        fg_overlay_3(self)
+        self.surfaces
+            .map_or_else(|| fg_overlay_3(self), |s| Fill::Solid(s.border))
     }
 
     pub fn accent_overlay(&self) -> Fill {
@@ -295,10 +328,11 @@ impl WarpTheme {
         color_fill
     }
 
-    // Although text selection colors aren't yet themed, declaring them in this file
-    // will make it easier to theme text selection colors in the future!
     pub fn text_selection_color(&self) -> Fill {
-        Fill::Solid(ColorU::new(118, 167, 250, (0.4 * 255.) as u8))
+        Fill::Solid(self.surfaces.map_or_else(
+            || ColorU::new(118, 167, 250, (0.4 * 255.) as u8),
+            |s| s.selection,
+        ))
     }
 
     pub fn text_selection_as_context_color(&self) -> Fill {
@@ -311,7 +345,10 @@ impl WarpTheme {
     }
 
     pub fn failed_block_color(&self) -> Fill {
-        Fill::Solid(self.terminal_colors().normal.red.into())
+        Fill::Solid(
+            self.semantic
+                .map_or_else(|| self.terminal_colors().normal.red.into(), |s| s.error),
+        )
     }
 
     pub fn active_ui_detail(&self) -> Fill {
@@ -383,6 +420,9 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_red(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.error;
+        }
         self.ansi_fg(AnsiColorIdentifier::Red.to_ansi_color(&self.terminal_colors().normal))
     }
 
@@ -391,10 +431,16 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_blue(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.info;
+        }
         self.ansi_fg(AnsiColorIdentifier::Blue.to_ansi_color(&self.terminal_colors().normal))
     }
 
     pub fn ansi_fg_green(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.success;
+        }
         self.ansi_fg(AnsiColorIdentifier::Green.to_ansi_color(&self.terminal_colors().normal))
     }
 
@@ -403,6 +449,9 @@ impl WarpTheme {
     }
 
     pub fn ansi_fg_yellow(&self) -> ColorU {
+        if let Some(semantic) = self.semantic {
+            return semantic.warning;
+        }
         self.ansi_fg(AnsiColorIdentifier::Yellow.to_ansi_color(&self.terminal_colors().normal))
     }
 
@@ -465,17 +514,26 @@ pub mod internal_colors {
 
     /// The color of most text throughout the UI.
     pub fn text_main(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 90)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.primary)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 90))
     }
 
     /// The color of subheaders and similar lower priority text.
     pub fn text_sub(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 60)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.secondary)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 60))
     }
 
     /// The color of text elements that are disabled or the lowest priority.
     pub fn text_disabled(warp_theme: &WarpTheme, background: impl Into<ColorU>) -> ColorU {
-        coloru_with_opacity(font_color(warp_theme, background), 40)
+        let background = background.into();
+        warp_theme
+            .text_token(background, |t| t.muted)
+            .unwrap_or_else(|| coloru_with_opacity(font_color(warp_theme, background), 40))
     }
 
     // TODO (roland): evaluate whether text_disabled above is intentionally different or if it should be consolidated with this
@@ -488,6 +546,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_1(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.panel;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(5))
@@ -495,6 +556,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_2(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.elevated;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(10))
@@ -502,6 +566,9 @@ pub mod internal_colors {
     }
 
     pub fn neutral_3(warp_theme: &WarpTheme) -> ColorU {
+        if let Some(surfaces) = warp_theme.surfaces() {
+            return surfaces.hover;
+        }
         warp_theme
             .background()
             .blend(&warp_theme.foreground().with_opacity(15))

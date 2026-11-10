@@ -82,60 +82,6 @@ pub async fn dump_heap_profile_to_disk() -> anyhow::Result<std::path::PathBuf> {
     }
 }
 
-/// Dumps a jemalloc heap profile and sends it to Sentry.
-///
-/// On Linux the profile is produced in-process via the `jemalloc_pprof` crate
-/// as a raw (unsymbolized) pprof -- sample addresses + mappings + GNU build-id
-/// -- and is symbolized offline against the debug-info file uploaded to Sentry
-/// by the release process (matched by build-id).  On other platforms it spawns
-/// the bundled `pprof` binary to fetch and symbolicate the heap profile from
-/// the local HTTP server.  Either way, the resulting profile is attached to a
-/// Sentry event.
-#[cfg(feature = "heap_usage_tracking")]
-pub async fn dump_jemalloc_heap_profile(memory_breakdown: serde_json::Value) {
-    use sentry::protocol::{Attachment, AttachmentType};
-
-    let result = dump_jemalloc_heap_profile_inner().await;
-    match result {
-        Ok(profile_data) => {
-            let attachment = Attachment {
-                buffer: profile_data,
-                filename: "heap-profile.pb".to_string(),
-                ty: Some(AttachmentType::Attachment),
-                ..Default::default()
-            };
-            sentry::with_scope(
-                |scope| {
-                    scope.add_attachment(attachment);
-
-                    // Attach the memory breakdown as structured context so it
-                    // is visible directly in the Sentry event.
-                    if let serde_json::Value::Object(map) = memory_breakdown {
-                        let context_map: std::collections::BTreeMap<
-                            String,
-                            sentry::protocol::Value,
-                        > = map.into_iter().collect();
-                        scope.set_context(
-                            "memory_breakdown",
-                            sentry::protocol::Context::Other(context_map),
-                        );
-                    }
-                },
-                || {
-                    sentry::capture_message(
-                        "Excessive memory usage detected",
-                        sentry::Level::Warning,
-                    )
-                },
-            );
-            log::info!("Sent heap profile to Sentry");
-        }
-        Err(err) => {
-            log::warn!("Failed to dump heap profile: {err:#}");
-        }
-    }
-}
-
 #[cfg(feature = "heap_usage_tracking")]
 async fn dump_jemalloc_heap_profile_inner() -> anyhow::Result<Vec<u8>> {
     cfg_if::cfg_if! {
@@ -264,7 +210,7 @@ fn write_pprof_report(report: pprof::Report) -> anyhow::Result<()> {
 fn profile_output_dir() -> std::path::PathBuf {
     cfg_if::cfg_if! {
         if #[cfg(feature = "release_bundle")] {
-            warp_core::paths::secure_state_dir().unwrap_or(warp_core::paths::state_dir())
+            warp_core::paths::state_dir()
         } else {
             std::env::current_dir().ok().unwrap_or_else(|| {
                 dirs::home_dir().expect("Should not fail to compute both the current directory and the user's home directory")

@@ -32,7 +32,7 @@ maybe_define_setting!(SubshellCommandsDenylist, group: WarpifySettings, {
     surface: settings::SettingSurfaces::GUI,
     private: false,
     toml_path: "warpify.subshells.subshell_commands_denylist",
-    description: "Commands that should not trigger the subshell warpification prompt.",
+    description: "Commands that should not trigger the subshell attach prompt.",
 });
 
 maybe_define_setting!(SshHostsDenylist, group: WarpifySettings, {
@@ -43,7 +43,7 @@ maybe_define_setting!(SshHostsDenylist, group: WarpifySettings, {
     surface: settings::SettingSurfaces::GUI,
     private: false,
     toml_path: "warpify.ssh.ssh_hosts_denylist",
-    description: "SSH hosts that should not trigger the warpification prompt.",
+    description: "SSH hosts that should not trigger the attach prompt.",
 });
 
 maybe_define_setting!(EnableSshWarpification, group: WarpifySettings, {
@@ -54,7 +54,7 @@ maybe_define_setting!(EnableSshWarpification, group: WarpifySettings, {
     surface: settings::SettingSurfaces::GUI,
     private: false,
     toml_path: "warpify.ssh.enable_ssh_warpification",
-    description: "Whether to enable Warp features in SSH sessions.",
+    description: "Whether to enable Coconut features in SSH sessions.",
 });
 
 // NOTE: This setting has been unified into `enable_ssh_warpification` and is no
@@ -65,8 +65,7 @@ maybe_define_setting!(EnableSshWarpification, group: WarpifySettings, {
 // The storage key and TOML path are intentionally kept identical to the old
 // `SshSettings::enable_ssh_wrapper` field for backward compatibility.
 //
-// It is deliberately NOT cloud-synced (`SyncToCloud::Never`) — this is the fix for
-// https://github.com/warpdotdev/Warp/issues/13228. The migration below reads this
+// It is deliberately NOT cloud-synced (`SyncToCloud::Never`). The migration below reads this
 // value and forwards an opt-out to `enable_ssh_warpification`. When it was synced,
 // a stale cloud value (from a user's pre-extension flow) was restored on every
 // launch, re-arming the "one-time" migration and repeatedly disabling
@@ -104,7 +103,7 @@ maybe_define_setting!(UseSshTmuxWrapper, group: WarpifySettings, {
     surface: settings::SettingSurfaces::GUI,
     private: false,
     toml_path: "warpify.ssh.use_ssh_tmux_wrapper",
-    description: "Deprecated: whether to use a tmux-based wrapper for SSH warpification.",
+    description: "Deprecated: whether to use a tmux-based wrapper for SSH attachment.",
 });
 
 // When set, the user previously opted into the now-deprecated tmux SSH wrapper and should
@@ -262,7 +261,6 @@ lazy_static! {
         // Matches commands that spawn a pipenv subshell.
         PIPENV_SUBSHELL_COMMAND_REGEX.clone(),
 
-        // https://github.com/warpdotdev/Warp/issues/2736
         Regex::new(r"^aws-vault\s+exec\b").expect("aws-vault regex invalid"),
 
         // https://flox.dev/docs/reference/command-reference/flox-activate/
@@ -301,7 +299,7 @@ impl WarpifySettings {
         }
     }
 
-    #[cfg(any(test, feature = "integration_tests"))]
+    #[cfg(test)]
     #[allow(dead_code)]
     pub fn new_with_defaults(_ctx: &mut ModelContext<Self>) -> Self {
         let added_subshell_commands = AddedSubshellCommands::new(None);
@@ -361,8 +359,7 @@ impl WarpifySettings {
         // the migration does not run again on subsequent launches.
         //
         // `enable_ssh_wrapper` is not cloud-synced (see its definition), so this reset
-        // persists locally and cannot be re-armed by a stale synced value — the fix for
-        // https://github.com/warpdotdev/Warp/issues/13228, where syncing the trigger caused
+        // persists locally and cannot be re-armed by a stale synced value, which caused
         // the migration to re-fire every launch and repeatedly disable warpification.
         handle.update(ctx, |me, ctx| {
             if me.enable_ssh_wrapper.is_value_explicitly_set() && !*me.enable_ssh_wrapper.value() {

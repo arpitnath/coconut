@@ -12,7 +12,7 @@ use warp_core::HostId;
 use warp_util::standardized_path::StandardizedPath;
 use warpui_core::{AppContext, ModelContext, ModelHandle, SingletonEntity};
 
-use crate::file_tree_store::FileTreeState;
+use crate::file_tree_store::{FileTreeEntry, FileTreeState};
 use crate::file_tree_update::{MetadataUpdateType, RepoMetadataUpdate};
 use crate::local_model::{
     GetContentsArgs, IndexedRepoState, LocalRepoMetadataModel, RepoContents,
@@ -289,6 +289,15 @@ impl RepoMetadataModel {
                 self.remote.as_ref(ctx).get_repo_contents(remote_id, args)
             }
         }
+    }
+
+    /// A cheap snapshot of a local repository's file tree for traversal off the main thread.
+    pub fn local_file_tree_snapshot(
+        &self,
+        path: &StandardizedPath,
+        ctx: &AppContext,
+    ) -> Option<FileTreeEntry> {
+        self.local.as_ref(ctx).file_tree_snapshot(path)
     }
 
     /// Finds the repository root that contains the given local path.

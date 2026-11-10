@@ -1,17 +1,38 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::iter;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ignore::gitignore::Gitignore;
 use warp_util::standardized_path::StandardizedPath;
 
+use crate::file_tree_store::persistent_map::PersistentMap;
 use crate::file_tree_store::{FileTreeDirectoryEntryState, FileTreeEntry, FileTreeEntryState};
 use crate::{BuildTreeError, DirectoryEntry, Entry};
 
+type SortedChildren = Arc<Vec<Arc<StandardizedPath>>>;
+type ChildSet = Arc<HashSet<Arc<StandardizedPath>>>;
+
+#[derive(Debug, Default)]
+struct SortedChildrenCache(Mutex<PersistentMap<Arc<StandardizedPath>, SortedChildren>>);
+
+impl Clone for SortedChildrenCache {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct FileTreeMapStore {
-    state_map: HashMap<Arc<StandardizedPath>, FileTreeEntryState>,
-    parent_to_child_map: HashMap<Arc<StandardizedPath>, HashSet<Arc<StandardizedPath>>>,
+    state_map: PersistentMap<Arc<StandardizedPath>, FileTreeEntryState>,
+    parent_to_child_map: PersistentMap<Arc<StandardizedPath>, ChildSet>,
+    /// Children of a directory in display order, dropped for a directory whenever its children
+    /// change.
+    sorted_children: SortedChildrenCache,
 }
 
 impl From<Entry> for FileTreeMapStore {
@@ -44,21 +65,68 @@ impl FileTreeMapStore {
             loaded: true,
         });
 
-        let state_map = HashMap::from_iter([(directory_path, directory)]);
+        let mut state_map = PersistentMap::default();
+        state_map.insert(directory_path, directory);
 
         Self {
             state_map,
             parent_to_child_map: Default::default(),
+            sorted_children: Default::default(),
         }
     }
 
     pub fn new_for_entry(entry: FileTreeEntryState) -> Self {
-        let state_map = HashMap::from_iter([(entry.path_arc(), entry)]);
+        let mut state_map = PersistentMap::default();
+        state_map.insert(entry.path_arc(), entry);
 
         Self {
             state_map,
             parent_to_child_map: Default::default(),
+            sorted_children: Default::default(),
         }
+    }
+
+    fn sorted_children_cache(
+        &mut self,
+    ) -> &mut PersistentMap<Arc<StandardizedPath>, SortedChildren> {
+        self.sorted_children
+            .0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn invalidate_sorted_children(&mut self, directory: &StandardizedPath) {
+        self.sorted_children_cache().remove(directory);
+    }
+
+    /// Children of `directory` ordered by `sort`, computed once until the directory's children
+    /// change.
+    pub fn sorted_children(
+        &self,
+        directory: &StandardizedPath,
+        sort: impl FnOnce(&mut Vec<Arc<StandardizedPath>>),
+    ) -> SortedChildren {
+        let cached = self
+            .sorted_children
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(directory)
+            .cloned();
+        if let Some(cached) = cached {
+            return cached;
+        }
+        let mut children: Vec<_> = self.children(directory).cloned().collect();
+        sort(&mut children);
+        let children = Arc::new(children);
+        if let Some((key, _)) = self.state_map.get_key_value(directory) {
+            self.sorted_children
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), children.clone());
+        }
+        children
     }
 
     fn append_entry(&mut self, parent_path: Arc<StandardizedPath>, entry: Entry) {
@@ -84,7 +152,12 @@ impl FileTreeMapStore {
     pub fn remove(&mut self, path: &StandardizedPath) -> Option<FileTreeEntryState> {
         let removed = self.remove_item_and_parent(path);
 
-        let children = self.parent_to_child_map.remove(path).into_iter().flatten();
+        let children = self
+            .parent_to_child_map
+            .remove(path)
+            .map(Arc::unwrap_or_clone)
+            .into_iter()
+            .flatten();
         for child in children {
             self.remove(&child);
         }
@@ -94,12 +167,13 @@ impl FileTreeMapStore {
 
     fn remove_item_and_parent(&mut self, path: &StandardizedPath) -> Option<FileTreeEntryState> {
         let removed = self.state_map.remove(path);
+        self.invalidate_sorted_children(path);
 
         if let Some(parent) = self.parent_directory(path) {
-            self.parent_to_child_map
-                .entry(parent)
-                .or_default()
-                .remove(path);
+            self.invalidate_sorted_children(&parent);
+            if let Some(children) = self.parent_to_child_map.get_mut(&parent) {
+                Arc::make_mut(children).remove(path);
+            }
         }
 
         removed
@@ -130,7 +204,12 @@ impl FileTreeMapStore {
             return itertools::Either::Left(iter::empty());
         };
 
-        itertools::Either::Right(self.parent_to_child_map.get(path).into_iter().flatten())
+        itertools::Either::Right(
+            self.parent_to_child_map
+                .get(path)
+                .into_iter()
+                .flat_map(|children| children.iter()),
+        )
     }
 
     pub fn get(&self, path: &StandardizedPath) -> Option<&FileTreeEntryState> {
@@ -138,6 +217,9 @@ impl FileTreeMapStore {
     }
 
     pub fn get_mut(&mut self, path: &StandardizedPath) -> Option<&mut FileTreeEntryState> {
+        if let Some(parent) = path.parent() {
+            self.invalidate_sorted_children(&parent);
+        }
         self.state_map.get_mut(path)
     }
 
@@ -172,12 +254,11 @@ impl FileTreeMapStore {
         child: FileTreeEntryState,
     ) -> Option<Arc<StandardizedPath>> {
         self.get_as_directory(&parent_path)?;
+        self.invalidate_sorted_children(&parent_path);
 
         let child_path: Arc<StandardizedPath> = child.path_arc();
         self.state_map.insert(child_path.clone(), child);
-        self.parent_to_child_map
-            .entry(parent_path)
-            .or_default()
+        Arc::make_mut(self.parent_to_child_map.get_or_default(parent_path))
             .insert(child_path.clone());
 
         Some(child_path)
@@ -208,21 +289,28 @@ impl FileTreeMapStore {
         // somehow shared.
         let child_store =
             Arc::try_unwrap(child_entry_map.state_map).unwrap_or_else(|arc| (*arc).clone());
-        self.state_map.extend(child_store.state_map);
-        self.parent_to_child_map
-            .extend(child_store.parent_to_child_map);
+        for directory in child_store.parent_to_child_map.keys() {
+            self.invalidate_sorted_children(directory);
+        }
+        self.invalidate_sorted_children(&path);
+        for (path, state) in child_store.state_map.iter() {
+            self.state_map.insert(path.clone(), state.clone());
+        }
+        for (path, children) in child_store.parent_to_child_map.iter() {
+            self.parent_to_child_map
+                .insert(path.clone(), children.clone());
+        }
 
         // ATODO test this
         if let Some(parent) = self.parent_directory(&path) {
-            self.parent_to_child_map
-                .entry(parent)
-                .or_default()
-                .insert(path);
+            self.invalidate_sorted_children(&parent);
+            Arc::make_mut(self.parent_to_child_map.get_or_default(parent)).insert(path);
         }
     }
 
     /// Renames the path in the tree from `path` to `new_path`.
     pub fn rename_path(&mut self, path: &StandardizedPath, new_path: &StandardizedPath) -> bool {
+        self.sorted_children_cache().clear();
         // 1. Check if old path exists
         let old_path_arc = if let Some((k, _)) = self.state_map.get_key_value(path) {
             k.clone()
@@ -252,9 +340,7 @@ impl FileTreeMapStore {
         self.state_map.insert(new_path_arc.clone(), item);
 
         // 7. Add to new parent's child list
-        self.parent_to_child_map
-            .entry(new_parent_path)
-            .or_default()
+        Arc::make_mut(self.parent_to_child_map.get_or_default(new_parent_path))
             .insert(new_path_arc.clone());
 
         // 8. If directory, handle children
@@ -265,8 +351,8 @@ impl FileTreeMapStore {
                     .insert(new_path_arc.clone(), children.clone());
 
                 // Recursively update paths for all descendants
-                for child_path in children {
-                    self.update_paths_recursive(child_path, path, new_path);
+                for child_path in children.iter() {
+                    self.update_paths_recursive(child_path.clone(), path, new_path);
                 }
             }
         }
@@ -298,20 +384,18 @@ impl FileTreeMapStore {
             if let Some(children) = self.parent_to_child_map.remove(&path) {
                 self.parent_to_child_map
                     .insert(new_child_path.clone(), children.clone());
-                for child in children {
-                    self.update_paths_recursive(child, from, to);
+                for child in children.iter() {
+                    self.update_paths_recursive(child.clone(), from, to);
                 }
             }
 
             // Update parent's reference to this child
-            if let Some(parent) = new_child_path.parent() {
-                let parent_arc = Arc::new(parent);
-                self.parent_to_child_map
-                    .entry(parent_arc)
-                    .and_modify(|children| {
-                        children.remove(&path);
-                        children.insert(new_child_path.clone());
-                    });
+            if let Some(parent) = new_child_path.parent()
+                && let Some(children) = self.parent_to_child_map.get_mut(&parent)
+            {
+                let children = Arc::make_mut(children);
+                children.remove(&path);
+                children.insert(new_child_path.clone());
             }
         }
     }

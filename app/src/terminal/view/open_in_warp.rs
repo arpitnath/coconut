@@ -30,10 +30,6 @@ use crate::util::openable_file_type::{
 #[path = "open_in_warp_tests.rs"]
 mod tests;
 
-const LEARN_MORE_MARKDOWN_URL: &str =
-    "https://docs.warp.dev/terminal/more-features/markdown-viewer";
-const LEARN_MORE_CODE_URL: &str = "https://docs.warp.dev/code/overview#built-in-code-editor";
-
 /// A path to a file that can be opened in Warp, along with its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenablePath {
@@ -90,12 +86,6 @@ impl TerminalView {
                 },
             );
         }
-    }
-
-    /// Whether or not the "Open in Warp" banner is open.
-    #[cfg(feature = "integration_tests")]
-    pub fn is_open_in_warp_banner_open(&self) -> bool {
-        self.inline_banners_state.open_in_warp_banner.is_some()
     }
 
     fn close_open_in_warp_banner(&mut self, banner_id: usize) {
@@ -183,16 +173,6 @@ impl TerminalView {
                     ctx.notify();
                 }
             }
-            OpenInWarpBannerAction::LearnMore => {
-                if let Some(banner_state) = &self.inline_banners_state.open_in_warp_banner {
-                    let url = if renders_in_warp_notebook_viewer(&banner_state.target.path) {
-                        LEARN_MORE_MARKDOWN_URL
-                    } else {
-                        LEARN_MORE_CODE_URL
-                    };
-                    ctx.open_url(url);
-                }
-            }
             OpenInWarpBannerAction::Close => {
                 if let Some(banner_state) = self.inline_banners_state.open_in_warp_banner.take() {
                     self.close_open_in_warp_banner(banner_state.id);
@@ -228,7 +208,7 @@ impl TerminalView {
                 match &self.inline_banners_state.open_in_warp_banner {
                     Some(banner_state) => {
                         ActionAccessibilityContent::Custom(AccessibilityContent::new_without_help(
-                            format!("Open {} in Warp", banner_state.target.path.display()),
+                            format!("Open {} in Coconut", banner_state.target.path.display()),
                             WarpA11yRole::UserAction,
                         ))
                     }
@@ -237,14 +217,7 @@ impl TerminalView {
             }
             OpenInWarpBannerAction::Close => {
                 ActionAccessibilityContent::Custom(AccessibilityContent::new_without_help(
-                    "Close View in Warp banner",
-                    WarpA11yRole::UserAction,
-                ))
-            }
-            OpenInWarpBannerAction::LearnMore => {
-                ActionAccessibilityContent::Custom(AccessibilityContent::new(
-                    "Learn more",
-                    "Learn more about opening Markdown files in Warp",
+                    "Close View in Coconut banner",
                     WarpA11yRole::UserAction,
                 ))
             }

@@ -4,7 +4,6 @@ use warp_core::settings::macros::define_settings_group;
 use warp_core::settings::{RespectUserSyncSetting, SupportedPlatforms, SyncToCloud};
 
 use crate::banner::BannerState;
-use crate::resource_center::Tip;
 
 define_settings_group!(GeneralSettings, settings: [
     show_warning_before_quitting: ShowWarningBeforeQuitting {
@@ -15,7 +14,7 @@ define_settings_group!(GeneralSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "general.show_warning_before_quitting",
-        description: "Whether to show a warning dialog before quitting Warp.",
+        description: "Whether to show a warning dialog before quitting Coconut.",
     },
     quit_on_last_window_closed: QuitOnLastWindowClosed {
         type: bool,
@@ -25,7 +24,7 @@ define_settings_group!(GeneralSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "general.quit_on_last_window_closed",
-        description: "Whether to quit Warp when the last window is closed.",
+        description: "Whether to quit Coconut when the last window is closed.",
     },
     restore_session: RestoreSession {
         type: bool,
@@ -35,36 +34,7 @@ define_settings_group!(GeneralSettings, settings: [
         surface: settings::SettingSurfaces::GUI,
         private: false,
         toml_path: "general.restore_session",
-        description: "Whether to restore the previous session when Warp starts up.",
-    },
-    add_app_as_login_item: LoginItem {
-        type: bool,
-        default: true,
-        supported_platforms: SupportedPlatforms::OR(
-            Box::new(SupportedPlatforms::MAC),
-            Box::new(SupportedPlatforms::WINDOWS),
-        ),
-        sync_to_cloud: SyncToCloud::Never,
-        surface: settings::SettingSurfaces::GUI,
-        private: false,
-        toml_path: "general.login_item",
-        description: "Whether to launch Warp automatically when you log in.",
-    },
-    // Records whether the app has been added as a login item.
-    // If it has, we don't try to add it again unless the user explicitly
-    // retoggles the setting. This is to allow a user to remove the login item
-    // directly from their OS's startup UI and not have it re-added when they
-    // next start Warp.
-    app_added_as_login_item: AppAddedAsLoginItem {
-        type: bool,
-        default: false,
-        supported_platforms: SupportedPlatforms::OR(
-            Box::new(SupportedPlatforms::MAC),
-            Box::new(SupportedPlatforms::WINDOWS),
-        ),
-        sync_to_cloud: SyncToCloud::Never,
-        surface: settings::SettingSurfaces::GUI,
-        private: true,
+        description: "Whether to restore the previous session when Coconut starts up.",
     },
     link_tooltip: LinkTooltip {
         type: bool,
@@ -75,22 +45,6 @@ define_settings_group!(GeneralSettings, settings: [
         private: false,
         toml_path: "general.link_tooltip",
         description: "Whether to show a tooltip when hovering over links.",
-    },
-    welcome_tips_features_used: WelcomeTipsFeaturesUsed {
-        type: HashSet<Tip>,
-        default: HashSet::new(),
-        supported_platforms: SupportedPlatforms::ALL,
-        sync_to_cloud: SyncToCloud::Never,
-        surface: settings::SettingSurfaces::GUI,
-        private: true,
-    },
-    welcome_tips_skipped_or_completed: WelcomeTipsCompleted {
-        type: bool,
-        default: false,
-        supported_platforms: SupportedPlatforms::ALL,
-        sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
-        surface: settings::SettingSurfaces::GUI,
-        private: true,
     },
     agent_mode_onboarding_block_shown: AgentModeOnboardingBlockShown {
         type: bool,

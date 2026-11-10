@@ -6,29 +6,28 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use ai::skills::SkillProvider;
+use crate::terminal::cli_agent_sessions::skills::SkillProvider;
 use enum_iterator::Sequence;
 use markdown_parser::parse_markdown;
 use pathfinder_color::ColorU;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use warp_cli::agent::Harness;
 use warp_completer::parsers::simple::{all_parsed_commands, top_level_command};
 use warp_editor::content::buffer::Buffer;
 use warp_editor::content::markdown::MarkdownStyle;
 use warp_util::path::EscapeChar;
-use warpui::{AppContext, SingletonEntity};
-
-use crate::ai::agent::{AgentReviewCommentBatch, DiffSetHunk};
-use crate::ai::blocklist::CLAUDE_ORANGE;
+use crate::code_review::diff_types::{AgentReviewCommentBatch, DiffSetHunk};
 use crate::code::editor::line::EditorLineLocation;
 use crate::code_review::comments::AttachedReviewCommentTarget;
 use crate::ui_components::icons::Icon;
-use crate::workspaces::user_workspaces::UserWorkspaces;
 
-/// UID for the Uber team.
-/// See https://warp.metabaseapp.com/dashboard/1454?team_id=46347
-const UBER_TEAM_UID: &str = "BdVbYjy9LRZcZrYBemSfAF";
+/// Claude brand orange color
+pub(crate) const CLAUDE_ORANGE: ColorU = ColorU {
+    r: 0xD9,
+    g: 0x77,
+    b: 0x57,
+    a: 0xFF,
+};
 
 /// Gemini brand blue color
 pub(crate) const GEMINI_BLUE: ColorU = ColorU {
@@ -264,20 +263,6 @@ impl CLIAgent {
         serde_json::from_value(name.into()).unwrap_or(CLIAgent::Unknown)
     }
 
-    /// Returns the [`CLIAgent`] corresponding to a cloud-agent [`Harness`] when it represents a
-    /// third-party agent. Returns `None` for [`Harness::Oz`] (Warp's built-in harness has no
-    /// distinct CLI agent identity).
-    pub fn from_harness(harness: Harness) -> Option<Self> {
-        match harness {
-            Harness::Oz => None,
-            Harness::Claude => Some(CLIAgent::Claude),
-            Harness::Gemini => Some(CLIAgent::Gemini),
-            Harness::OpenCode => Some(CLIAgent::OpenCode),
-            Harness::Codex => Some(CLIAgent::Codex),
-            Harness::Pi | Harness::Unknown => Some(CLIAgent::Unknown),
-        }
-    }
-
     pub fn display_name(&self) -> &'static str {
         match self {
             CLIAgent::Claude => "Claude Code",
@@ -400,11 +385,6 @@ impl CLIAgent {
         )
     }
 
-    /// Whether Warp should show its CLI-agent footer for this agent.
-    pub(crate) fn supports_cli_agent_footer(&self) -> bool {
-        !matches!(self, CLIAgent::WarpTui)
-    }
-
     /// Returns the brand color for this CLI agent, or `None` for unknown/custom agents.
     pub fn brand_color(&self) -> Option<ColorU> {
         match self {
@@ -501,7 +481,6 @@ impl CLIAgent {
         command: &str,
         escape_char: Option<EscapeChar>,
         aliases: Option<&HashMap<SmolStr, String>>,
-        ctx: &AppContext,
     ) -> Option<CLIAgent> {
         let trimmed = command.trim_start();
         let first_word = Self::extract_first_command(trimmed, escape_char)?;
@@ -520,31 +499,9 @@ impl CLIAgent {
             .unwrap_or(Cow::Borrowed(trimmed));
 
         // Check if resolved command matches any known CLI agent.
-        // Also matches `aifx agent run claude` as Claude for Uber employees.
         enum_iterator::all::<CLIAgent>()
             .filter(|agent| !matches!(agent, CLIAgent::Unknown))
-            .find(|agent| {
-                agent.matches_command(&resolved_command, escape_char)
-                    || (matches!(agent, CLIAgent::Claude)
-                        && Self::is_aifx_agent_run_claude(&resolved_command, ctx))
-            })
-    }
-
-    /// Returns true if the resolved command is `aifx agent run claude` (Uber's
-    /// internal wrapper around Claude) and the user is on the Uber team.
-    /// We special-case this so Uber employees get the toolbar without needing
-    /// to configure anything.
-    fn is_aifx_agent_run_claude(resolved_command: &str, ctx: &AppContext) -> bool {
-        resolved_command.starts_with("aifx agent run claude")
-            && Self::is_on_uber_team(UserWorkspaces::as_ref(ctx))
-    }
-
-    fn is_on_uber_team(user_workspaces: &UserWorkspaces) -> bool {
-        user_workspaces
-            .workspaces()
-            .iter()
-            .flat_map(|workspace| workspace.teams.iter())
-            .any(|team| team.uid.uid() == UBER_TEAM_UID)
+            .find(|agent| agent.matches_command(&resolved_command, escape_char))
     }
 }
 
@@ -631,26 +588,6 @@ fn export_review_comment_for_cli_prompt(comment: &str) -> String {
         .unwrap_or_else(|_| comment.to_string());
     result.truncate(result.trim_end().len());
     result
-}
-
-/// Builds a prompt string for a single diff hunk location suitable for writing
-/// to a CLI agent's PTY. Includes change stats (+N -N) and instructs the agent
-/// to run `git diff` for full context.
-///
-/// # Location format
-/// `<path> L<start>-L<end>` where `start` and `end` are 1-indexed and both
-/// ends are **inclusive**.
-pub fn build_diff_hunk_prompt(
-    file_path: &str,
-    start_line: usize,
-    end_line: usize,
-    lines_added: u32,
-    lines_removed: u32,
-) -> String {
-    format!(
-        "{file_path} L{start_line}-L{end_line} (+{lines_added} -{lines_removed}) \
-         -- run `git diff` to see the full context."
-    )
 }
 
 /// Builds a prompt string for a set of diff file context hunks suitable for

@@ -334,23 +334,12 @@ pub fn parse_uname_output(
 
 /// Returns the remote directory where the binary is installed, keyed by channel.
 ///
-/// - stable:      `~/.warp/remote-server`
-/// - preview:     `~/.warp-preview/remote-server`
-/// - dev:         `~/.warp-dev/remote-server`
-/// - local:       `~/.warp-local/remote-server`
-/// - integration: `~/.warp-dev/remote-server`
-/// - warp-oss:    `~/.warp-oss/remote-server`
+/// - coconut:     `~/.coconut/remote-server`
+/// - integration: `~/.coconut-integration/remote-server`
 pub fn remote_server_dir() -> String {
     let warp_dir = match ChannelState::channel() {
-        Channel::Stable => ".warp",
-        Channel::Preview => ".warp-preview",
-        Channel::Dev | Channel::Integration => ".warp-dev",
-        Channel::Local => ".warp-local",
-        Channel::Oss => {
-            // TODO(alokedesai): need to figure out how remote server works with warp-oss
-            // For now, return what Dev returns.
-            ".warp-dev"
-        }
+        Channel::Integration => ".coconut-integration",
+        Channel::Coconut => ".coconut",
     };
     format!("~/{warp_dir}/remote-server")
 }
@@ -462,7 +451,7 @@ pub fn daemon_pid_name() -> String {
 
 /// Returns the binary name, keyed by channel.
 ///
-/// Matches the CLI command names: `oz` (stable), `oz-preview`, `oz-dev`.
+/// Matches the CLI command names of [`Channel::cli_command_name`].
 pub fn binary_name() -> &'static str {
     ChannelState::channel().cli_command_name()
 }
@@ -472,24 +461,18 @@ pub fn binary_name() -> &'static str {
 ///
 /// The path-versioning rule is keyed strictly off [`Channel`]:
 ///
-/// - [`Channel::Local`] and [`Channel::Oss`] always use the bare
-///   `{binary_name}` path. For `Local` this is the slot
-///   `script/deploy_remote_server` writes to; `Oss` is treated the
-///   same way because it has no release-pinned CDN artifact and is
-///   expected to be deployed/managed locally.
-/// - Every other channel always uses `{binary_name}-{version}`, where
+/// - [`Channel::Coconut`] always uses the bare `{binary_name}` path: it has
+///   no release-pinned CDN artifact and is expected to be deployed/managed
+///   locally.
+/// - [`Channel::Integration`] uses `{binary_name}-{version}`, where
 ///   `version` is the baked-in `GIT_RELEASE_TAG` when present and falls
-///   back to `CARGO_PKG_VERSION` otherwise. The fallback keeps the path
-///   deterministic for misconfigured `cargo run --bin {dev,preview,...}`
-///   builds; the resulting `&version=...` query is expected to 404 against
-///   `/download/cli` and surface a clean `SetupFailed` rather than silently
-///   writing to a path that doesn't follow the rule.
+///   back to `CARGO_PKG_VERSION` otherwise.
 pub fn remote_server_binary() -> String {
     let dir = remote_server_dir();
     let name = binary_name();
     match ChannelState::channel() {
-        Channel::Local | Channel::Oss => format!("{dir}/{name}"),
-        Channel::Stable | Channel::Preview | Channel::Dev | Channel::Integration => {
+        Channel::Coconut => format!("{dir}/{name}"),
+        Channel::Integration => {
             format!("{dir}/{name}-{}", pinned_version())
         }
     }
@@ -517,13 +500,13 @@ pub fn remote_server_removal_command() -> String {
 
 /// Returns the version string used to pin remote-server installs on
 /// channels that take the versioned path (i.e. everything except
-/// [`Channel::Local`] and [`Channel::Oss`]). Prefers the baked-in
+/// [`Channel::Coconut`]). Prefers the baked-in
 /// `GIT_RELEASE_TAG` from [`ChannelState::app_version`]; falls back to
 /// `CARGO_PKG_VERSION` so the path / install URL is deterministic even on
 /// dev `cargo run` builds without a release tag. The `CARGO_PKG_VERSION`
 /// fallback is not expected to map to a real `/download/cli` artifact —
 /// it exists to produce a clean install-time failure rather than silently
-/// fall through to the unversioned (Local/Oss-only) path.
+/// fall through to the unversioned (Coconut-only) path.
 fn pinned_version() -> &'static str {
     ChannelState::app_version().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
@@ -535,10 +518,8 @@ fn pinned_version() -> &'static str {
 /// from a previous client version.
 pub fn remote_server_artifact_version() -> &'static str {
     match ChannelState::channel() {
-        Channel::Local | Channel::Oss => REMOTE_SERVER_ARTIFACT_VERSION_UNPINNED,
-        Channel::Stable | Channel::Preview | Channel::Dev | Channel::Integration => {
-            pinned_version()
-        }
+        Channel::Coconut => REMOTE_SERVER_ARTIFACT_VERSION_UNPINNED,
+        Channel::Integration => pinned_version(),
     }
 }
 
@@ -571,14 +552,14 @@ const INSTALL_SCRIPT_TEMPLATE: &str = include_str!("install_remote_server.sh");
 /// the path returned by [`remote_server_binary`] so repeat invocations
 /// are idempotent. The `version_query` / `version_suffix` substitutions
 /// follow the same rule as [`remote_server_binary`]: empty on
-/// [`Channel::Local`] and [`Channel::Oss`] (so the install lands at
+/// [`Channel::Coconut`] (so the install lands at
 /// the unversioned path used by `script/deploy_remote_server`); pinned to
 /// `&version={v}` / `-{v}` on every other channel, where `v` falls back
 /// to `CARGO_PKG_VERSION` when no release tag is baked in.
 pub fn install_script(staging_tarball_path: Option<&str>) -> String {
     let (vq, version_suffix) = match ChannelState::channel() {
-        Channel::Local | Channel::Oss => (String::new(), String::new()),
-        Channel::Stable | Channel::Preview | Channel::Dev | Channel::Integration => {
+        Channel::Coconut => (String::new(), String::new()),
+        Channel::Integration => {
             let v = pinned_version();
             (format!("&version={v}"), format!("-{v}"))
         }
@@ -598,39 +579,28 @@ pub fn install_script(staging_tarball_path: Option<&str>) -> String {
         .replace("{staging_tarball_path}", staging_tarball_path.unwrap_or(""))
 }
 
-/// Construct the download URL from the server root URL.
-///
-/// For example, given `https://app.warp.dev`, returns
-/// `https://app.warp.dev/download/cli`.
+/// Where the remote daemon tarball is fetched from when installing it on an SSH host.
+pub const REMOTE_SERVER_DOWNLOAD_URL: &str = "https://app.warp.dev/download/cli";
+
 fn download_url() -> String {
-    let base = ChannelState::server_root_url();
-    let base = base.trim_end_matches('/');
-    format!("{base}/download/cli")
+    REMOTE_SERVER_DOWNLOAD_URL.to_owned()
 }
 
 /// Maps the client's [`Channel`] to the server's download channel parameter.
 ///
-/// The server recognises `"stable"`, `"preview"`, and `"dev"`.  Local and
-/// Integration builds map to `"dev"` so they fetch dogfood artifacts.
+/// All builds map to `"dev"`.
 fn download_channel() -> &'static str {
     match ChannelState::channel() {
-        Channel::Stable => "stable",
-        Channel::Preview => "preview",
-        Channel::Dev | Channel::Local | Channel::Integration => "dev",
-        Channel::Oss => {
-            // TODO(alokedesai): need to figure out how remote server works with warp-oss
-            // For now, return what Dev returns.
-            "dev"
-        }
+        Channel::Coconut | Channel::Integration => "dev",
     }
 }
 
 /// Returns the version query string for the download URL (e.g.
-/// `"&version=v0.2026.01.01"` on release channels, empty on Local/Oss).
+/// `"&version=v0.2026.01.01"`, empty on Coconut).
 fn version_query() -> String {
     match ChannelState::channel() {
-        Channel::Local | Channel::Oss => String::new(),
-        Channel::Stable | Channel::Preview | Channel::Dev | Channel::Integration => {
+        Channel::Coconut => String::new(),
+        Channel::Integration => {
             format!("&version={}", pinned_version())
         }
     }

@@ -17,10 +17,33 @@ use commands::{
 use completions::generate_completions_to_stdout;
 use output::write_control_error;
 
-use crate::agent::OutputFormat;
-
 /// Hidden flag used by the channel-specific Warp app binary to enter `warpctrl` mode.
 pub const CONTROL_MODE_FLAG: &str = "--warpctrl";
+
+/// Output format for command results.
+#[derive(Debug, Copy, Clone, ValueEnum, Eq, PartialEq, Default)]
+pub enum OutputFormat {
+    /// Output as JSON.
+    #[value(name = "json")]
+    Json,
+    /// Output as newline-delimited JSON.
+    #[value(name = "ndjson")]
+    Ndjson,
+    /// Output as human-readable text.
+    #[default]
+    #[value(name = "pretty")]
+    Pretty,
+    /// Output as plain text.
+    #[value(name = "text")]
+    Text,
+}
+
+impl std::fmt::Display for OutputFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = self.to_possible_value().expect("no values are skipped");
+        f.write_str(value.get_name())
+    }
+}
 
 /// Parsed top-level arguments for `warpctrl`.
 #[derive(Debug, Parser)]
@@ -404,18 +427,6 @@ pub enum SurfaceCommand {
     /// Open keybinding settings.
     #[command(subcommand)]
     Keybindings(SurfaceOpenCommand),
-
-    /// Open or toggle Warp Drive.
-    #[command(subcommand)]
-    WarpDrive(SurfaceOpenToggleCommand),
-
-    /// Toggle the resource center.
-    #[command(subcommand)]
-    ResourceCenter(SurfaceToggleCommand),
-
-    /// Toggle the AI assistant.
-    #[command(subcommand)]
-    AiAssistant(SurfaceToggleCommand),
 
     /// Open or toggle code review.
     #[command(subcommand)]

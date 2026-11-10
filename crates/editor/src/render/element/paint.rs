@@ -21,7 +21,7 @@ use crate::render::model::{
 const DEFAULT_BLOCK_CURSOR_WIDTH: f32 = 8.;
 
 /// Cursor display types for vim mode support.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CursorDisplayType {
     #[default]
     Bar,
@@ -153,7 +153,9 @@ impl<'a, 'b> RenderContext<'a, 'b> {
         );
 
         paragraph.draw_selection(state, self);
-        self.draw_text_decorations(paragraph, state.decorations().text(), state);
+        for layer in state.decorations().text_layers() {
+            self.draw_text_decorations(paragraph, layer, state);
+        }
     }
 
     /// Helper to draw text decorations over a paragraph. The decorations must be sorted by **end**

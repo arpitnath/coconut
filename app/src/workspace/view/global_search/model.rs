@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use futures::StreamExt as _;
@@ -12,14 +13,14 @@ use remote_server::manager::{HostRequestError, RemoteServerManager, RipgrepSearc
 use remote_server::proto::RipgrepSearchSuccess;
 use remote_server::protocol::RequestId;
 use string_offset::ByteOffset;
-use warp_errors::report_error;
-use warp_ripgrep::search::{Match as RipgrepMatch, Submatch};
+use warp_ripgrep::search::{Match as RipgrepMatch, SearchOptions, Submatch};
 use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::remote_path::RemotePath;
 use warp_util::standardized_path::StandardizedPath;
 use warpui::r#async::SpawnedFutureHandle;
 use warpui::{Entity, ModelContext, ModelSpawner, SingletonEntity};
 
+use crate::code::global_buffer_model::GlobalBufferModel;
 use crate::workspace::view::global_search::view::GlobalSearchEvent;
 use crate::workspace::view::global_search::{GlobalSearchMatch, SearchConfig};
 
@@ -137,12 +138,12 @@ impl GlobalSearch {
         self.next_search_id += 1;
 
         let effective_pattern = if search_config.use_regex {
-            pattern
+            pattern.clone()
         } else {
             escape(&pattern)
         };
         let ignore_case = !search_config.use_case_sensitivity;
-        let multiline = effective_pattern.contains('\n');
+        let multiline = pattern.contains('\n');
 
         // Split roots into the local filesystem source and one remote
         // source per host.
@@ -188,14 +189,16 @@ impl GlobalSearch {
         });
 
         if !local_roots.is_empty() {
-            self.spawn_local_search(
-                search_id,
-                effective_pattern.clone(),
-                local_roots,
-                ignore_case,
+            let options = SearchOptions {
+                pattern,
+                regex: search_config.use_regex,
+                case_sensitive: search_config.use_case_sensitivity,
+                whole_word: search_config.whole_word,
                 multiline,
-                ctx,
-            );
+                include: search_config.include,
+                exclude: search_config.exclude,
+            };
+            self.spawn_local_search(search_id, options, local_roots, ctx);
         }
 
         for (host_id, paths) in remote_roots {
@@ -213,35 +216,25 @@ impl GlobalSearch {
     fn spawn_local_search(
         &mut self,
         search_id: u32,
-        pattern: String,
+        options: SearchOptions,
         roots: Vec<PathBuf>,
-        ignore_case: bool,
-        multiline: bool,
         ctx: &mut ModelContext<Self>,
     ) {
+        let overlay = Arc::new(GlobalBufferModel::as_ref(ctx).unsaved_local_buffers(ctx));
         let spawner = ctx.spawner();
         self.spawn_source(
             search_id,
             SearchSource::Local,
             async move {
-                let result = Self::run_warp_ripgrep_cli(
-                    search_id,
-                    pattern,
-                    roots,
-                    ignore_case,
-                    multiline,
-                    spawner,
-                )
-                .await;
+                let result =
+                    Self::run_local_search(search_id, options, roots, overlay, spawner).await;
                 match result {
                     Ok(match_count) => Some(SourceResult {
                         match_count,
                         capped: false,
                     }),
                     Err(err) => {
-                        report_error!(
-                            err.context("GlobalSearch: warp_ripgrep CLI search failed or aborted")
-                        );
+                        log::warn!("GlobalSearch: local search failed: {err:#}");
                         None
                     }
                 }
@@ -403,23 +396,14 @@ impl GlobalSearch {
         }
     }
 
-    async fn run_warp_ripgrep_cli(
+    async fn run_local_search(
         search_id: u32,
-        pattern: String,
+        options: SearchOptions,
         roots: Vec<PathBuf>,
-        ignore_case: bool,
-        multiline: bool,
+        overlay: Arc<warp_ripgrep::search::Overlay>,
         spawner: ModelSpawner<GlobalSearch>,
     ) -> Result<usize> {
-        let roots_display: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
-        log::info!(
-            "GlobalSearch: starting warp_ripgrep CLI search with pattern={pattern}, roots={:?}",
-            roots_display
-        );
-
-        let patterns = &[pattern];
-        let stream =
-            warp_ripgrep::search::search_streaming(patterns, &roots, ignore_case, multiline)?;
+        let stream = warp_ripgrep::search::search_streaming(options, &roots, overlay)?;
         futures::pin_mut!(stream);
 
         let mut total_match_count: usize = 0;

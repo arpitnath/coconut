@@ -1,0 +1,32 @@
+id = "clangd"
+name = "clangd"
+languages = ["c", "cpp"]
+command = "clangd"
+root_markers = [
+    "compile_commands.json",
+    "compile_flags.txt",
+    ".clangd",
+    "CMakeLists.txt",
+    "*.c",
+    "*.C",
+    "*.cc",
+    "*.cpp",
+    "*.cxx",
+    "*.h",
+    "*.hh",
+    "*.hpp",
+    "*.hxx",
+    "*.H",
+]
+priority = 10
+
+[install]
+kind = "github_release"
+repo = "clangd/clangd"
+binary = "bin/clangd"
+
+[install.assets]
+macos-aarch64 = "clangd-mac-{tag}.zip"
+macos-x86_64 = "clangd-mac-{tag}.zip"
+linux-x86_64 = "clangd-linux-{tag}.zip"
+windows-x86_64 = "clangd-windows-{tag}.zip"

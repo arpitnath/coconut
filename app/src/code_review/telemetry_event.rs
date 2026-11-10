@@ -122,9 +122,6 @@ pub enum AddToContextOrigin {
     /// User selected text and added it to context.
     #[serde(rename = "selected_text")]
     SelectedText,
-    /// User clicked the gutter to add a line/hunk to context.
-    #[serde(rename = "gutter")]
-    Gutter,
     /// User clicked the "Add diff set as context" button in code review header.
     #[serde(rename = "code_review_header")]
     #[allow(unused)]
@@ -149,9 +146,6 @@ pub enum CodeReviewContextDestination {
     /// Submitted as an inline code review request through the Warp AI path.
     #[serde(rename = "agent_review")]
     AgentReview,
-    /// Inserted into CLI agent rich input.
-    #[serde(rename = "rich_input")]
-    RichInput,
 }
 
 /// Scope of a diff set attachment initiated from code review.

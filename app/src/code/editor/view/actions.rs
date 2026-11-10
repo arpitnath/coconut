@@ -47,26 +47,99 @@ pub fn init(app: &mut AppContext) {
     let text_entry = id!("CodeEditorView") & !id!("IMEOpen");
     // We use this to disable some keybindings that would conflict with the Agent Mode embedded editor.
     let editable_state = text_entry.clone() & !id!(NON_EDITABLE_KEYMAP_CONTEXT);
+    // While the completion menu is open, these keys drive it instead of editing.
+    let completions_open = id!(super::COMPLETIONS_OPEN_KEYMAP_CONTEXT);
+    let code_actions_open = id!(super::CODE_ACTIONS_OPEN_KEYMAP_CONTEXT);
+    app.register_fixed_bindings([
+        FixedBinding::new(
+            "cmdorctrl-.",
+            CodeEditorViewAction::ShowCodeActions,
+            editable_state.clone(),
+        ),
+        FixedBinding::new(
+            "f2",
+            CodeEditorViewAction::ShowRename,
+            editable_state.clone(),
+        ),
+        FixedBinding::new(
+            "down",
+            CodeEditorViewAction::CodeActionNext,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::CodeActionPrev,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "enter",
+            CodeEditorViewAction::CodeActionAccept,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "numpadenter",
+            CodeEditorViewAction::CodeActionAccept,
+            editable_state.clone() & code_actions_open.clone(),
+        ),
+        FixedBinding::new(
+            "down",
+            CodeEditorViewAction::CompletionNext,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::CompletionPrev,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "enter",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "numpadenter",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+        FixedBinding::new(
+            "tab",
+            CodeEditorViewAction::CompletionAccept,
+            editable_state.clone() & completions_open.clone(),
+        ),
+    ]);
+
     app.register_fixed_bindings([
         FixedBinding::new(
             "enter",
             CodeEditorViewAction::Enter,
-            editable_state.clone() & !id!("Vim"),
+            editable_state.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "enter",
             CodeEditorViewAction::VimEnter,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "numpadenter",
             CodeEditorViewAction::Enter,
-            text_entry.clone() & !id!("Vim"),
+            text_entry.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "numpadenter",
             CodeEditorViewAction::VimEnter,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "shift-enter",
@@ -128,11 +201,15 @@ pub fn init(app: &mut AppContext) {
             CodeEditorViewAction::SelectRight,
             text_entry.clone(),
         ),
-        FixedBinding::new("up", CodeEditorViewAction::MoveUp, editable_state.clone()),
+        FixedBinding::new(
+            "up",
+            CodeEditorViewAction::MoveUp,
+            editable_state.clone() & !completions_open.clone() & !code_actions_open.clone(),
+        ),
         FixedBinding::new(
             "down",
             CodeEditorViewAction::MoveDown,
-            editable_state.clone(),
+            editable_state.clone() & !completions_open.clone() & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "left",
@@ -157,12 +234,18 @@ pub fn init(app: &mut AppContext) {
         FixedBinding::new(
             "tab",
             CodeEditorViewAction::Tab,
-            text_entry.clone() & !id!("Vim"),
+            text_entry.clone()
+                & !id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "tab",
             CodeEditorViewAction::VimTab,
-            text_entry.clone() & id!("Vim"),
+            text_entry.clone()
+                & id!("Vim")
+                & !completions_open.clone()
+                & !code_actions_open.clone(),
         ),
         FixedBinding::new(
             "shift-tab",
@@ -604,6 +687,14 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(text_entry.clone() & id!("FindBarAvailable"))
     .with_enabled(|| FeatureFlag::CodeFindReplace.is_enabled())]);
 
+    app.register_editable_bindings([EditableBinding::new(
+        "editor_view:go_to_matching_bracket",
+        "Go to matching bracket",
+        CodeEditorViewAction::GoToMatchingBracket,
+    )
+    .with_key_binding("cmdorctrl-shift-|") // Matches VS Code's cmd-shift-\
+    .with_context_predicate(text_entry.clone())]);
+
     // Editable Go to Line keybinding
     app.register_editable_bindings([EditableBinding::new(
         "editor_view:go_to_line",
@@ -613,6 +704,37 @@ pub fn init(app: &mut AppContext) {
     .with_key_binding("ctrl-g") // Matches VSCode; editor-scoped via text_entry predicate
     .with_custom_action(CustomAction::GoToLine)
     .with_context_predicate(text_entry.clone())]);
+
+    app.register_editable_bindings([
+        EditableBinding::new(
+            "editor_view:next_change",
+            "Go to next change",
+            CodeEditorViewAction::NextChange,
+        )
+        .with_key_binding("alt-f5")
+        .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:previous_change",
+            "Go to previous change",
+            CodeEditorViewAction::PreviousChange,
+        )
+        .with_key_binding("shift-alt-f5")
+        .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:stage_hunk_at_cursor",
+            "Stage or unstage the change at the cursor",
+            CodeEditorViewAction::StageHunkAtCursor,
+        )
+        .with_key_binding("ctrl-alt-s")
+        .with_context_predicate(text_entry.clone()),
+        EditableBinding::new(
+            "editor_view:revert_hunk_at_cursor",
+            "Revert the change at the cursor",
+            CodeEditorViewAction::RevertHunkAtCursor,
+        )
+        .with_key_binding("ctrl-alt-z")
+        .with_context_predicate(text_entry.clone()),
+    ]);
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +742,14 @@ pub enum CodeEditorViewAction {
     UserTyped(UserInput<String>),
     VimUserTyped(UserInput<String>),
     Enter,
+    CompletionNext,
+    CompletionPrev,
+    CompletionAccept,
+    ShowCodeActions,
+    ShowRename,
+    CodeActionNext,
+    CodeActionPrev,
+    CodeActionAccept,
     Delete,
     Backspace,
     VimBackspace,
@@ -642,16 +772,20 @@ pub enum CodeEditorViewAction {
         line_range: Range<LineCount>,
         expansion_type: ExpansionType,
     },
-    /// Add diff hunk content as context (when clicking plus icon)
-    AddDiffHunkContext {
-        line_range: Range<LineCount>,
-    },
     /// Revert diff hunk changes (when clicking revert icon)
     RevertDiffHunk {
         line_range: Range<LineCount>,
     },
+    /// Stage a change, or unstage it when it's already staged.
+    ToggleStagedDiffHunk {
+        line_range: Range<LineCount>,
+    },
     /// Open comment line (when opening a comment on a specific line)
     NewCommentOnLine {
+        line: EditorLineLocation,
+    },
+    /// Stretches the open comment box's range to `line`.
+    ExtendCommentRange {
         line: EditorLineLocation,
     },
     RequestOpenSavedComment {
@@ -711,6 +845,13 @@ pub enum CodeEditorViewAction {
     ShiftTab,
     ShowFindBar,
     ShowGoToLine,
+    GoToMatchingBracket,
+    NextChange,
+    PreviousChange,
+    StageHunkAtCursor,
+    RevertHunkAtCursor,
+    /// Moves the cursor to a 0-based line, such as a sticky scroll header.
+    RevealLine(usize),
     Escape,
     VimEnter,
     VimTab,
@@ -736,6 +877,14 @@ impl CodeEditorViewAction {
             Self::UserTyped(_)
             | Self::VimUserTyped(_)
             | Self::Enter
+            | Self::CompletionNext
+            | Self::CompletionPrev
+            | Self::CompletionAccept
+            | Self::ShowCodeActions
+            | Self::ShowRename
+            | Self::CodeActionNext
+            | Self::CodeActionPrev
+            | Self::CodeActionAccept
             | Self::Delete
             | Self::Backspace
             | Self::VimBackspace
@@ -795,11 +944,18 @@ impl CodeEditorViewAction {
             | Self::Copy
             | Self::ShowFindBar
             | Self::ShowGoToLine
+            | Self::GoToMatchingBracket
+            | Self::NextChange
+            | Self::PreviousChange
+            | Self::StageHunkAtCursor
+            | Self::RevertHunkAtCursor
+            | Self::RevealLine(_)
             | Self::Escape
             | Self::HiddenSectionExpansion { .. }
-            | Self::AddDiffHunkContext { .. }
             | Self::RevertDiffHunk { .. }
+            | Self::ToggleStagedDiffHunk { .. }
             | Self::NewCommentOnLine { .. }
+            | Self::ExtendCommentRange { .. }
             | Self::RequestOpenSavedComment { .. }
             | Self::MouseHovered { .. }
             | Self::MaybeClickOnHoveredLink(_)
@@ -837,6 +993,29 @@ impl TypedActionView for CodeEditorView {
             }
             ToggleDiffNav(line_range) => self.toggle_diff_nav(line_range.clone(), ctx),
             Enter => self.model.update(ctx, |model, ctx| model.enter(ctx)),
+            CompletionNext => {
+                self.completion.select_next();
+                ctx.emit(super::CodeEditorEvent::CompletionMenuChanged);
+                ctx.notify();
+            }
+            CompletionPrev => {
+                self.completion.select_prev();
+                ctx.emit(super::CodeEditorEvent::CompletionMenuChanged);
+                ctx.notify();
+            }
+            CompletionAccept => self.accept_completion(ctx),
+            ShowCodeActions => self.request_code_actions(ctx),
+            CodeActionNext => {
+                self.code_actions.select_next();
+                ctx.emit(super::CodeEditorEvent::CodeActionsMenuChanged);
+                ctx.notify();
+            }
+            CodeActionPrev => {
+                self.code_actions.select_prev();
+                ctx.emit(super::CodeEditorEvent::CodeActionsMenuChanged);
+                ctx.notify();
+            }
+            CodeActionAccept => self.accept_code_action(ctx),
             VimEnter => self.vim_keystroke(&Keystroke::parse("enter").expect("enter parses"), ctx),
             Delete => self.model.update(ctx, |model, ctx| {
                 model.delete(TextDirection::Forwards, TextUnit::Character, false, ctx);
@@ -1042,26 +1221,31 @@ impl TypedActionView for CodeEditorView {
 
             ShowFindBar => self.show_find_bar(ctx),
             ShowGoToLine => self.show_goto_line(ctx),
+            GoToMatchingBracket => self
+                .model
+                .update(ctx, |model, ctx| model.go_to_matching_bracket(ctx)),
+            NextChange => self.jump_to_change(true, ctx),
+            PreviousChange => self.jump_to_change(false, ctx),
+            StageHunkAtCursor => {
+                if let Some(line_range) = self.hunk_range_at_cursor(ctx) {
+                    self.handle_action(&ToggleStagedDiffHunk { line_range }, ctx);
+                }
+            }
+            RevertHunkAtCursor => {
+                if let Some(line_range) = self.hunk_range_at_cursor(ctx) {
+                    self.handle_action(&RevertDiffHunk { line_range }, ctx);
+                }
+            }
+            RevealLine(line) => self.model.update(ctx, |model, ctx| {
+                model.jump_to_line_column(line + 1, None, ctx)
+            }),
+            ShowRename => self.show_rename(ctx),
             Escape => self.escape(ctx),
             HiddenSectionExpansion {
                 line_range,
                 expansion_type,
             } => {
                 self.expand_hidden_section(line_range.clone(), expansion_type, ctx);
-            }
-            AddDiffHunkContext { line_range } => {
-                // Record this range as clicked so the button disappears
-                self.display_states
-                    .wrapper_state_handle
-                    .record_clicked_range(line_range.clone());
-
-                // Emit event for parent to handle adding context
-                ctx.emit(CodeEditorEvent::DiffHunkContextAdded {
-                    line_range: line_range.clone(),
-                });
-
-                // Notify to re-render and hide the button
-                ctx.notify();
             }
             RevertDiffHunk { line_range } => {
                 if FeatureFlag::RevertDiffHunk.is_enabled() {
@@ -1084,15 +1268,37 @@ impl TypedActionView for CodeEditorView {
                     ctx.notify();
                 }
             }
+            ToggleStagedDiffHunk { line_range } => {
+                let current = line_range.start.as_usize()..line_range.end.as_usize();
+                let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+                if let Some((base_range, current_range)) = diff.hunk_ranges(&current) {
+                    let unstage = diff.diff_status().is_staged(line_range) == Some(true);
+                    ctx.emit(CodeEditorEvent::StagingRequested {
+                        base_range,
+                        current_range,
+                        unstage,
+                    });
+                }
+            }
             NewCommentOnLine { line: line_info } => {
                 if FeatureFlag::InlineCodeReview.is_enabled() {
                     self.model.update(ctx, |model: &mut CodeEditorModel, ctx| {
                         model.open_comment_line(line_info, ctx);
                     });
                     ctx.emit(CodeEditorEvent::CommentEditorOpened);
+                    if let Some(target) = &self.entry_target {
+                        let owner = self.active_comment_editor.id();
+                        let line = line_info.line_number().map_or(1, |line| line.as_u32() + 1);
+                        target.update(ctx, |target, ctx| target.attach(owner, line, ctx));
+                    }
 
                     ctx.focus(&self.active_comment_editor);
                     ctx.notify();
+                }
+            }
+            ExtendCommentRange { line } => {
+                if let (Some(target), Some(line)) = (&self.entry_target, line.line_number()) {
+                    target.update(ctx, |target, ctx| target.extend(line.as_u32() + 1, ctx));
                 }
             }
             RequestOpenSavedComment { uuid } => {

@@ -208,8 +208,8 @@ class TestResolveCommentLine(unittest.TestCase):
 
 class TestBaseRepoFromUrl(unittest.TestCase):
     def test_same_repo_pr(self):
-        url = "https://github.com/warpdotdev/warp/pull/1"
-        assert base_repo_from_url(url) == ("warpdotdev", "warp")
+        url = "https://github.com/acme/repo-a/pull/1"
+        assert base_repo_from_url(url) == ("acme", "repo-a")
 
     def test_fork_pr_resolves_to_base_repo(self):
         """Regression: a PR opened from a fork must resolve to the base repo.
@@ -218,8 +218,8 @@ class TestBaseRepoFromUrl(unittest.TestCase):
         though the head/fork is th1nkful/warp, comments are fetched from the
         base repo instead of 404ing against the fork.
         """
-        url = "https://github.com/warpdotdev/warp/pull/9850"
-        assert base_repo_from_url(url) == ("warpdotdev", "warp")
+        url = "https://github.com/acme/repo-a/pull/9850"
+        assert base_repo_from_url(url) == ("acme", "repo-a")
 
     def test_enterprise_host(self):
         url = "https://ghe.example.com/acme/widgets/pull/42"

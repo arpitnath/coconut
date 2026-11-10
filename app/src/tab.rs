@@ -27,9 +27,6 @@ use warpui::ui_components::components::{Coords, UiComponent, UiComponentStyles};
 use warpui::ui_components::text_input::TextInput;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity, ViewHandle};
 
-use crate::BlocklistAIHistoryModel;
-use crate::ai::agent::conversation::ConversationStatus;
-use crate::ai::conversation_status_ui::{STATUS_ELEMENT_PADDING, render_status_element};
 use crate::appearance::Appearance;
 /// Tab module contains structures related to Tabs (such as TabData or TabComponent) that simplify
 /// the rendering and management of tabs in general.
@@ -39,9 +36,6 @@ use crate::launch_configs::launch_config::LaunchConfig;
 use crate::menu::{MenuAction, MenuItem, MenuItemFields};
 use crate::pane_group::{PaneGroup, PaneId};
 use crate::shell_indicator::ShellIndicatorType;
-use crate::terminal::shared_session::SharedSessionStatus;
-use crate::terminal::shared_session::manager::Manager;
-use crate::terminal::shared_session::render_util::shared_session_indicator_color;
 use crate::terminal::view::TerminalViewState;
 use crate::themes::theme::{AnsiColorIdentifier, Fill as ThemeFill, VerticalGradient};
 use crate::ui_components::buttons::icon_button;
@@ -49,7 +43,6 @@ use crate::ui_components::color_dot::{TAB_COLOR_OPTIONS, render_color_dot};
 use crate::ui_components::icons::{ICON_DIMENSIONS, Icon};
 use crate::util::bindings::{keybinding_name_to_display_string, keybinding_name_to_keystroke};
 use crate::util::color::{Opacity, coloru_with_opacity};
-use crate::util::truncation::truncate_from_end;
 use crate::window_settings::WindowSettings;
 use crate::workspace::sync_inputs::SyncedInputState;
 use crate::workspace::tab_group::{TabGroup, TabGroupId};
@@ -260,7 +253,6 @@ const WARP_2_TAB_COLOR_OPACITY: Opacity = 25;
 const WARP_2_HOVERED_TAB_COLOR_OPACITY: Opacity = 50;
 const TAB_CLOSE_BUTTON_OPACITY: Opacity = 60;
 const TAB_CLOSE_BUTTON_WIDTH: f32 = 20.0;
-const MAX_TOOLTIP_LENGTH: usize = 80;
 pub(crate) const TAB_PIN_INDICATOR_ICON_SIZE: f32 = 16.0;
 
 /// Color of the synchronized-inputs indicator, shared by the horizontal tab bar
@@ -318,19 +310,9 @@ pub(crate) fn next_tab_color(current: Option<AnsiColorIdentifier>) -> SelectedTa
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[allow(clippy::enum_variant_names)]
-pub enum TabTelemetryAction {
-    CloseTab,
-    CloseOtherTabs,
-    CloseTabsToRight,
-    SetColor,
-    ResetColor,
-}
 #[derive(Debug, Clone)]
 pub enum NewSessionMenuItem {
     OpenLaunchConfig(LaunchConfig),
-    OpenLaunchConfigDocs,
     CreateNewTabConfig,
     /// Creates a new tab group. Gated by `FeatureFlag::GroupedTabs`.
     CreateNewTabGroup,
@@ -360,7 +342,6 @@ pub struct TabData {
     pub default_directory_color: Option<AnsiColorIdentifier>,
     /// Color chosen manually by the user (e.g. right-click menu).
     pub selected_color: SelectedTabColor,
-    pub indicator_hover_state: MouseStateHandle,
     // Used by a later drag-tab branch to distinguish tabs that have moved into detached windows.
     pub detached: bool,
     /// Tab group this tab belongs to, if any
@@ -370,6 +351,132 @@ pub struct TabData {
     pub in_multi_selection: bool,
     /// True when this tab is pinned to the front of the tab list.
     pub pinned: bool,
+    /// Which fixed view this tab is inside its group.
+    pub kind: ViewKind,
+    /// True for the views a project opens by default.
+    pub default_view: bool,
+}
+
+/// The fixed role a tab plays inside a tab group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    /// A regular Warp terminal tab.
+    #[default]
+    Terminal,
+    /// A locked tab holding one code pane with the file tree open.
+    Editor,
+    /// A tab showing the code review panel.
+    Review,
+}
+
+/// What the new-tab action does when the active tab is of a given [`ViewKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlusAction {
+    NewTab,
+    NewEditorTab,
+}
+
+/// Where a file opened from a tab of a given [`ViewKind`] lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOpenRoute {
+    /// Warp's default placement.
+    Default,
+    /// An editor tab in this tab's code pane.
+    ThisTab,
+    /// An editor tab in the group's Editor view.
+    GroupEditor,
+}
+
+/// Outcome of a view-switching key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewKeyRoute {
+    /// Activate the tab at this index.
+    Tab(usize),
+    /// Fall back to Warp's "switch to nth tab".
+    TabNumber(usize),
+    /// Nothing to do.
+    None,
+}
+
+impl ViewKind {
+    pub fn plus_action(self) -> PlusAction {
+        match self {
+            ViewKind::Terminal | ViewKind::Review => PlusAction::NewTab,
+            ViewKind::Editor => PlusAction::NewEditorTab,
+        }
+    }
+
+    pub fn file_open_route(self, in_group: bool) -> FileOpenRoute {
+        match self {
+            ViewKind::Editor => FileOpenRoute::ThisTab,
+            ViewKind::Terminal | ViewKind::Review if in_group => FileOpenRoute::GroupEditor,
+            ViewKind::Terminal | ViewKind::Review => FileOpenRoute::Default,
+        }
+    }
+
+    /// Position of this kind in the group's view order.
+    pub fn rank(self) -> usize {
+        match self {
+            ViewKind::Editor => 0,
+            ViewKind::Terminal => 1,
+            ViewKind::Review => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewKind::Editor => "Editor",
+            ViewKind::Terminal => "Terminal",
+            ViewKind::Review => "Review",
+        }
+    }
+
+    pub fn as_persisted(self) -> Option<&'static str> {
+        match self {
+            ViewKind::Terminal => None,
+            ViewKind::Editor => Some("editor"),
+            ViewKind::Review => Some("review"),
+        }
+    }
+
+    pub fn from_persisted(value: Option<&str>) -> Self {
+        match value {
+            Some("editor") => ViewKind::Editor,
+            Some("review") => ViewKind::Review,
+            _ => ViewKind::Terminal,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "editor" => Some(ViewKind::Editor),
+            "terminal" => Some(ViewKind::Terminal),
+            "review" => Some(ViewKind::Review),
+            _ => None,
+        }
+    }
+}
+
+/// Default views close only with their project group.
+pub fn is_closable(default_view: bool, in_group: bool) -> bool {
+    !(default_view && in_group)
+}
+
+/// Indices of `members` (tab index, kind) in view order, stable within a kind.
+pub fn views_in_order(members: &[(usize, ViewKind)]) -> Vec<usize> {
+    let mut sorted = members.to_vec();
+    sorted.sort_by_key(|(_, kind)| kind.rank());
+    sorted.into_iter().map(|(index, _)| index).collect()
+}
+
+/// Resolves `FocusView(n)` (1-based) for the active tab's group members, or `None` outside a group.
+pub fn route_focus_view(n: usize, group_members: Option<&[(usize, ViewKind)]>) -> ViewKeyRoute {
+    let Some(members) = group_members else {
+        return ViewKeyRoute::TabNumber(n);
+    };
+    n.checked_sub(1)
+        .and_then(|i| views_in_order(members).get(i).copied())
+        .map_or(ViewKeyRoute::None, ViewKeyRoute::Tab)
 }
 
 const TAB_COLOR_ICON_PATH: &str = "bundled/svg/ellipse.svg";
@@ -385,12 +492,17 @@ impl TabData {
             draggable_state: Default::default(),
             default_directory_color: None,
             selected_color: SelectedTabColor::Unset,
-            indicator_hover_state: Default::default(),
             detached: false,
             group_id: None,
             in_multi_selection: false,
             pinned: false,
+            kind: ViewKind::Terminal,
+            default_view: false,
         }
+    }
+
+    pub fn is_closable(&self) -> bool {
+        is_closable(self.default_view, self.group_id.is_some())
     }
 
     /// The resolved tab color: manual selection takes priority over directory default.
@@ -456,7 +568,6 @@ impl TabData {
         for section_items in [
             self.pin_menu_items(index),
             self.tab_group_menu_items(index, tab_groups, is_only_member_of_group),
-            self.session_sharing_menu_items(index, ctx),
             self.copy_metadata_menu_items(pane_name_target, ctx),
             self.modify_tab_menu_items(index, can_move_left, can_move_right, pane_name_target, ctx),
             self.close_tab_menu_items(index, tabs_len, ctx),
@@ -476,92 +587,6 @@ impl TabData {
             }
             menu_items.extend(section_items);
         }
-        menu_items
-    }
-
-    fn session_sharing_menu_items(
-        &self,
-        index: usize,
-        ctx: &AppContext,
-    ) -> Vec<MenuItem<WorkspaceAction>> {
-        let mut menu_items = vec![];
-
-        if FeatureFlag::CreatingSharedSessions.is_enabled()
-            && ContextFlag::CreateSharedSession.is_enabled()
-        {
-            let shared_session_view_ids = self.pane_group.as_ref(ctx).shared_session_view_ids(ctx);
-            let focused_session_view = self.pane_group.as_ref(ctx).focused_session_view(ctx);
-
-            // If the focused pane is one of the shared sessions, add an option to stop it specifically,
-            // otherwise add an option to share it.
-            if let Some(focused_session_view) = focused_session_view {
-                if focused_session_view
-                    .as_ref(ctx)
-                    .model
-                    .lock()
-                    .shared_session_status()
-                    .is_active_sharer()
-                {
-                    menu_items.push(
-                        MenuItemFields::new("Stop sharing")
-                            .with_on_select_action(WorkspaceAction::StopSharingSessionFromTabMenu {
-                                terminal_view_id: focused_session_view.id(),
-                            })
-                            .into_item(),
-                    );
-                } else {
-                    menu_items.push(
-                        MenuItemFields::new("Share session")
-                            .with_on_select_action(WorkspaceAction::OpenShareSessionModal(index))
-                            .into_item(),
-                    );
-                }
-            }
-
-            // Always show an option to stop sharing all when there's at least 1 shared session in the tab.
-            if !shared_session_view_ids.is_empty() {
-                menu_items.push(
-                    MenuItemFields::new("Stop sharing all")
-                        .with_on_select_action(WorkspaceAction::StopSharingAllSessionsInTab {
-                            pane_group: self.pane_group.downgrade(),
-                        })
-                        .into_item(),
-                );
-            }
-        }
-
-        // Add "Copy link" option if the focused session in this tab is being shared or viewed.
-        // Disable the item (rather than silently no-op) when the Manager does not yet have a
-        // session id (e.g. during ViewPending / SharePending while the session is still setting up).
-        let focused_session_view = self.pane_group.as_ref(ctx).focused_session_view(ctx);
-        let focused_session_status = focused_session_view.as_ref().map(|view| {
-            view.as_ref(ctx)
-                .model
-                .lock()
-                .shared_session_status()
-                .clone()
-        });
-
-        if focused_session_status
-            .as_ref()
-            .is_some_and(SharedSessionStatus::is_sharer_or_viewer)
-        {
-            let has_session_link = focused_session_view
-                .as_ref()
-                .zip(focused_session_status.as_ref())
-                .is_some_and(|(view, status)| {
-                    Manager::as_ref(ctx).has_session_link(&view.id(), status)
-                });
-            menu_items.push(
-                MenuItemFields::new("Copy link")
-                    .with_on_select_action(WorkspaceAction::CopySharedSessionLinkFromTab {
-                        tab_index: index,
-                    })
-                    .with_disabled(!has_session_link)
-                    .into_item(),
-            );
-        }
-
         menu_items
     }
 
@@ -684,7 +709,7 @@ impl TabData {
         // In Panes view the tab in a group has no visible top-level name (only pane
         // rows are shown), so skip tab rename/reset and rely on the pane name
         // items below instead.
-        if !self.tab_name_hidden_in_grouped_pane_view(ctx) {
+        if !self.default_view && !self.tab_name_hidden_in_grouped_pane_view(ctx) {
             // TODO add option to show the keybinding once we figure out a nice API to retrieve
             // the actual keybinding (based on the user's preferences etc.)
             menu_items.append(&mut vec![
@@ -703,7 +728,7 @@ impl TabData {
                 );
             }
         }
-        if let Some(pane_name_target) = pane_name_target {
+        if let Some(pane_name_target) = pane_name_target.filter(|_| !self.default_view) {
             menu_items.extend(self.pane_name_menu_items(pane_name_target, ctx));
         }
         // `can_move_left` / `can_move_right` come from `Workspace::can_move_tab`
@@ -1035,16 +1060,10 @@ enum Indicator {
     /// This pane's inputs are being synced.
     Synced,
     Error,
-    /// At least one of the panes in this tab is being shared.
-    Shared,
     /// One of the panes in this tab is maximized.
     Maximized,
     /// We should show a shell indicator for the tab.
     Shell(ShellIndicatorType),
-    Agent {
-        conversation_status: Option<ConversationStatus>,
-    },
-    AmbientAgent,
 }
 
 impl From<TerminalViewState> for Indicator {
@@ -1073,8 +1092,6 @@ pub struct TabComponent<'a> {
     close_button_position: TabCloseButtonPosition,
     appearance: &'a Appearance,
     tooltip_message: Option<String>,
-    tooltip_directory: Option<String>,
-    tooltip_git_branch: Option<String>,
     is_drag_target: bool,
     background_opacity: u8,
     /// Set to `true` when this `TabComponent` is being rendered inside the
@@ -1104,7 +1121,6 @@ pub struct TabComponent<'a> {
 struct TabStyles {
     background: Option<ThemeFill>,
     error_color: ColorU,
-    sharing_color: ColorU,
     synced_input_indicator_color: ColorU,
 
     /// Default styles of the TabComponent
@@ -1129,7 +1145,6 @@ impl TabStyles {
         let active_tab_bar_color: Option<ThemeFill> =
             tab_color.map(|color| color.to_ansi_color(&theme.terminal_colors().normal).into());
         let error_color = theme.ui_error_color();
-        let sharing_color = shared_session_indicator_color(appearance);
         let background = active_tab_bar_color.map(|color| {
             ThemeFill::VerticalGradient(VerticalGradient::new(
                 theme.background().into(),
@@ -1139,7 +1154,6 @@ impl TabStyles {
         TabStyles {
             background,
             error_color,
-            sharing_color,
             synced_input_indicator_color: ColorU::from_u32(TAB_INDICATOR_SYNCED_COLOR),
             default: UiComponentStyles::default()
                 .set_font_color(theme.nonactive_ui_text_color().into())
@@ -1166,12 +1180,6 @@ impl<'a> TabComponent<'a> {
         let appearance = Appearance::as_ref(ctx);
         let title = tab.pane_group.as_ref(ctx).display_title(ctx);
 
-        let active_pane_is_ambient_agent_session = tab
-            .pane_group
-            .as_ref(ctx)
-            .active_session_view(ctx)
-            .map(|view| view.as_ref(ctx).is_cloud_agent_session(ctx))
-            .unwrap_or(false);
         // Auto-save persists edits automatically, so the tab-level unsaved
         // indicator is suppressed for changes it can persist (avoiding flicker
         // as the user types); unsaveable changes (untitled buffers,
@@ -1180,10 +1188,6 @@ impl<'a> TabComponent<'a> {
             .pane_group
             .as_ref(ctx)
             .has_active_code_pane_with_unsaved_indicator(ctx);
-        let is_being_shared = tab
-            .pane_group
-            .as_ref(ctx)
-            .is_terminal_pane_being_shared(ctx);
         let should_show_indicators = *TabSettings::as_ref(ctx).show_indicators.value();
         let shortcut_hint_label = if reveals_tab_shortcut_hints(ctx) {
             tab_activate_binding_name(tab_index, tab_bar.tab_count)
@@ -1203,23 +1207,16 @@ impl<'a> TabComponent<'a> {
         let is_maximized = tab.pane_group.as_ref(ctx).is_focused_pane_maximized(ctx);
         let shell_indicator_type = tab.pane_group.as_ref(ctx).focused_shell_indicator_type(ctx);
 
-        // If a session is being shared, we want to show that indicator in the tab bar above all else.
-        // Otherwise, if the tab indicator setting is explicitly turned off, we don't want to show any indicator.
+        // If the tab indicator setting is explicitly turned off, we don't want to show any indicator.
         // But if it's on, we want to show the synced indicator if this tab is being synced.
         // If we aren't showing the synced indicator (and we know the setting is on),
         // we will show long-running, error indicators, etc. as applicable.
-        let indicator = if active_pane_is_ambient_agent_session {
-            Indicator::AmbientAgent
-        } else if active_pane_has_unsaved_code_changes {
+        let indicator = if active_pane_has_unsaved_code_changes {
             Indicator::UnsavedChanges
-        } else if FeatureFlag::CreatingSharedSessions.is_enabled() && is_being_shared {
-            Indicator::Shared
         } else if !should_show_indicators {
             Indicator::None
         } else if are_inputs_synced {
             Indicator::Synced
-        } else if let Some(agent) = Self::agent_indicator(tab, ctx) {
-            agent
         } else if let Some(shell_indicator_type) = shell_indicator_type {
             Indicator::Shell(shell_indicator_type)
         } else if has_active_pane_state_indicator {
@@ -1230,9 +1227,7 @@ impl<'a> TabComponent<'a> {
             Indicator::None
         };
 
-        let tooltip_message = Self::get_tooltip_message(&indicator, tab, ctx);
-        let tooltip_directory = Self::get_tooltip_directory(&indicator, tab, ctx);
-        let tooltip_git_branch = Self::get_tooltip_git_branch(&indicator, tab, ctx);
+        let tooltip_message = Self::get_tooltip_message(tab, ctx);
         let window_id = tab.pane_group.window_id(ctx);
         let background_opacity = WindowSettings::as_ref(ctx)
             .background_opacity
@@ -1257,8 +1252,6 @@ impl<'a> TabComponent<'a> {
             close_button_position,
             appearance,
             tooltip_message,
-            tooltip_directory,
-            tooltip_git_branch,
             is_drag_target,
             background_opacity,
             for_drag_ghost: false,
@@ -1302,35 +1295,6 @@ impl<'a> TabComponent<'a> {
         self
     }
 
-    /// Returns the agent indicator for the focused session's active conversation,
-    /// or `None` if there is no non-empty, non-passive conversation to display.
-    /// When a shell command is long-running the status is overridden to
-    /// `InProgress`, matching vertical-tab behavior.
-    fn agent_indicator(tab: &TabData, app: &AppContext) -> Option<Indicator> {
-        let terminal_view = tab.pane_group.as_ref(app).focused_session_view(app)?;
-        let terminal_view_ref = terminal_view.as_ref(app);
-        let is_long_running = terminal_view_ref.is_long_running();
-        let conversation =
-            BlocklistAIHistoryModel::as_ref(app).active_conversation(terminal_view_ref.id())?;
-
-        // Show in-progress indicator when a shell command is running in the AgentView.
-        // This matches vertical-tab behavior.
-        if is_long_running {
-            return Some(Indicator::Agent {
-                conversation_status: Some(ConversationStatus::InProgress),
-            });
-        }
-
-        if conversation.is_empty() || conversation.is_entirely_passive() {
-            return None;
-        }
-
-        let conversation_status = Some(conversation.status().clone());
-        Some(Indicator::Agent {
-            conversation_status,
-        })
-    }
-
     /// Determine if this tab is the active tab.
     fn is_active_tab(&self) -> bool {
         Some(self.tab_index) == self.tab_bar.active_tab_index
@@ -1349,25 +1313,7 @@ impl<'a> TabComponent<'a> {
         self.tab.draggable_state.is_dragging()
     }
 
-    /// Whether the tab title comes from an agent conversation rather than the
-    /// terminal (e.g. shell path). Derived from the already-computed indicator
-    /// so the text-clipping direction matches the title content.
-    fn has_ai_conversation_title(&self) -> bool {
-        Self::is_agent_task_indicator(&self.indicator)
-    }
-
-    /// Get the tooltip message for tabs - handles both agent tasks and regular tab titles
-    fn get_tooltip_message(
-        indicator: &Indicator,
-        tab: &TabData,
-        ctx: &AppContext,
-    ) -> Option<String> {
-        if Self::is_agent_task_indicator(indicator) {
-            return Self::get_agent_task_tooltip_message(tab, ctx);
-        }
-
-        // If we're not showing the conversation title in the tooltip,
-        // use the original title from the terminal model.
+    fn get_tooltip_message(tab: &TabData, ctx: &AppContext) -> Option<String> {
         let original_title = tab
             .pane_group
             .as_ref(ctx)
@@ -1380,85 +1326,6 @@ impl<'a> TabComponent<'a> {
         }
 
         None
-    }
-
-    /// Get the task description for the tooltip if this is an agent task
-    /// and the tooltip content would be different from what's displayed in the tab
-    fn get_agent_task_tooltip_message(tab: &TabData, ctx: &AppContext) -> Option<String> {
-        let terminal_view_id = tab
-            .pane_group
-            .as_ref(ctx)
-            .focused_session_view(ctx)
-            .map(|view| view.id())?;
-        let ai_history_model = BlocklistAIHistoryModel::as_ref(ctx);
-        let conversation = ai_history_model.active_conversation(terminal_view_id)?;
-
-        // Don't show tooltip for passive conversations
-        if conversation.is_entirely_passive() {
-            return None;
-        }
-
-        let conversation_title = conversation.title()?;
-        let trimmed_title = conversation_title.trim().to_owned();
-
-        // Truncate tooltip to prevent rendering issues
-        let truncated_name = truncate_from_end(&trimmed_title, MAX_TOOLTIP_LENGTH);
-
-        Some(truncated_name)
-    }
-
-    /// Check if the given indicator is an agent task indicator
-    fn is_agent_task_indicator(indicator: &Indicator) -> bool {
-        matches!(indicator, Indicator::Agent { .. } | Indicator::AmbientAgent)
-    }
-
-    /// Get the current working directory for the tooltip if this is an agent task
-    fn get_tooltip_directory(
-        indicator: &Indicator,
-        tab: &TabData,
-        ctx: &AppContext,
-    ) -> Option<String> {
-        if !Self::is_agent_task_indicator(indicator) {
-            return None;
-        }
-
-        tab.pane_group
-            .as_ref(ctx)
-            .focused_session_view(ctx)
-            .and_then(|view| {
-                view.as_ref(ctx)
-                    .model
-                    .lock()
-                    .block_list()
-                    .active_block()
-                    .metadata()
-                    .current_working_directory()
-                    .map(|s| s.to_string())
-            })
-    }
-
-    /// Get the git branch for the tooltip if this is an agent task
-    fn get_tooltip_git_branch(
-        indicator: &Indicator,
-        tab: &TabData,
-        ctx: &AppContext,
-    ) -> Option<String> {
-        if !Self::is_agent_task_indicator(indicator) {
-            return None;
-        }
-
-        tab.pane_group
-            .as_ref(ctx)
-            .focused_session_view(ctx)
-            .and_then(|view| {
-                view.as_ref(ctx)
-                    .model
-                    .lock()
-                    .block_list()
-                    .active_block()
-                    .git_branch()
-                    .cloned()
-            })
     }
 
     /// Generate the SavePosition ID for the tab text content
@@ -1532,7 +1399,7 @@ impl<'a> TabComponent<'a> {
     ) -> Box<dyn Element> {
         let should_render = {
             let is_last_tab = self.tab_bar.tab_count == 1;
-            ContextFlag::CloseWindow.is_enabled() || !is_last_tab
+            (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && self.tab.is_closable()
         };
         let button = if is_hovered && should_render {
             let tab_index = self.tab_index;
@@ -1666,11 +1533,6 @@ impl<'a> TabComponent<'a> {
                     .to_warpui_icon(self.styles.error_color.into())
                     .finish(),
             ),
-            Indicator::Shared => Some(
-                Icon::Sharing
-                    .to_warpui_icon(self.styles.sharing_color.into())
-                    .finish(),
-            ),
             Indicator::Maximized => Some(
                 Icon::Maximize
                     .to_warpui_icon(
@@ -1688,57 +1550,6 @@ impl<'a> TabComponent<'a> {
                     .to_warpui_icon(internal_colors::neutral_5(self.appearance.theme()).into())
                     .finish(),
             ),
-            Indicator::Agent {
-                conversation_status,
-            } => {
-                if let Some(status) = conversation_status {
-                    if FeatureFlag::NewTabStyling.is_enabled() {
-                        let icon_size = 22.0 - STATUS_ELEMENT_PADDING * 2.;
-                        Some(render_status_element(status, icon_size, self.appearance))
-                    } else {
-                        Some(status.render_icon(self.appearance).finish())
-                    }
-                } else {
-                    let icon_color = self.appearance.theme().nonactive_ui_text_color();
-                    Some(Icon::Agent.to_warpui_icon(icon_color).finish())
-                }
-            }
-            Indicator::AmbientAgent => {
-                // Always use the active tab font color for the ambient agent cloud icon, with a safe fallback.
-                let active_styles = self.styles.default.merge(self.styles.active);
-                let icon_color = active_styles
-                    .font_color
-                    .unwrap_or_else(|| self.appearance.theme().active_ui_text_color().into());
-
-                let ui_builder = self.ui_builder.clone();
-                let mouse_state = self.tab.indicator_hover_state.clone();
-                Some(
-                    Hoverable::new(mouse_state, move |state| {
-                        let mut stack = Stack::new().with_child(
-                            Icon::CloudFilled.to_warpui_icon(icon_color.into()).finish(),
-                        );
-
-                        if state.is_hovered() {
-                            let tooltip = ui_builder
-                                .tool_tip("Cloud agent run".to_string())
-                                .build()
-                                .finish();
-                            stack.add_positioned_overlay_child(
-                                tooltip,
-                                OffsetPositioning::offset_from_parent(
-                                    vec2f(0., 3.),
-                                    ParentOffsetBounds::WindowByPosition,
-                                    ParentAnchor::BottomMiddle,
-                                    ChildAnchor::TopMiddle,
-                                ),
-                            );
-                        }
-
-                        stack.finish()
-                    })
-                    .finish(),
-                )
-            }
         };
 
         icon.map(|icon| {
@@ -1781,7 +1592,7 @@ impl<'a> TabComponent<'a> {
     }
 
     fn should_clip_text_start(&self) -> bool {
-        !self.has_custom_title && !self.has_ai_conversation_title()
+        !self.has_custom_title
     }
 
     fn render_tab_container_internal(
@@ -2153,6 +1964,7 @@ impl UiComponent for TabComponent<'_> {
         let tab_index = self.tab_index;
         let is_tab_being_renamed = self.is_tab_being_renamed();
         let is_last_tab = self.tab_bar.tab_count == 1;
+        let is_closable = self.tab.is_closable();
         let hover_fixed_width = self.tab_bar.hover_fixed_width;
         let is_any_tab_dragging = self.tab_bar.is_any_tab_dragging;
         let draggable_state = self.tab.draggable_state.clone();
@@ -2165,8 +1977,6 @@ impl UiComponent for TabComponent<'_> {
 
         // Extract values before moving self into closure
         let tooltip_text = self.tooltip_message.clone();
-        let tooltip_directory = self.tooltip_directory.clone();
-        let tooltip_git_branch = self.tooltip_git_branch.clone();
         let tab_text_position_id = self.tab_text_position_id();
         let tooltip_mouse_state = self.tab.tooltip_mouse_state.clone();
 
@@ -2179,8 +1989,6 @@ impl UiComponent for TabComponent<'_> {
         // Add tooltip hover on top with delay if we have a tooltip message
         if let Some(tooltip_text) = tooltip_text {
             let tooltip_text_clone = tooltip_text.clone();
-            let tooltip_directory_clone = tooltip_directory.clone();
-            let tooltip_git_branch_clone = tooltip_git_branch.clone();
 
             // Layer the tooltip hover on top
             tab = Hoverable::new(tooltip_mouse_state, move |tooltip_state| {
@@ -2189,89 +1997,13 @@ impl UiComponent for TabComponent<'_> {
                 if tooltip_state.is_hovered() && !is_tab_being_renamed && !is_any_tab_dragging {
                     let font_color = appearance.theme().background().into_solid();
 
-                    let title_text = Text::new(
+                    let tooltip_content = Text::new(
                         tooltip_text_clone.clone(),
                         appearance.ui_font_family(),
                         appearance.ui_font_size(),
                     )
                     .with_color(font_color)
                     .finish();
-
-                    let has_extra_info =
-                        tooltip_directory_clone.is_some() || tooltip_git_branch_clone.is_some();
-
-                    let tooltip_content: Box<dyn Element> = if has_extra_info {
-                        let mut column = Flex::column().with_child(title_text);
-
-                        if let Some(directory) = &tooltip_directory_clone {
-                            let folder_icon = Icon::Folder
-                                .to_warpui_icon(ThemeFill::Solid(font_color))
-                                .finish();
-
-                            let directory_row = Flex::row()
-                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                                .with_child(
-                                    ConstrainedBox::new(folder_icon)
-                                        .with_height(appearance.ui_font_size())
-                                        .with_width(appearance.ui_font_size())
-                                        .finish(),
-                                )
-                                .with_child(
-                                    Container::new(
-                                        Text::new(
-                                            directory.clone(),
-                                            appearance.ui_font_family(),
-                                            appearance.ui_font_size(),
-                                        )
-                                        .with_color(font_color)
-                                        .finish(),
-                                    )
-                                    .with_margin_left(4.)
-                                    .finish(),
-                                )
-                                .finish();
-
-                            column.add_child(
-                                Container::new(directory_row).with_margin_top(4.).finish(),
-                            );
-                        }
-
-                        if let Some(branch) = &tooltip_git_branch_clone {
-                            let branch_icon = Icon::GitBranch
-                                .to_warpui_icon(ThemeFill::Solid(font_color))
-                                .finish();
-
-                            let branch_row = Flex::row()
-                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                                .with_child(
-                                    ConstrainedBox::new(branch_icon)
-                                        .with_height(appearance.ui_font_size())
-                                        .with_width(appearance.ui_font_size())
-                                        .finish(),
-                                )
-                                .with_child(
-                                    Container::new(
-                                        Text::new(
-                                            branch.clone(),
-                                            appearance.ui_font_family(),
-                                            appearance.ui_font_size(),
-                                        )
-                                        .with_color(font_color)
-                                        .finish(),
-                                    )
-                                    .with_margin_left(4.)
-                                    .finish(),
-                                )
-                                .finish();
-
-                            column
-                                .add_child(Container::new(branch_row).with_margin_top(4.).finish());
-                        }
-
-                        column.finish()
-                    } else {
-                        title_text
-                    };
 
                     let tooltip = Container::new(tooltip_content)
                         .with_background(appearance.theme().tooltip_background())
@@ -2345,7 +2077,7 @@ impl UiComponent for TabComponent<'_> {
                 });
             }
         });
-        if ContextFlag::CloseWindow.is_enabled() || !is_last_tab {
+        if (ContextFlag::CloseWindow.is_enabled() || !is_last_tab) && is_closable {
             tab = tab.on_middle_click(move |ctx, _app, _position| {
                 ctx.dispatch_typed_action(WorkspaceAction::CloseTab(tab_index));
             });

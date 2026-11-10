@@ -216,3 +216,47 @@ fn test_path_to_lsp_uri_rejects_relative_path() {
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("must be absolute"));
 }
+
+mod configuration_section_tests {
+    use serde_json::{Value, json};
+
+    use crate::config::configuration_section;
+
+    fn settings() -> Value {
+        json!({ "typescript": { "preferences": { "quotePreference": "single" } }, "gopls": { "gofumpt": true } })
+    }
+
+    #[test]
+    fn no_section_returns_whole_settings() {
+        assert_eq!(configuration_section(&settings(), None), settings());
+        assert_eq!(configuration_section(&settings(), Some("")), settings());
+    }
+
+    #[test]
+    fn top_level_section() {
+        assert_eq!(
+            configuration_section(&settings(), Some("gopls")),
+            json!({ "gofumpt": true })
+        );
+    }
+
+    #[test]
+    fn dotted_section_walks_nested_objects() {
+        assert_eq!(
+            configuration_section(&settings(), Some("typescript.preferences.quotePreference")),
+            json!("single")
+        );
+    }
+
+    #[test]
+    fn missing_section_is_null() {
+        assert_eq!(
+            configuration_section(&settings(), Some("typescript.format")),
+            Value::Null
+        );
+        assert_eq!(
+            configuration_section(&Value::Null, Some("rust-analyzer")),
+            Value::Null
+        );
+    }
+}

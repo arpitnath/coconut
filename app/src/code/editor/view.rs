@@ -1,16 +1,23 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 // Adding this file level gate as some of the code around editability is not used in WASM yet.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use ai::diff_validation::DiffDelta;
+use code_types::DiffDelta;
 use lazy_static::lazy_static;
 use num_traits::SaturatingSub;
 use pathfinder_geometry::vector::vec2f;
 use settings::Setting as _;
 use string_offset::CharOffset;
+
+use crate::code::editor::code_actions::{self, CodeActionsMenu, CodeActionsRequest};
+use crate::code::editor::completion::{self, CompletionMenu, CompletionRequest, RequestId};
+use crate::code::editor::signature_help::{self, SignatureHelpRequest, SignatureHelpState};
 use vec1::{Vec1, vec1};
 use vim::vim::{Direction, InsertPosition, VimMode, VimModel, VimState, VimSubscriber};
 use warp_core::platform::SessionPlatform;
@@ -18,17 +25,19 @@ use warp_editor::content::buffer::{
     Buffer, BufferEditAction, EditOrigin, InitialBufferState, ToBufferCharOffset as _,
     ToBufferPoint,
 };
+use warp_editor::content::edit::PreciseDelta;
 use warp_editor::content::text::IndentUnit;
 use warp_editor::content::version::BufferVersion;
 use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
 use warp_editor::multiline::AnyMultilineString;
 use warp_editor::render::element::lens_element::RichTextElementLens;
 use warp_editor::render::element::{
-    DisplayOptions, DisplayStateHandle, RichTextElement, VerticalExpansionBehavior,
+    CursorDisplayType as ElementCursorType, DisplayOptions, DisplayStateHandle, RichTextElement,
+    VerticalExpansionBehavior,
 };
 use warp_editor::render::model::{
     AutoScrollMode, BlockSpacing, CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES, Decoration,
-    ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
+    DecorationLayer, ExpansionType, LineCount, ParagraphStyles, RichTextStyles,
 };
 use warp_editor::search::{MATCH_FILL, SELECTED_MATCH_FILL, SearchEvent, Searcher};
 use warp_util::content_version::ContentVersion;
@@ -37,9 +46,9 @@ use warpui::elements::new_scrollable::{
     AxisConfiguration, DualAxisConfig, NewScrollableElement, ScrollableAppearance,
 };
 use warpui::elements::{
-    ChildAnchor, ChildView, Dismiss, Fill, Flex, Margin, MouseStateHandle, NewScrollable,
-    OffsetPositioning, Padding, ParentAnchor, ParentElement, ParentOffsetBounds, ScrollStateHandle,
-    Shrinkable, Stack,
+    Border, ChildAnchor, ChildView, ConstrainedBox, Container, Dismiss, Fill, Flex, Hoverable,
+    Margin, MouseStateHandle, NewScrollable, OffsetPositioning, Padding, ParentAnchor,
+    ParentElement, ParentOffsetBounds, ScrollStateHandle, Shrinkable, Stack,
 };
 use warpui::event::ModifiersState;
 use warpui::keymap::Keystroke;
@@ -48,7 +57,7 @@ use warpui::prelude::RectF;
 use warpui::text::point::Point;
 use warpui::units::Pixels;
 use warpui::{
-    AppContext, BlurContext, CursorInfo, Element, Entity, FocusContext, ModelHandle,
+    AppContext, BlurContext, CursorInfo, Element, Entity, EntityId, FocusContext, ModelHandle,
     SingletonEntity, View, ViewContext, ViewHandle, WeakViewHandle, WindowId,
 };
 
@@ -58,30 +67,39 @@ use crate::code::editor::comment_editor::{CommentEditor, CommentEditorEvent};
 use crate::code::editor::comments::PendingComment;
 use crate::code::editor::diff::DiffStatus;
 use crate::code::editor::element::{
-    AddAsContextButton, CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget,
-    GutterRange, InnerEditor, LineNumberConfig, RevertHunkButton,
+    CommentButton, EditorWrapper, EditorWrapperStateHandle, GutterHoverTarget, GutterRange,
+    InnerEditor, LineNumberConfig, RevertHunkButton,
 };
 use crate::code::editor::find::view::{CodeEditorFind as Find, Event as FindViewEvent};
 use crate::code::editor::goto_line::view::{Event as GoToLineEvent, GoToLineView};
+use crate::code::editor::indent_guides::IndentGuides;
 use crate::code::editor::line::EditorLineLocation;
+use crate::code::blame::BlameGutter;
+use crate::code::editor::line_marks::LineMarks;
 use crate::code::editor::model::{
-    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, StableEditorLine,
+    CodeEditorModel, CodeEditorModelEvent, HoverableLink, LineBound, SplitPane, StableEditorLine,
 };
 use crate::code::editor::nav_bar::{NavBar, NavBarBehavior, NavBarEvent};
+use crate::code::editor::rename::view::{Event as RenameEvent, RenameView};
 use crate::code::editor::scroll::{ScrollPosition, ScrollTrigger, ScrollWheelBehavior};
+use crate::code::editor::sticky_scroll::{MAX_STICKY_LINES, sticky_lines};
+use crate::code::editor::trailing_whitespace::TrailingWhitespace;
 use crate::code::{
     NoopCommentEditorProvider, NoopFindReferencesCardProvider, ShowCommentEditorProvider,
     ShowFindReferencesCardProvider,
 };
 use crate::code_review::comments::{CommentId, CommentOrigin};
+use crate::code_review::pr_entry::EntryTarget;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
-use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, FontSettings};
+use crate::settings::{
+    AppEditorSettings, CodeEditorLineNumberMode, CodeSettings, CursorDisplayType, FontSettings,
+};
 use crate::view_components::find::FindDirection;
 
 mod actions;
-pub(super) use actions::CodeEditorViewAction;
+pub use actions::CodeEditorViewAction;
 pub use actions::init;
 
 mod vim_handler;
@@ -95,10 +113,35 @@ lazy_static! {
     static ref CLOSING_SYMBOLS: HashSet<char> = AUTOCOMPLETE_SYMBOLS.values().cloned().collect();
 }
 
+/// Keymap context set while the completion menu is showing, so its keys win over editing.
+pub const COMPLETIONS_OPEN_KEYMAP_CONTEXT: &str = "CompletionsOpen";
+/// Keymap context set while the code actions menu is showing.
+pub const CODE_ACTIONS_OPEN_KEYMAP_CONTEXT: &str = "CodeActionsOpen";
+
 pub enum CodeEditorEvent {
     Focused,
+    /// The editor wants completion items; the owner answers through `show_completions`.
+    CompletionsRequested(CompletionRequest),
+    /// The completion menu opened, moved or closed; owners that draw it should repaint.
+    CompletionMenuChanged,
+    /// The editor wants signature help; the owner answers through `show_signature_help`.
+    SignatureHelpRequested(SignatureHelpRequest),
+    /// The signature help card appeared, changed or closed.
+    SignatureHelpChanged,
+    /// The editor wants the code actions at the cursor; the owner answers through
+    /// `show_code_actions`.
+    CodeActionsRequested(CodeActionsRequest),
+    CodeActionsMenuChanged,
+    /// The user picked a code action; the owner applies its workspace edit.
+    CodeActionChosen(lsp_types::CodeAction),
+    /// The user confirmed a new name for the symbol at `offset`; the owner asks the server.
+    RenameRequested {
+        offset: CharOffset,
+        new_name: String,
+    },
     ContentChanged {
         origin: EditOrigin,
+        deltas: Rc<[PreciseDelta]>,
     },
     /// Emitted when a unified diff computation completes.
     UnifiedDiffComputed,
@@ -113,13 +156,15 @@ pub enum CodeEditorEvent {
     EscapePressed,
     /// Emitted when diff decorations are updated (line highlights, removed lines, etc.)
     DiffUpdated,
-    /// Emitted when the plus icon is clicked to add diff hunk context
-    DiffHunkContextAdded {
-        #[allow(dead_code)]
-        line_range: Range<LineCount>,
-    },
     /// Emitted when a diff hunk is reverted
     DiffReverted,
+    /// A change should go into the git index, or come back out of it when `unstage`. The ranges
+    /// are lines of the diff base and of the current content.
+    StagingRequested {
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+    },
     /// Emitted when the inline comment editor is opened.
     CommentEditorOpened,
     HiddenSectionExpanded,
@@ -154,6 +199,13 @@ pub enum CodeEditorEvent {
     VimShowHover,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineMarksKey {
+    version: BufferVersion,
+    indent_guides: bool,
+    trailing_whitespace: bool,
+}
+
 /// Store all states related to displaying the editor content.
 #[derive(Default)]
 struct DisplayHandles {
@@ -161,6 +213,9 @@ struct DisplayHandles {
     horizontal_scroll_state: ScrollStateHandle,
     display_state: DisplayStateHandle,
     wrapper_state_handle: EditorWrapperStateHandle,
+    /// Rebuilt only when the buffer or the marks' settings change.
+    line_marks: RefCell<Option<(LineMarksKey, Arc<LineMarks>)>>,
+    sticky_line_mouse_states: [MouseStateHandle; MAX_STICKY_LINES],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,8 +229,6 @@ struct CodeEditorViewDisplayOptions {
     horizontal_scrollbar_appearance: ScrollableAppearance,
     vertical_scrollbar_appearance: ScrollableAppearance,
     show_nav_bar: bool,
-    /// The add as context button, or `None` if it is not currently visible.
-    diff_hunk_as_context: Option<AddAsContextButton>,
     /// The revert diff button, or `None` if it is not currently visible.
     revert_diff_hunk: Option<RevertHunkButton>,
     /// The add comment button, or `None` if it is not currently visible.
@@ -185,7 +238,6 @@ struct CodeEditorViewDisplayOptions {
     // Provides a starting line number for markdown code blocks.
     starting_line_number: Option<usize>,
     gutter_hover_target: GutterHoverTarget,
-    line_height_override: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,7 +264,6 @@ impl SavedComment {
 #[derive(Debug)]
 pub struct CodeEditorRenderOptions {
     vertical_expansion_behavior: VerticalExpansionBehavior,
-    line_height_override: Option<f32>,
     lazy_layout: bool,
     show_comment_editor_provider: Box<dyn ShowCommentEditorProvider>,
     show_find_references_provider: Box<dyn ShowFindReferencesCardProvider>,
@@ -222,7 +273,6 @@ impl CodeEditorRenderOptions {
     pub fn new(vertical_expansion_behavior: VerticalExpansionBehavior) -> Self {
         Self {
             vertical_expansion_behavior,
-            line_height_override: None,
             lazy_layout: false,
             show_comment_editor_provider: Box::new(NoopCommentEditorProvider),
             show_find_references_provider: Box::new(NoopFindReferencesCardProvider),
@@ -231,11 +281,6 @@ impl CodeEditorRenderOptions {
 
     pub fn lazy_layout(mut self) -> Self {
         self.lazy_layout = true;
-        self
-    }
-
-    pub fn line_height_override(mut self, line_height: f32) -> Self {
-        self.line_height_override = Some(line_height);
         self
     }
 
@@ -261,6 +306,8 @@ pub struct CodeEditorView {
     pub searcher: ModelHandle<Searcher>,
     find_bar: Option<ViewHandle<Find>>,
     goto_line_dialog: ViewHandle<GoToLineView>,
+    rename_dialog: ViewHandle<RenameView>,
+    rename_offset: Option<CharOffset>,
     nav_bar: ViewHandle<NavBar>,
     display_states: DisplayHandles,
     is_selecting: bool,
@@ -272,6 +319,7 @@ pub struct CodeEditorView {
     // Track the most recent Vim search direction to determine how to cycle (n/N) thereafter.
     last_search_direction: Direction,
     active_comment_editor: ViewHandle<CommentEditor>,
+    entry_target: Option<ViewHandle<EntryTarget>>,
     /// TODO: maybe turn into a map for fast UUID or range lookup
     comment_locations: Vec<SavedComment>,
     /// Save position of the comment button rendered within this code editor view.
@@ -282,7 +330,15 @@ pub struct CodeEditorView {
     show_find_references_provider: Box<dyn ShowFindReferencesCardProvider>,
     /// The offset where find references card is anchored (if showing).
     find_references_anchor_offset: Option<CharOffset>,
+    /// The blame column down the gutter, when it is on.
+    blame_gutter: Option<Arc<BlameGutter>>,
     window_id: WindowId,
+    completion: CompletionMenu,
+    /// The character just typed, consumed by the next content change to decide whether to ask
+    /// for completions.
+    last_typed_char: Option<char>,
+    signature_help: SignatureHelpState,
+    code_actions: CodeActionsMenu,
 }
 
 impl CodeEditorView {
@@ -300,7 +356,6 @@ impl CodeEditorView {
         let initial_styles = code_text_styles(
             appearance_handle.as_ref(ctx),
             font_settings_handle.as_ref(ctx),
-            render_options.line_height_override,
         );
         ctx.subscribe_to_model(&appearance_handle, |me, _, _, ctx| {
             me.handle_appearance_or_font_change(ctx);
@@ -310,6 +365,10 @@ impl CodeEditorView {
         });
         let app_editor_settings_handle = AppEditorSettings::handle(ctx);
         ctx.subscribe_to_model(&app_editor_settings_handle, |_, _, _, ctx| {
+            ctx.notify();
+        });
+        // Indent guides, whitespace marks and sticky scroll read these when drawing.
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |_, _, _, ctx| {
             ctx.notify();
         });
 
@@ -343,6 +402,10 @@ impl CodeEditorView {
         let goto_line_dialog = ctx.add_typed_action_view(GoToLineView::new);
         ctx.subscribe_to_view(&goto_line_dialog, |me, _, event, ctx| {
             me.handle_goto_line_event(event, ctx);
+        });
+        let rename_dialog = ctx.add_typed_action_view(RenameView::new);
+        ctx.subscribe_to_view(&rename_dialog, |me, _, event, ctx| {
+            me.handle_rename_event(event, ctx);
         });
 
         let nav_bar = ctx.add_typed_action_view(|ctx| NavBar::new(model.clone(), ctx));
@@ -383,10 +446,16 @@ impl CodeEditorView {
             searcher,
             find_bar: Some(find_bar),
             goto_line_dialog,
+            rename_dialog,
+            rename_offset: None,
             model,
             display_states: Default::default(),
             is_selecting: false,
             self_handle: ctx.handle(),
+            completion: CompletionMenu::default(),
+            last_typed_char: None,
+            signature_help: SignatureHelpState::default(),
+            code_actions: CodeActionsMenu::default(),
             nav_bar,
             comment_locations: Vec::new(),
             display_options: CodeEditorViewDisplayOptions {
@@ -396,7 +465,6 @@ impl CodeEditorView {
                 show_line_numbers: true,
                 starting_line_number: None,
                 show_nav_bar: true,
-                diff_hunk_as_context: Default::default(),
                 revert_diff_hunk: Default::default(),
                 comment_button: Default::default(),
                 // By default expand diff indicators on hover.
@@ -414,13 +482,13 @@ impl CodeEditorView {
                     false,
                 ),
                 gutter_hover_target: GutterHoverTarget::GutterElement,
-                line_height_override: render_options.line_height_override,
             },
             pending_scroll: None,
             supports_vim_mode,
             vim_model,
             last_search_direction: Direction::Forward,
             active_comment_editor: comment_editor,
+            entry_target: None,
             comment_save_position_id: format!("code_editor_comment_{}", ctx.view_id()),
             show_comment_editor_provider: render_options.show_comment_editor_provider,
             find_references_save_position_id: format!(
@@ -429,7 +497,15 @@ impl CodeEditorView {
             ),
             show_find_references_provider: render_options.show_find_references_provider,
             find_references_anchor_offset: None,
+            blame_gutter: None,
             window_id: ctx.window_id(),
+        }
+    }
+
+    pub fn set_blame_gutter(&mut self, blame: Option<Arc<BlameGutter>>, ctx: &mut ViewContext<Self>) {
+        if self.blame_gutter != blame {
+            self.blame_gutter = blame;
+            ctx.notify();
         }
     }
 
@@ -449,27 +525,33 @@ impl CodeEditorView {
         self.window_id
     }
 
-    pub fn set_add_diff_hunk_as_context_button(
-        &mut self,
-        enabled: bool,
-        ctx: &mut ViewContext<Self>,
-    ) {
-        self.display_options.diff_hunk_as_context = Some(AddAsContextButton::new(enabled));
-        ctx.notify();
-    }
-
-    /// Enables the add context button (plus icon) in diff hunks. Only enable this for code review views.
-    pub fn with_add_context_button(mut self) -> Self {
-        self.display_options.diff_hunk_as_context =
-            Some(AddAsContextButton::new(true /* enabled */));
-        self
-    }
-
     /// Enables the "revert" button on diff hunks. Only enable this for code review views.
     pub fn with_revert_diff_hunk_button(mut self) -> Self {
         self.display_options.revert_diff_hunk =
             Some(RevertHunkButton::new(true /* is_enabled */));
         self
+    }
+
+    /// Hides the hunk "Revert" control while keeping the others.
+    pub fn hide_revert_diff_hunk_button(&mut self) {
+        self.display_options.revert_diff_hunk = Some(RevertHunkButton::new(false));
+    }
+
+    /// Gives new comment boxes a target row, and lets shift-click on another line's "+" stretch
+    /// the open box over a range.
+    pub fn set_entry_target(
+        &mut self,
+        target: ViewHandle<EntryTarget>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.active_comment_editor.update(ctx, |editor, ctx| {
+            editor.set_entry_target(target.clone(), ctx)
+        });
+        self.entry_target = Some(target);
+    }
+
+    pub fn comment_editor_id(&self) -> EntityId {
+        self.active_comment_editor.id()
     }
 
     /// Enables the "comment" button on diff hunks. Only enable this for code review views.
@@ -583,6 +665,13 @@ impl CodeEditorView {
         });
     }
 
+    /// Sets the file's staged content, so changes show whether they're staged after the next
+    /// diff.
+    pub fn set_index(&self, index: Option<&str>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_index(index, ctx));
+    }
+
     pub fn set_base(&self, base: &str, recompute_diff: bool, ctx: &mut ViewContext<Self>) {
         self.model
             .update(ctx, |model, ctx| model.set_base(base, recompute_diff, ctx));
@@ -622,7 +711,8 @@ impl CodeEditorView {
             None,
             Default::default(),
             Default::default(),
-            Default::default(),
+            Some(self.line_marks(ctx)),
+            None,
             vec![],
             false,
             self.display_options.gutter_hover_target,
@@ -649,6 +739,57 @@ impl CodeEditorView {
         });
         self.focus(ctx);
         ctx.notify();
+    }
+
+    /// Opens the rename prompt over the word at the cursor.
+    fn show_rename(&mut self, ctx: &mut ViewContext<Self>) {
+        let offset = self.cursor_head_offset(ctx);
+        let Some(range) = self.word_range_at_offset(offset, ctx) else {
+            return;
+        };
+        let current_name: String = (range.start.as_usize()..range.end.as_usize())
+            .filter_map(|index| {
+                self.model
+                    .as_ref(ctx)
+                    .content()
+                    .as_ref(ctx)
+                    .char_at(CharOffset::from(index))
+            })
+            .collect();
+        if current_name.is_empty() {
+            return;
+        }
+        self.close_completions(ctx);
+        self.close_signature_help(ctx);
+        self.close_code_actions(ctx);
+        self.rename_offset = Some(offset);
+        self.rename_dialog
+            .update(ctx, |dialog, ctx| dialog.open(&current_name, ctx));
+        ctx.focus(&self.rename_dialog);
+        ctx.notify();
+    }
+
+    fn close_rename_dialog(&mut self, ctx: &mut ViewContext<Self>) {
+        self.rename_offset = None;
+        self.rename_dialog
+            .update(ctx, |dialog, ctx| dialog.close(ctx));
+        self.focus(ctx);
+        ctx.notify();
+    }
+
+    fn handle_rename_event(&mut self, event: &RenameEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            RenameEvent::Close => self.close_rename_dialog(ctx),
+            RenameEvent::Confirm { new_name } => {
+                let new_name = new_name.trim().to_string();
+                if let Some(offset) = self.rename_offset
+                    && !new_name.is_empty()
+                {
+                    ctx.emit(CodeEditorEvent::RenameRequested { offset, new_name });
+                }
+                self.close_rename_dialog(ctx);
+            }
+        }
     }
 
     fn handle_goto_line_event(&mut self, event: &GoToLineEvent, ctx: &mut ViewContext<Self>) {
@@ -703,8 +844,28 @@ impl CodeEditorView {
     }
 
     fn escape(&mut self, ctx: &mut ViewContext<Self>) {
+        let completion_open = self.completion.is_open();
+        self.close_completions(ctx);
+        if completion_open {
+            return;
+        }
+        let signature_help_open = self.signature_help.shown().is_some();
+        self.close_signature_help(ctx);
+        if signature_help_open {
+            return;
+        }
+        let code_actions_open = self.code_actions.is_open();
+        self.close_code_actions(ctx);
+        if code_actions_open {
+            return;
+        }
+
         if self.goto_line_dialog.as_ref(ctx).is_open() {
             self.close_goto_line_dialog(ctx);
+            return;
+        }
+        if self.rename_dialog.as_ref(ctx).is_open() {
+            self.close_rename_dialog(ctx);
             return;
         }
 
@@ -732,7 +893,7 @@ impl CodeEditorView {
         };
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(search_decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, search_decorations, ctx);
             });
         });
 
@@ -814,7 +975,7 @@ impl CodeEditorView {
 
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Search, decorations, ctx);
             });
         });
     }
@@ -827,9 +988,31 @@ impl CodeEditorView {
     ) {
         self.model.update(ctx, |model, ctx| {
             model.render_state().update(ctx, |render, ctx| {
-                render.set_text_decorations(decorations, ctx);
+                render.set_text_decorations(DecorationLayer::Diagnostics, decorations, ctx);
             });
         });
+    }
+
+    /// The cursor's line, counted from zero, and a zero-width box at the end of its text. `None`
+    /// for the empty last line and for lines out of layout.
+    pub fn cursor_line_end(&self, app: &AppContext) -> Option<(usize, RectF)> {
+        let model = self.model.as_ref(app);
+        let head = model.selections(app).first().head;
+        let buffer = model.content().as_ref(app);
+        let point = head.to_buffer_point(buffer);
+        let line_len = buffer.line_len(point.row) as usize;
+        let end = head.as_usize() + line_len - (point.column as usize).min(line_len);
+        // The offset at `end` is the newline, which lays out on the next row; measure the last
+        // character of the line instead.
+        let (x, bounds) = if line_len > 0 {
+            let bounds = self.character_bounds_in_viewport(CharOffset::from(end - 1), app)?;
+            (bounds.max_x(), bounds)
+        } else {
+            let bounds = self.character_bounds_in_viewport(CharOffset::from(end), app)?;
+            (bounds.origin_x(), bounds)
+        };
+        let line = point.row.saturating_sub(1) as usize;
+        Some((line, RectF::new(vec2f(x, bounds.origin_y()), vec2f(0., bounds.height()))))
     }
 
     pub fn character_bounds_in_viewport(
@@ -846,7 +1029,7 @@ impl CodeEditorView {
         // CodeEditorView also includes a gutter (line numbers). We need to offset
         // the bounds by the gutter width when line numbers are shown.
         let gutter_offset = if self.display_options.show_line_numbers {
-            super::element::GUTTER_WIDTH
+            self.display_states.wrapper_state_handle.gutter_width()
         } else {
             0.0
         };
@@ -901,36 +1084,6 @@ impl CodeEditorView {
             model.set_visible_line_range(lines_to_unhide, ctx);
         });
         ctx.emit(CodeEditorEvent::HiddenSectionExpanded);
-    }
-
-    /// The number of collapsed hidden sections currently in this editor. Fully
-    /// expanding a section removes its range (count drops by one); a chunked
-    /// reveal only shrinks a range (count unchanged).
-    #[cfg(feature = "integration_tests")]
-    pub fn hidden_section_count_for_test(&self, ctx: &AppContext) -> usize {
-        self.model.as_ref(ctx).hidden_ranges(ctx).iter().count()
-    }
-
-    /// Fully expand the first hidden section the same way a bar double-click
-    /// does: resolve the section's full line range from its offset and expand
-    /// with [`ExpansionType::Both`]. Returns whether a section was expanded.
-    #[cfg(feature = "integration_tests")]
-    pub fn fully_expand_first_hidden_section_for_test(
-        &mut self,
-        ctx: &mut ViewContext<Self>,
-    ) -> bool {
-        let Some(line_range) = self
-            .model
-            .as_ref(ctx)
-            .render_state()
-            .as_ref(ctx)
-            .content()
-            .first_hidden_section_line_range()
-        else {
-            return false;
-        };
-        self.expand_hidden_section(line_range, &ExpansionType::Both, ctx);
-        true
     }
 
     pub(crate) fn with_can_show_diff_ui(mut self, can_show_diff_ui: bool) -> Self {
@@ -989,11 +1142,7 @@ impl CodeEditorView {
 
         match event {
             FindViewEvent::CloseFindBar => {
-                // If vim mode is enabled and there is a selected search match, move the cursor
-                // to the start of that match before closing the find bar.
-                if self.vim_mode_enabled(ctx) {
-                    self.move_cursor_to_selected_match(ctx);
-                }
+                self.move_cursor_to_selected_match(ctx);
                 self.close_find_bar(true, ctx);
             }
             FindViewEvent::Update { query } => {
@@ -1244,9 +1393,12 @@ impl CodeEditorView {
                 text_color: theme.sub_text_color(theme.background()).into(),
                 highlight_text_color: theme.main_text_color(theme.background()).into(),
                 starting_line_number: self.display_options.starting_line_number,
+                max_line_number: self.display_options.starting_line_number.unwrap_or(1)
+                    + self.model.as_ref(ctx).line_count(ctx),
                 mode: *editor_settings.code_editor_line_number_mode.value(),
                 active_line_number: self.active_cursor_line_for_line_numbers(ctx),
                 active_cursor_is_visible: self.is_focused(ctx) && self.is_editable(ctx),
+                change_marks: self.model.as_ref(ctx).split_change_marks(ctx),
             })
         } else {
             None
@@ -1287,6 +1439,9 @@ impl CodeEditorView {
             CodeEditorModelEvent::SelectionChanged => {
                 self.reset_for_editing_change();
                 self.vim_maybe_enforce_cursor_line_cap(ctx);
+                self.close_completions_if_cursor_left(ctx);
+                self.close_signature_help_if_cursor_left(ctx);
+                self.close_code_actions(ctx);
                 ctx.emit(CodeEditorEvent::SelectionChanged);
                 if *AppEditorSettings::as_ref(ctx)
                     .code_editor_line_number_mode
@@ -1297,12 +1452,17 @@ impl CodeEditorView {
                     ctx.notify();
                 }
             }
-            CodeEditorModelEvent::ContentChanged { origin } => {
+            CodeEditorModelEvent::ContentChanged { origin, deltas } => {
+                let typed = self.last_typed_char.take();
                 if origin.from_user() {
                     self.reset_for_editing_change();
                     self.vim_maybe_enforce_cursor_line_cap(ctx);
+                    self.update_completions_after_edit(typed, ctx);
                 }
-                ctx.emit(CodeEditorEvent::ContentChanged { origin: *origin });
+                ctx.emit(CodeEditorEvent::ContentChanged {
+                    origin: *origin,
+                    deltas: deltas.clone(),
+                });
             }
             CodeEditorModelEvent::UnifiedDiffComputed(_) => {
                 ctx.emit(CodeEditorEvent::UnifiedDiffComputed);
@@ -1351,11 +1511,13 @@ impl CodeEditorView {
             return;
         }
 
+        // A clicked hunk is already on screen, so only scroll when nothing was clicked.
+        let clicked = line_range.is_some();
         let toggle_to_on = self
             .model
             .update(ctx, |model, ctx| model.toggle_diff_nav(line_range, ctx));
 
-        if toggle_to_on {
+        if toggle_to_on && !clicked {
             self.nav_bar.update(ctx, |nav_bar, ctx| {
                 nav_bar.autoscroll(ctx);
             });
@@ -1374,13 +1536,15 @@ impl CodeEditorView {
         });
     }
 
+    pub fn set_split_pane(&self, pane: Option<SplitPane>, ctx: &mut ViewContext<Self>) {
+        self.model
+            .update(ctx, |model, ctx| model.set_split_pane(pane, ctx));
+        ctx.notify();
+    }
+
     /// Handles [`Appearance`] changes by updating the render model.
     fn handle_appearance_or_font_change(&mut self, ctx: &mut ViewContext<Self>) {
-        let new_styles = code_text_styles(
-            Appearance::as_ref(ctx),
-            FontSettings::as_ref(ctx),
-            self.display_options.line_height_override,
-        );
+        let new_styles = code_text_styles(Appearance::as_ref(ctx), FontSettings::as_ref(ctx));
         self.model.update(ctx, move |model, ctx| {
             model.handle_appearance_or_font_change(new_styles, ctx);
         });
@@ -1407,6 +1571,103 @@ impl CodeEditorView {
     pub fn focus(&self, ctx: &mut ViewContext<Self>) {
         ctx.focus_self();
         ctx.emit(CodeEditorEvent::Focused);
+    }
+
+    /// The headers of the scopes the top of the viewport is inside, each clickable to jump to it.
+    /// Only editors that scroll themselves get one.
+    fn render_sticky_header(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        if !*CodeSettings::as_ref(app).sticky_scroll
+            || !matches!(
+                self.display_options.vertical_expansion_behavior,
+                VerticalExpansionBehavior::FillMaxHeight
+            )
+        {
+            return None;
+        }
+        let model = self.model.as_ref(app);
+        let render_state = model.render_state().as_ref(app);
+        let scroll_top = render_state.viewport().scroll_top().as_f32();
+        if scroll_top <= 0. {
+            return None;
+        }
+        let line_height = render_state.styles().base_line_height().as_f32();
+        let content = render_state.content();
+        let lines = sticky_lines(
+            |depth| {
+                content
+                    .block_at_height((scroll_top + depth as f32 * line_height) as f64)
+                    .map_or(usize::MAX, |block| block.start_line.as_usize())
+            },
+            |line| model.enclosing_scopes(line.saturating_add(1), app),
+        );
+        if lines.is_empty() {
+            return None;
+        }
+
+        let mut column = Flex::column();
+        for (line, mouse_state) in lines
+            .into_iter()
+            .zip(&self.display_states.sticky_line_mouse_states)
+        {
+            let line_number = LineCount::from(line);
+            let location = |line_number| EditorLineLocation::Current {
+                line_number,
+                line_range: line_number..line_number + LineCount::from(1),
+            };
+            let row = self.lens_for_line_range(
+                location(line_number)..location(line_number + LineCount::from(1)),
+                app,
+            );
+            // The lens would otherwise take the editor's fill-the-height sizing.
+            let row = ConstrainedBox::new(row).with_height(line_height).finish();
+            column.add_child(
+                Hoverable::new(mouse_state.clone(), move |_| row)
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(CodeEditorViewAction::RevealLine(line));
+                    })
+                    .finish(),
+            );
+        }
+        let theme = Appearance::as_ref(app).theme();
+        Some(
+            Container::new(column.finish())
+                .with_background(theme.background())
+                .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+    }
+
+    fn line_marks(&self, ctx: &AppContext) -> Arc<LineMarks> {
+        let settings = CodeSettings::as_ref(ctx);
+        let key = LineMarksKey {
+            version: self.buffer_version(ctx),
+            indent_guides: *settings.show_indent_guides,
+            trailing_whitespace: *settings.show_trailing_whitespace,
+        };
+        let mut cache = self.display_states.line_marks.borrow_mut();
+        if let Some((cached_key, marks)) = cache.as_ref()
+            && *cached_key == key
+        {
+            return marks.clone();
+        }
+
+        let unit_columns = match self.indent_unit(ctx) {
+            IndentUnit::Tab => TAB_SIZE.into(),
+            IndentUnit::Space(columns) => columns,
+        };
+        let text = self.model.as_ref(ctx).buffer().as_ref(ctx).text();
+        let text = text.as_str();
+        let marks = Arc::new(LineMarks {
+            indent_guides: key
+                .indent_guides
+                .then(|| IndentGuides::new(text, unit_columns, TAB_SIZE.into())),
+            trailing_whitespace: key
+                .trailing_whitespace
+                .then(|| TrailingWhitespace::new(text, TAB_SIZE.into())),
+        });
+        *cache = Some((key, marks.clone()));
+        marks
     }
 
     pub fn indent_unit(&self, ctx: &AppContext) -> IndentUnit {
@@ -1490,7 +1751,12 @@ impl CodeEditorView {
         });
     }
 
-    fn jump_to_line_column(&self, line: usize, column: Option<usize>, ctx: &mut ViewContext<Self>) {
+    pub(crate) fn jump_to_line_column(
+        &self,
+        line: usize,
+        column: Option<usize>,
+        ctx: &mut ViewContext<Self>,
+    ) {
         self.model.update(ctx, |model, ctx| {
             model.jump_to_line_column(line, column, ctx)
         })
@@ -1636,6 +1902,62 @@ impl CodeEditorView {
         self.model.as_ref(app).interaction_state() == InteractionState::Editable
     }
 
+    /// Moves the cursor to the next or previous change from the cursor, wrapping at the ends.
+    fn jump_to_change(&self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let Some(cursor) = self.active_cursor_line_for_line_numbers(ctx) else {
+            return;
+        };
+        let cursor = cursor.as_usize();
+        let model = self.model.as_ref(ctx);
+        let diff = model.diff().as_ref(ctx);
+        let starts: Vec<usize> = (0..diff.diff_hunk_count())
+            .filter_map(|index| diff.line_range_by_diff_hunk_index(index))
+            .map(|range| range.start)
+            .collect();
+        let target = if forward {
+            starts
+                .iter()
+                .find(|start| **start > cursor)
+                .or(starts.first())
+        } else {
+            starts
+                .iter()
+                .rev()
+                .find(|start| **start < cursor)
+                .or(starts.last())
+        };
+        if let Some(line) = target.copied() {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
+    }
+
+    pub(crate) fn diff_hunk_count(&self, app: &AppContext) -> usize {
+        self.model.as_ref(app).diff().as_ref(app).diff_hunk_count()
+    }
+
+    /// Moves the cursor to the first line of the change at `index`.
+    pub(crate) fn jump_to_diff_hunk(&self, index: usize, ctx: &mut ViewContext<Self>) {
+        let start = {
+            let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+            diff.line_range_by_diff_hunk_index(index)
+                .map(|range| range.start)
+        };
+        if let Some(line) = start {
+            self.model
+                .update(ctx, |model, ctx| model.jump_to_line_column(line + 1, None, ctx));
+        }
+    }
+
+    fn hunk_range_at_cursor(&self, ctx: &ViewContext<Self>) -> Option<Range<LineCount>> {
+        let cursor = self.active_cursor_line_for_line_numbers(ctx)?.as_usize();
+        let diff = self.model.as_ref(ctx).diff().as_ref(ctx);
+        (0..diff.diff_hunk_count())
+            .filter_map(|index| diff.line_range_by_diff_hunk_index(index))
+            .find(|range| range.start <= cursor && cursor < range.end.max(range.start + 1))
+            .map(|range| LineCount::from(range.start)..LineCount::from(range.end))
+    }
+
     pub fn navigate_next_diff_hunk(&self, ctx: &mut ViewContext<Self>) {
         self.nav_bar.update(ctx, |nav_bar, ctx| {
             nav_bar.navigate_down(ctx);
@@ -1710,11 +2032,14 @@ impl CodeEditorView {
         let buffer = self.model.as_ref(ctx).content().as_ref(ctx);
 
         let point = offset.to_buffer_point(buffer);
-        let line = point.row.saturating_sub(1);
+        let line_start = offset.saturating_sub(&CharOffset::from(point.column as usize));
+        let prefix: String = (line_start.as_usize()..offset.as_usize())
+            .filter_map(|index| buffer.char_at(CharOffset::from(index)))
+            .collect();
 
         lsp::types::Location {
-            line: line as usize,
-            column: point.column as usize,
+            line: point.row.saturating_sub(1) as usize,
+            column: lsp::encoding::utf16_len(&prefix),
         }
     }
 
@@ -1725,10 +2050,17 @@ impl CodeEditorView {
     ) -> CharOffset {
         let buffer = self.model.as_ref(ctx).content().as_ref(ctx);
 
-        let line = location.line + 1;
-        let column = location.column;
-        let point = Point::new(line as u32, column as u32);
-        point.to_buffer_char_offset(buffer)
+        let line_start = Point::new(location.line as u32 + 1, 0).to_buffer_char_offset(buffer);
+        let mut line_text = String::new();
+        let mut index = line_start.as_usize();
+        while let Some(ch) = buffer.char_at(CharOffset::from(index)) {
+            if ch == '\n' || ch == '\r' {
+                break;
+            }
+            line_text.push(ch);
+            index += 1;
+        }
+        line_start + CharOffset::from(lsp::encoding::chars_for_utf16(&line_text, location.column))
     }
 
     /// Returns the current cursor position as an LSP location.
@@ -1967,6 +2299,18 @@ impl CodeEditorView {
     pub fn selected_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
         // Query the buffer model directly to determine if we have a selection
         let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        let offsets = selection_model.selection_offsets();
+        let selection_offsets = offsets.first();
+        if selection_offsets.head == selection_offsets.tail {
+            return None;
+        }
+        self.selection_lines(app)
+    }
+
+    /// The 1-indexed lines the selection spans, which is the cursor's line when nothing is
+    /// selected. `None` with several selections.
+    pub fn selection_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
 
         if !selection_model.is_single_selection() {
             return None;
@@ -1974,9 +2318,6 @@ impl CodeEditorView {
 
         let offsets = selection_model.selection_offsets();
         let selection_offsets = offsets.first();
-        if selection_offsets.head == selection_offsets.tail {
-            return None;
-        }
 
         let buffer = self.model.as_ref(app).buffer().as_ref(app);
         let (start_offset, end_offset) = (
@@ -1986,6 +2327,22 @@ impl CodeEditorView {
         let start_line = start_offset.to_buffer_point(buffer).row;
         let end_line = end_offset.to_buffer_point(buffer).row;
         Some((start_line, end_line))
+    }
+
+    /// The single selection's offsets, start before end.
+    pub fn selected_range(&self, app: &AppContext) -> Option<std::ops::Range<CharOffset>> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        if !selection_model.is_single_selection() {
+            return None;
+        }
+        let offsets = selection_model.selection_offsets();
+        let offsets = offsets.first();
+        (offsets.head != offsets.tail)
+            .then(|| offsets.head.min(offsets.tail)..offsets.head.max(offsets.tail))
+    }
+
+    pub fn go_to_line(&self, line: usize, ctx: &mut ViewContext<Self>) {
+        self.jump_to_line_column(line, None, ctx);
     }
 
     /// If vim keybindings are enabled, return the [`VimMode`]. Otherwise, return None.
@@ -2109,10 +2466,377 @@ impl CodeEditorView {
                 }
             }
 
+            self.last_typed_char = (typed.chars().count() == 1)
+                .then(|| typed.chars().next())
+                .flatten();
             self.model.update(ctx, |model, ctx| {
                 model.user_insert(typed, ctx);
             });
         }
+    }
+
+    pub fn code_actions(&self) -> &CodeActionsMenu {
+        &self.code_actions
+    }
+
+    fn request_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+        let cursor = self.cursor_head_offset(ctx);
+        let request = self.code_actions.begin_request(cursor);
+        ctx.emit(CodeEditorEvent::CodeActionsRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_code_actions(
+        &mut self,
+        request: &CodeActionsRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let request = self.code_actions.begin_request(request.cursor);
+        ctx.emit(CodeEditorEvent::CodeActionsRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_signature_help(
+        &mut self,
+        request: &SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let request = self
+            .signature_help
+            .begin_request(request.cursor, request.trigger_character.clone());
+        ctx.emit(CodeEditorEvent::SignatureHelpRequested(request));
+    }
+
+    /// Asks again as `request` did, under a new id, after the server that should answer restarted.
+    pub fn replay_completions(&mut self, request: &CompletionRequest, ctx: &mut ViewContext<Self>) {
+        self.request_completions(
+            request.anchor,
+            request.cursor,
+            request.trigger_character.clone(),
+            ctx,
+        );
+    }
+
+    /// Delivers the server's answer to a code actions request this editor emitted.
+    pub fn show_code_actions(
+        &mut self,
+        id: code_actions::RequestId,
+        actions: Vec<lsp_types::CodeActionOrCommand>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.code_actions.receive(id, actions) {
+            ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    pub fn close_code_actions(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.code_actions.is_active() {
+            self.code_actions.close();
+            ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    pub fn accept_code_action_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.code_actions.select(row);
+        self.accept_code_action(ctx);
+    }
+
+    fn accept_code_action(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(action) = self.code_actions.selected_action().cloned() else {
+            return;
+        };
+        self.code_actions.close();
+        ctx.emit(CodeEditorEvent::CodeActionChosen(action));
+        ctx.emit(CodeEditorEvent::CodeActionsMenuChanged);
+        ctx.notify();
+    }
+
+    /// Applies server text edits to this buffer as one undoable step.
+    pub fn apply_lsp_text_edits(
+        &mut self,
+        edits: &[lsp_types::TextEdit],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let mut edits: Vec<(String, Range<CharOffset>)> = edits
+            .iter()
+            .map(|edit| {
+                (
+                    edit.new_text.clone(),
+                    self.lsp_range_to_offsets(edit.range, ctx),
+                )
+            })
+            .collect();
+        edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
+        if let Ok(edits) = Vec1::try_from_vec(edits) {
+            self.apply_edits(edits, ctx);
+        }
+    }
+
+    pub fn signature_help(&self) -> &SignatureHelpState {
+        &self.signature_help
+    }
+
+    pub fn set_signature_help_triggers(&mut self, triggers: Vec<String>) {
+        self.signature_help.set_triggers(triggers);
+    }
+
+    /// Delivers the server's answer to a signature help request this editor emitted.
+    pub fn show_signature_help(
+        &mut self,
+        id: signature_help::RequestId,
+        help: Option<lsp_types::SignatureHelp>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.signature_help.receive(id, help) {
+            ctx.emit(CodeEditorEvent::SignatureHelpChanged);
+            ctx.notify();
+        }
+    }
+
+    fn request_signature_help(
+        &mut self,
+        trigger_character: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let cursor = self.cursor_head_offset(ctx);
+        let request = self.signature_help.begin_request(cursor, trigger_character);
+        ctx.emit(CodeEditorEvent::SignatureHelpRequested(request));
+    }
+
+    /// A trigger character opens signature help; any other edit while it is showing asks again,
+    /// since the active parameter may have changed or the cursor may have left the call.
+    fn update_signature_help_after_edit(
+        &mut self,
+        typed: Option<char>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match typed {
+            Some(ch) if self.signature_help.is_trigger_char(ch) => {
+                self.request_signature_help(Some(ch.to_string()), ctx);
+            }
+            _ if self.signature_help.is_active() => self.request_signature_help(None, ctx),
+            _ => {}
+        }
+    }
+
+    pub fn close_signature_help(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.signature_help.is_active() {
+            self.signature_help.close();
+            ctx.emit(CodeEditorEvent::SignatureHelpChanged);
+            ctx.notify();
+        }
+    }
+
+    /// Moving the cursor to another line, or before the position the help was fetched for, closes
+    /// it; movement within the call is answered by the next edit's re-request.
+    fn close_signature_help_if_cursor_left(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some((_, anchor)) = self.signature_help.shown() else {
+            return;
+        };
+        let cursor = self.cursor_head_offset(ctx);
+        let moved_line = self.offset_to_lsp_position(cursor, ctx).line
+            != self.offset_to_lsp_position(anchor, ctx).line;
+        if cursor < anchor || moved_line {
+            self.close_signature_help(ctx);
+        }
+    }
+
+    pub fn completion_menu(&self) -> &CompletionMenu {
+        &self.completion
+    }
+
+    pub fn set_completion_triggers(&mut self, triggers: Vec<String>) {
+        self.completion.set_triggers(triggers);
+    }
+
+    /// Delivers the server's answer to a request this editor emitted. A complete answer with no
+    /// match closes the menu; typing on will ask again.
+    pub fn show_completions(
+        &mut self,
+        id: RequestId,
+        items: Vec<lsp_types::CompletionItem>,
+        is_incomplete: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.completion.receive(id, items, is_incomplete) {
+            return;
+        }
+        if self.completion.match_count() == 0 {
+            self.completion.close();
+        }
+        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+        ctx.notify();
+    }
+
+    /// Delivers a `completionItem/resolve` answer for the item `key` names.
+    pub fn merge_resolved_completion(
+        &mut self,
+        key: completion::ResolveKey,
+        resolved: Option<lsp_types::CompletionItem>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.completion.merge_resolved(key, resolved) {
+            ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    fn text_between(&self, range: Range<CharOffset>, ctx: &AppContext) -> String {
+        (range.start.as_usize()..range.end.as_usize())
+            .filter_map(|offset| self.char_at(CharOffset::from(offset), ctx))
+            .collect()
+    }
+
+    /// Start of the identifier that ends at `cursor`.
+    fn word_start_before(&self, cursor: CharOffset, ctx: &AppContext) -> CharOffset {
+        let mut start = cursor.as_usize();
+        while start > 0
+            && self
+                .char_at(CharOffset::from(start - 1), ctx)
+                .is_some_and(CompletionMenu::is_word_char)
+        {
+            start -= 1;
+        }
+        CharOffset::from(start)
+    }
+
+    fn request_completions(
+        &mut self,
+        anchor: CharOffset,
+        cursor: CharOffset,
+        trigger_character: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let query = self.text_between(anchor..cursor, ctx);
+        let request = self
+            .completion
+            .begin_request(anchor, cursor, query, trigger_character);
+        ctx.emit(CodeEditorEvent::CompletionsRequested(request));
+    }
+
+    /// After a user edit: keep an active menu in step with the text, or ask for completions when
+    /// the typed character warrants it.
+    fn update_completions_after_edit(&mut self, typed: Option<char>, ctx: &mut ViewContext<Self>) {
+        self.close_code_actions(ctx);
+        self.update_signature_help_after_edit(typed, ctx);
+        let cursor = self.cursor_head_offset(ctx);
+        if let Some(anchor) = self.completion.anchor() {
+            let query = (cursor >= anchor).then(|| self.text_between(anchor..cursor, ctx));
+            match query {
+                Some(query) if query.chars().all(CompletionMenu::is_word_char) => {
+                    let requery = self.completion.update_query(query);
+                    if requery {
+                        self.request_completions(anchor, cursor, None, ctx);
+                    }
+                    let exhausted = !requery
+                        && self.completion.is_loaded()
+                        && self.completion.match_count() == 0;
+                    if !exhausted {
+                        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+                        ctx.notify();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.close_completions(ctx);
+        }
+
+        let Some(ch) = typed else {
+            return;
+        };
+        if CompletionMenu::is_word_char(ch) {
+            let anchor = self.word_start_before(cursor, ctx);
+            self.request_completions(anchor, cursor, None, ctx);
+        } else if self.completion.is_trigger_char(ch) {
+            self.request_completions(cursor, cursor, Some(ch.to_string()), ctx);
+        }
+    }
+
+    pub fn close_completions(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.completion.is_active() {
+            self.completion.close();
+            ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+            ctx.notify();
+        }
+    }
+
+    /// Mouse clicks and cursor keys that leave the word being completed close the menu. One
+    /// position past the query is allowed, since a typed character moves the cursor before the
+    /// content change is processed.
+    fn close_completions_if_cursor_left(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(anchor) = self.completion.anchor() else {
+            return;
+        };
+        let cursor = self.cursor_head_offset(ctx).as_usize();
+        let end = anchor.as_usize() + self.completion.query().chars().count() + 1;
+        if cursor < anchor.as_usize() || cursor > end {
+            self.close_completions(ctx);
+        }
+    }
+
+    fn lsp_range_to_offsets(&self, range: lsp_types::Range, ctx: &AppContext) -> Range<CharOffset> {
+        let location = |position: lsp_types::Position| lsp::types::Location {
+            line: position.line as usize,
+            column: position.character as usize,
+        };
+        self.lsp_location_to_offset(&location(range.start), ctx)
+            ..self.lsp_location_to_offset(&location(range.end), ctx)
+    }
+
+    pub fn accept_completion_row(&mut self, row: usize, ctx: &mut ViewContext<Self>) {
+        self.completion.select(row);
+        self.accept_completion(ctx);
+    }
+
+    /// Inserts the selected item, applying any additional edits (such as imports) in the same
+    /// undoable step, and leaves the cursor after the inserted text.
+    fn accept_completion(&mut self, ctx: &mut ViewContext<Self>) {
+        let (Some(item), Some(anchor)) = (
+            self.completion.selected_item().cloned(),
+            self.completion.anchor(),
+        ) else {
+            return;
+        };
+        self.completion.close();
+
+        let cursor = self.cursor_head_offset(ctx);
+        let text = completion::insertion_text(&item);
+        // The server's range was computed when the request was sent; the prefix typed since then
+        // is part of what the item replaces, so the range always reaches the cursor.
+        let range = match completion::edit_range(&item) {
+            Some(range) => {
+                let range = self.lsp_range_to_offsets(range, ctx);
+                range.start.min(anchor)..range.end.max(cursor)
+            }
+            None => anchor..cursor,
+        };
+        let mut edits: Vec<(String, Range<CharOffset>)> = item
+            .additional_text_edits
+            .iter()
+            .flatten()
+            .map(|edit| {
+                (
+                    edit.new_text.clone(),
+                    self.lsp_range_to_offsets(edit.range, ctx),
+                )
+            })
+            .collect();
+        let cursor_after = completion::cursor_after_insertion(range.start, &text, &edits);
+        edits.push((text, range));
+        edits.sort_by(|a, b| b.1.start.cmp(&a.1.start));
+        if let Ok(edits) = Vec1::try_from_vec(edits) {
+            self.apply_edits(edits, ctx);
+        }
+        self.model.update(ctx, |model, ctx| {
+            model.selection().update(ctx, |selection_model, ctx| {
+                selection_model.set_cursor(cursor_after, ctx);
+            });
+        });
+        ctx.emit(CodeEditorEvent::CompletionMenuChanged);
+        ctx.notify();
     }
 
     pub fn undo(&mut self, ctx: &mut ViewContext<Self>) {
@@ -2171,6 +2895,9 @@ impl CodeEditorView {
             return;
         }
 
+        if let Some(target) = &self.entry_target {
+            target.update(ctx, |target, ctx| target.detach(ctx));
+        }
         self.active_comment_editor
             .update(ctx, |comment_editor, ctx| {
                 comment_editor.reopen_saved_comment(
@@ -2206,12 +2933,19 @@ impl View for CodeEditorView {
         let editable = self.is_editable(app);
 
         let focused = self.is_focused(app);
-        let blink_cursors = AppEditorSettings::as_ref(app).cursor_blink_enabled();
+        let editor_settings = AppEditorSettings::as_ref(app);
+        let blink_cursors = editor_settings.cursor_blink_enabled();
+        let cursor_type = match *editor_settings.cursor_display_type {
+            CursorDisplayType::Bar => ElementCursorType::Bar,
+            CursorDisplayType::Block => ElementCursorType::Block,
+            CursorDisplayType::Underline => ElementCursorType::Underline,
+        };
 
         let display_options = DisplayOptions {
             debug_bounds: false,
             focused,
             blink_cursors,
+            cursor_type,
             vertical_expansion_behavior: self.display_options.vertical_expansion_behavior,
             editable,
             ..Default::default()
@@ -2290,9 +3024,10 @@ impl View for CodeEditorView {
             } else {
                 None
             },
-            self.display_options.diff_hunk_as_context,
             self.display_options.revert_diff_hunk,
             self.display_options.comment_button,
+            Some(self.line_marks(app)),
+            self.blame_gutter.clone(),
             self.comment_locations.clone(),
             self.display_options.expand_diff_indicator_width_on_hover,
             self.display_options.gutter_hover_target,
@@ -2309,6 +3044,9 @@ impl View for CodeEditorView {
         // Check if there's an open comment in the model and set the comment box
         if let PendingComment::Open { line, .. } = pending_comment {
             code_editor.set_comment_box(line.clone(), app);
+        }
+        if self.entry_target.is_some() {
+            code_editor.extend_comment_ranges();
         }
 
         // Set find references anchor if there's an active request
@@ -2359,6 +3097,17 @@ impl View for CodeEditorView {
         let mut stack = Stack::new()
             .with_constrain_absolute_children()
             .with_child(col.finish());
+        if let Some(sticky_header) = self.render_sticky_header(app) {
+            stack.add_positioned_child(
+                sticky_header,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 0.),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
         if let Some(find_bar) = &self.find_bar
             && find_bar.as_ref(app).is_open()
         {
@@ -2366,6 +3115,14 @@ impl View for CodeEditorView {
         }
         if self.goto_line_dialog.as_ref(app).is_open() {
             let dialog = Dismiss::new(ChildView::new(&self.goto_line_dialog).finish())
+                .on_dismiss(|ctx, _app| {
+                    ctx.dispatch_typed_action(CodeEditorViewAction::Escape);
+                })
+                .finish();
+            stack.add_overlay_child(dialog);
+        }
+        if self.rename_dialog.as_ref(app).is_open() {
+            let dialog = Dismiss::new(ChildView::new(&self.rename_dialog).finish())
                 .on_dismiss(|ctx, _app| {
                     ctx.dispatch_typed_action(CodeEditorViewAction::Escape);
                 })
@@ -2414,6 +3171,9 @@ impl View for CodeEditorView {
         if focus_ctx.is_self_focused() && self.goto_line_dialog.as_ref(ctx).is_open() {
             ctx.focus(&self.goto_line_dialog);
         }
+        if focus_ctx.is_self_focused() && self.rename_dialog.as_ref(ctx).is_open() {
+            ctx.focus(&self.rename_dialog);
+        }
     }
 
     fn active_cursor_position(&self, ctx: &ViewContext<Self>) -> Option<CursorInfo> {
@@ -2455,25 +3215,33 @@ impl View for CodeEditorView {
         if self.find_bar.is_some() {
             context.set.insert("FindBarAvailable");
         }
+        if self.completion.is_open() {
+            context.set.insert(COMPLETIONS_OPEN_KEYMAP_CONTEXT);
+        }
+        if self.code_actions.is_open() {
+            context.set.insert(CODE_ACTIONS_OPEN_KEYMAP_CONTEXT);
+        }
         context
     }
 }
 
-pub fn code_text_styles(
-    appearance: &Appearance,
-    font_settings: &FontSettings,
-    line_height_override: Option<f32>,
-) -> RichTextStyles {
+/// Columns a tab takes in code editors.
+const TAB_SIZE: u8 = 4;
+
+/// Zed's default ("comfortable") line height, used by every code editor.
+pub const CODE_EDITOR_LINE_HEIGHT_RATIO: f32 = 1.618;
+
+pub fn code_text_styles(appearance: &Appearance, font_settings: &FontSettings) -> RichTextStyles {
     let mut styling = rich_text_styles(appearance, font_settings);
     let theme = appearance.theme();
     styling.base_text = ParagraphStyles {
         font_size: appearance.monospace_font_size(),
-        line_height_ratio: line_height_override.unwrap_or(appearance.line_height_ratio()),
+        line_height_ratio: CODE_EDITOR_LINE_HEIGHT_RATIO,
         font_family: appearance.monospace_font_family(),
         font_weight: Default::default(),
         text_color: theme.main_text_color(theme.background()).into_solid(),
         baseline_ratio: 0.8,
-        fixed_width_tab_size: Some(4),
+        fixed_width_tab_size: Some(TAB_SIZE),
     };
     styling.block_spacings.text = BlockSpacing {
         margin: Margin::uniform(0.).with_left(1.),
@@ -2485,32 +3253,6 @@ pub fn code_text_styles(
     // URLs are not clickable in code editors, so we should not highlight them.
     styling.highlight_urls = false;
     styling
-}
-
-#[cfg(feature = "integration_tests")]
-impl CodeEditorView {
-    pub fn open_goto_line_for_test(&mut self, ctx: &mut ViewContext<Self>) {
-        self.show_goto_line(ctx);
-    }
-
-    pub fn goto_line_confirm_for_test(&mut self, input: &str, ctx: &mut ViewContext<Self>) {
-        self.show_goto_line(ctx);
-        let event = GoToLineEvent::Confirm {
-            input: input.to_string(),
-        };
-        self.handle_goto_line_event(&event, ctx);
-    }
-
-    pub fn displayed_line_number_for_test(
-        &self,
-        one_based_line_number: usize,
-        ctx: &AppContext,
-    ) -> Option<usize> {
-        let line_number_config = self.line_number_config(ctx)?;
-        let line_count = LineCount::from(one_based_line_number.checked_sub(1)?);
-
-        Some(line_number_config.display_line_number(line_count))
-    }
 }
 
 #[cfg(test)]

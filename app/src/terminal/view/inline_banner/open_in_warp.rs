@@ -18,7 +18,6 @@ use crate::util::openable_file_type::OpenableFileType;
 #[derive(Clone, Copy, Debug)]
 pub enum OpenInWarpBannerAction {
     OpenFile,
-    LearnMore,
     Close,
 }
 
@@ -27,7 +26,6 @@ pub struct OpenInWarpBannerState {
     pub target: OpenablePath,
     pub session: Arc<Session>,
     open_button_mouse_state: MouseStateHandle,
-    learn_more_button_mouse_state: MouseStateHandle,
     close_button_mouse_state: MouseStateHandle,
 }
 
@@ -38,7 +36,6 @@ impl OpenInWarpBannerState {
             target: openable_path,
             session,
             open_button_mouse_state: Default::default(),
-            learn_more_button_mouse_state: Default::default(),
             close_button_mouse_state: Default::default(),
         }
     }
@@ -48,7 +45,7 @@ impl OpenInWarpBannerState {
 fn file_title_text(openable_path: &OpenablePath) -> String {
     match openable_path.file_type {
         OpenableFileType::Markdown => {
-            "Did you know that Warp can directly display Markdown files?".to_string()
+            "Did you know that Coconut can directly display Markdown files?".to_string()
         }
         OpenableFileType::Code | OpenableFileType::Text => {
             cfg_if::cfg_if! {
@@ -59,13 +56,13 @@ fn file_title_text(openable_path: &OpenablePath) -> String {
 
                     match language.as_ref().map(|language| language.display_name()) {
                         Some(display_name) => {
-                            format!("Did you know that Warp can directly edit {display_name} files?")
+                            format!("Did you know that Coconut can directly edit {display_name} files?")
                         }
-                        None => "Did you know that Warp can directly edit code?".to_string(),
+                        None => "Did you know that Coconut can directly edit code?".to_string(),
                     }
                 } else {
                     // The `languages` crate is not available on WASM, so use a fallback message.
-                    "Did you know that Warp can directly edit code?".to_string()
+                    "Did you know that Coconut can directly edit code?".to_string()
                 }
             }
         }
@@ -78,8 +75,8 @@ pub fn render_open_in_warp_banner(
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let button_text = match state.target.file_type {
-        OpenableFileType::Markdown => "View in Warp",
-        OpenableFileType::Code | OpenableFileType::Text => "Edit in Warp",
+        OpenableFileType::Markdown => "View in Coconut",
+        OpenableFileType::Code | OpenableFileType::Text => "Edit in Coconut",
     };
 
     let open_button = InlineBannerTextButton {
@@ -97,18 +94,6 @@ pub fn render_open_in_warp_banner(
         variant: InlineBannerTextButtonVariant::Primary,
     };
 
-    let learn_more_button = InlineBannerTextButton {
-        text: "Learn more".to_string(),
-        text_color: appearance.theme().active_ui_text_color().into_solid(),
-        button_state: InlineBannerButtonState {
-            on_click_event: TerminalAction::OpenInWarpBanner(OpenInWarpBannerAction::LearnMore),
-            mouse_state_handle: state.learn_more_button_mouse_state.clone(),
-        },
-        font: Default::default(),
-        position_id: None,
-        variant: InlineBannerTextButtonVariant::Secondary,
-    };
-
     let close_button = InlineBannerCloseButton(InlineBannerButtonState {
         on_click_event: TerminalAction::OpenInWarpBanner(OpenInWarpBannerAction::Close),
         mouse_state_handle: state.close_button_mouse_state.clone(),
@@ -121,7 +106,7 @@ pub fn render_open_in_warp_banner(
         appearance,
         InlineBannerContent {
             title,
-            buttons: vec![open_button, learn_more_button],
+            buttons: vec![open_button],
             close_button: Some(close_button),
             ..Default::default()
         },

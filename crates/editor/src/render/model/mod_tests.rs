@@ -22,7 +22,8 @@ use super::{
     HiddenBlockConfig, ImageBlockConfig, LaidOutTable, ParagraphBlock, RenderState,
     TableBlockConfig, TableStyle, table_offset_map,
 };
-use crate::content::edit::ParsedUrl;
+use crate::content::buffer::{StyledBufferBlock, StyledTextBlock};
+use crate::content::edit::{EditDelta, ParsedUrl};
 use crate::content::text::{
     BufferBlockStyle, CodeBlockType, FormattedTable, FormattedTextFragment, table_cell_offset_maps,
 };
@@ -2123,4 +2124,57 @@ mod char_cell_scroll {
         state.clamp_scroll_offset(CharOffset::from(6), 1, &[]);
         assert_eq!(state.scroll_offset(), 0);
     }
+}
+
+#[test]
+fn text_decoration_layers_are_independent() {
+    use super::{Decoration, DecorationLayer, RenderDecoration};
+
+    let mut decorations = RenderDecoration::default();
+    let underline = Decoration::new(CharOffset::from(1), CharOffset::from(4));
+    let highlights = vec![
+        Decoration::new(CharOffset::from(6), CharOffset::from(9)),
+        Decoration::new(CharOffset::from(2), CharOffset::from(3)),
+    ];
+
+    assert!(decorations.set_text(DecorationLayer::Diagnostics, vec![underline]));
+    assert!(decorations.set_text(DecorationLayer::Search, highlights));
+    assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
+    let search_ends: Vec<_> = decorations
+        .text(DecorationLayer::Search)
+        .iter()
+        .map(|d| d.end)
+        .collect();
+    assert_eq!(search_ends, vec![CharOffset::from(3), CharOffset::from(9)]);
+
+    assert!(decorations.set_text(DecorationLayer::Search, Vec::new()));
+    assert!(!decorations.set_text(DecorationLayer::Search, Vec::new()));
+    assert_eq!(decorations.text(DecorationLayer::Diagnostics), &[underline]);
+    let painted: Vec<usize> = decorations.text_layers().map(<[Decoration]>::len).collect();
+    assert_eq!(painted, vec![0, 0, 0, 1, 0]);
+}
+
+#[test]
+fn test_is_small_edit() {
+    let delta = |lines: usize| EditDelta {
+        new_lines: Arc::new(
+            (0..lines)
+                .map(|_| {
+                    StyledBufferBlock::Text(StyledTextBlock {
+                        block: Vec::new(),
+                        style: BufferBlockStyle::PlainText,
+                        content_length: CharOffset::from(1),
+                    })
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+
+    assert!(super::is_small_edit(&delta(0)));
+    assert!(super::is_small_edit(&delta(1)));
+    assert!(super::is_small_edit(&delta(super::SYNC_LAYOUT_MAX_LINES)));
+    assert!(!super::is_small_edit(&delta(
+        super::SYNC_LAYOUT_MAX_LINES + 1
+    )));
 }

@@ -23,7 +23,7 @@ use warpui::{
     ViewHandle, WeakViewHandle,
 };
 
-use crate::ai::agent::AgentReviewCommentBatch;
+use crate::code_review::diff_types::AgentReviewCommentBatch;
 use crate::appearance::{Appearance, AppearanceEvent};
 use crate::code::buffer_location::LocalOrRemotePath;
 use crate::code_review::code_review_header::HEADER_BUTTON_PADDING;
@@ -35,13 +35,11 @@ use crate::code_review::code_review_view::{
 };
 use crate::code_review::diff_state::DiffStateModel;
 use crate::code_review::telemetry_event::CodeReviewContextDestination;
-use crate::drive::panel::{MAX_SIDEBAR_WIDTH_RATIO, MIN_SIDEBAR_WIDTH};
 use crate::pane_group::pane::view::header::PANE_HEADER_HEIGHT;
 use crate::pane_group::pane::view::header::components::HEADER_EDGE_PADDING;
 use crate::pane_group::{
     Event as PaneGroupEvent, PaneGroup, WorkingDirectoriesEvent, WorkingDirectoriesModel,
 };
-use crate::settings::{AISettings, AISettingsChangedEvent};
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::terminal::input::MenuPositioning;
@@ -59,14 +57,13 @@ use crate::view_components::action_button::{NakedTheme, TooltipAlignment};
 use crate::view_components::{Dropdown, DropdownItem};
 use crate::workspace::WorkspaceAction;
 use crate::workspace::view::TOGGLE_RIGHT_PANEL_BINDING_NAME;
+use crate::workspace::view::left_panel::{MAX_SIDEBAR_WIDTH_RATIO, MIN_SIDEBAR_WIDTH};
 
 /// Describes which agent destination is available for sending review comments.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReviewDestination {
     /// No terminal is available to receive comments.
     None,
-    /// A Warp agent terminal is available (input box visible, not executing).
-    Warp,
     /// A CLI agent (e.g. Claude Code, Gemini) is running in a terminal.
     Cli(CLIAgent),
 }
@@ -86,9 +83,7 @@ enum ReviewTerminalUnavailableReason {
     NoSelectedRepo,
     SessionPathUnavailable,
     SessionOutsideSelectedRepo,
-    AIDisabled,
-    TerminalExecuting,
-    InputBoxNotVisible,
+    NoCliAgent,
 }
 
 impl ReviewTerminalUnavailableReason {
@@ -97,9 +92,7 @@ impl ReviewTerminalUnavailableReason {
             Self::NoSelectedRepo => "no repo is selected for code review",
             Self::SessionPathUnavailable => "session cwd is unavailable or not local",
             Self::SessionOutsideSelectedRepo => "session cwd is not inside selected repo",
-            Self::AIDisabled => "AI is disabled for Warp review destinations",
-            Self::TerminalExecuting => "terminal is currently executing a command",
-            Self::InputBoxNotVisible => "terminal input box is not visible",
+            Self::NoCliAgent => "no CLI agent is running in the terminal",
         }
     }
 }
@@ -135,9 +128,8 @@ impl ReviewActionTargetProvider for RightPanelReviewActionTargetProvider {
         let right_panel = self.right_panel.upgrade(app)?;
         right_panel.read(app, |panel, app| {
             let pane_group = panel.active_pane_group.as_ref()?;
-            let ai_enabled = AISettings::as_ref(app).is_any_ai_enabled(app);
             panel
-                .find_review_terminal(pane_group, repo_path, ai_enabled, app)
+                .find_review_terminal(pane_group, repo_path, app)
                 .or_else(|| {
                     // No terminal is available (e.g. all candidates are
                     // executing). Fall back to the focused terminal when it is
@@ -148,7 +140,6 @@ impl ReviewActionTargetProvider for RightPanelReviewActionTargetProvider {
                     let status = RightPanelView::review_terminal_status(
                         &focused,
                         Some(repo_path),
-                        ai_enabled,
                         app,
                     );
                     let in_repo = !status.unavailable_reasons.iter().any(|reason| {
@@ -434,7 +425,6 @@ pub struct RightPanelView {
     code_review_state: Option<CodeReviewState>,
     #[cfg(feature = "local_fs")]
     code_review_session_env: Option<CodeReviewSessionEnv>,
-    is_agent_management_view_open: bool,
     panel_position: super::PanelPosition,
 }
 
@@ -483,14 +473,6 @@ impl RightPanelView {
             me.recompute_terminal_availability(ctx);
         });
 
-        // Recompute terminal availability when AI is toggled on or off, so the
-        // send button and tooltip update immediately.
-        ctx.subscribe_to_model(&AISettings::handle(ctx), |me, _, event, ctx| {
-            if matches!(event, AISettingsChangedEvent::IsAnyAIEnabled { .. }) {
-                me.recompute_terminal_availability(ctx);
-            }
-        });
-
         let maximize_button = ctx.add_typed_action_view(|_| {
             ActionButton::new("", PaneHeaderTheme)
                 .with_icon(Icon::Maximize)
@@ -521,14 +503,8 @@ impl RightPanelView {
             code_review_state,
             #[cfg(feature = "local_fs")]
             code_review_session_env: None,
-            is_agent_management_view_open: false,
             panel_position: super::PanelPosition::Right,
         }
-    }
-
-    pub fn set_agent_management_view_open(&mut self, is_open: bool, ctx: &mut ViewContext<Self>) {
-        self.is_agent_management_view_open = is_open;
-        ctx.notify();
     }
 
     pub fn set_panel_position(
@@ -1312,8 +1288,7 @@ impl RightPanelView {
             return;
         };
 
-        let ai_enabled = AISettings::as_ref(ctx).is_any_ai_enabled(ctx);
-        let chosen = self.find_review_terminal(pane_group, repo_path, ai_enabled, ctx);
+        let chosen = self.find_review_terminal(pane_group, repo_path, ctx);
 
         let Some(terminal_view) = chosen else {
             log::warn!("No available terminal found for submitting review comments");
@@ -1335,24 +1310,10 @@ impl RightPanelView {
             .collect::<std::collections::HashSet<_>>()
             .len();
 
-        let active_cli_agent = terminal_view.read(ctx, |t, ctx| t.active_cli_agent(ctx));
-
-        let (result, destination) = if active_cli_agent.is_some() {
-            let r = terminal_view.update(ctx, |terminal, ctx| {
-                terminal.send_review_to_cli_agent_or_rich_input(&comments, ctx)
-            });
-            let dest = if terminal_view.read(ctx, |t, ctx| t.is_cli_agent_rich_input_open(ctx)) {
-                CodeReviewContextDestination::RichInput
-            } else {
-                CodeReviewContextDestination::Pty
-            };
-            (r, dest)
-        } else {
-            let r = terminal_view.update(ctx, |terminal, ctx| {
-                terminal.send_inline_review(comments, ctx)
-            });
-            (r, CodeReviewContextDestination::AgentReview)
-        };
+        let result = terminal_view.update(ctx, |terminal, ctx| {
+            terminal.send_review_to_cli_agent(&comments, ctx)
+        });
+        let destination = CodeReviewContextDestination::Pty;
 
         if let Err(err) = &result {
             report_error!(err);
@@ -1386,7 +1347,6 @@ impl RightPanelView {
     fn review_terminal_status(
         tv: &ViewHandle<TerminalView>,
         repo_path: Option<&LocalOrRemotePath>,
-        ai_enabled: bool,
         ctx: &AppContext,
     ) -> ReviewTerminalStatus {
         tv.read(ctx, |t, ctx| {
@@ -1424,15 +1384,7 @@ impl RightPanelView {
             }
 
             if active_cli_agent.is_none() {
-                if !ai_enabled {
-                    unavailable_reasons.push(ReviewTerminalUnavailableReason::AIDisabled);
-                }
-                if is_executing {
-                    unavailable_reasons.push(ReviewTerminalUnavailableReason::TerminalExecuting);
-                }
-                if !is_input_box_visible {
-                    unavailable_reasons.push(ReviewTerminalUnavailableReason::InputBoxNotVisible);
-                }
+                unavailable_reasons.push(ReviewTerminalUnavailableReason::NoCliAgent);
             }
 
             ReviewTerminalStatus {
@@ -1448,7 +1400,7 @@ impl RightPanelView {
 
     fn log_code_review_debug_state(debug_state: &CodeReviewCommentDebugState) {
         log::info!(
-            "Active code review view: repo_path={}, has_active_comment_model={}, review_destination={:?}, total_comments={}, sendable_comments={}, is_collapsed={}, is_outdated_section_collapsed={:?}, ai_available={}, ai_enabled={}, send_button_tooltip={}",
+            "Active code review view: repo_path={}, has_active_comment_model={}, review_destination={:?}, total_comments={}, sendable_comments={}, is_collapsed={}, is_outdated_section_collapsed={:?} send_button_tooltip={}",
             Self::format_optional_location(debug_state.repo_path.as_ref()),
             debug_state.has_active_comment_model,
             debug_state.comment_list.review_destination,
@@ -1456,15 +1408,12 @@ impl RightPanelView {
             debug_state.comment_list.sendable_comments,
             debug_state.comment_list.is_collapsed,
             debug_state.comment_list.is_outdated_section_collapsed,
-            debug_state.comment_list.ai_available,
-            debug_state.comment_list.ai_enabled,
             debug_state.comment_list.send_button_tooltip_text,
         );
     }
 
     pub fn log_review_comment_send_status_for_active_tab(&self, ctx: &AppContext) {
         let selected_repo_path = self.selected_repo_path().cloned();
-        let ai_enabled = AISettings::as_ref(ctx).is_any_ai_enabled(ctx);
         let code_review_debug_state =
             self.get_active_code_review_view(ctx)
                 .map(|code_review_view| {
@@ -1473,9 +1422,8 @@ impl RightPanelView {
 
         let Some(pane_group) = &self.active_pane_group else {
             log::info!(
-                "Review comment send status for active tab: no active pane group, selected_repo_path={}, ai_enabled={}",
+                "Review comment send status for active tab: no active pane group, selected_repo_path={}",
                 Self::format_optional_location(selected_repo_path.as_ref()),
-                ai_enabled,
             );
             if let Some(debug_state) = &code_review_debug_state {
                 Self::log_code_review_debug_state(debug_state);
@@ -1493,14 +1441,13 @@ impl RightPanelView {
                 .get_terminal_id_for_root_path(pane_group_id, repo_path)
         });
         let chosen_terminal_id = selected_repo_path.as_ref().and_then(|repo_path| {
-            self.find_review_terminal(pane_group, repo_path, ai_enabled, ctx)
+            self.find_review_terminal(pane_group, repo_path, ctx)
                 .map(|terminal_view| terminal_view.id())
         });
 
         log::info!(
-            "Review comment send status for active tab: pane_group_id={pane_group_id}, selected_repo_path={}, ai_enabled={}, focused_pane_id={focused_pane_id}, preferred_terminal_id={preferred_terminal_id:?}, chosen_terminal_id={chosen_terminal_id:?}, visible_pane_count={}",
+            "Review comment send status for active tab: pane_group_id={pane_group_id}, selected_repo_path={}, focused_pane_id={focused_pane_id}, preferred_terminal_id={preferred_terminal_id:?}, chosen_terminal_id={chosen_terminal_id:?}, visible_pane_count={}",
             Self::format_optional_location(selected_repo_path.as_ref()),
-            ai_enabled,
             visible_pane_ids.len(),
         );
 
@@ -1537,7 +1484,6 @@ impl RightPanelView {
             let terminal_status = Self::review_terminal_status(
                 &terminal_view,
                 selected_repo_path.as_ref(),
-                ai_enabled,
                 ctx,
             );
             let unavailable_reasons = if terminal_status.unavailable_reasons.is_empty() {
@@ -1569,20 +1515,14 @@ impl RightPanelView {
         }
     }
 
-    /// Returns whether a terminal is in the given repo and available to receive
-    /// review comments. A terminal is available if it is not executing a command
-    /// and has its input box visible, OR if it has an active CLI agent
-    /// (CLI agents are long-running commands that accept review input).
-    ///
-    /// When `ai_enabled` is `false`, only terminals with an active CLI agent are
-    /// considered available (non-CLI Warp terminals require AI to be on).
+    /// Returns whether a terminal is in the given repo and has an active CLI
+    /// agent to receive review comments.
     fn is_terminal_available_for_review(
         tv: &ViewHandle<TerminalView>,
         repo_path: &LocalOrRemotePath,
-        ai_enabled: bool,
         ctx: &AppContext,
     ) -> bool {
-        Self::review_terminal_status(tv, Some(repo_path), ai_enabled, ctx).is_available()
+        Self::review_terminal_status(tv, Some(repo_path), ctx).is_available()
     }
 
     /// Finds the best terminal to send review comments to.
@@ -1593,11 +1533,10 @@ impl RightPanelView {
         focused_terminal: Option<&ViewHandle<TerminalView>>,
         preferred_terminal_id: Option<EntityId>,
         repo_path: &LocalOrRemotePath,
-        ai_enabled: bool,
         ctx: &AppContext,
     ) -> Option<ViewHandle<TerminalView>> {
         let is_available = |tv: &ViewHandle<TerminalView>| {
-            Self::is_terminal_available_for_review(tv, repo_path, ai_enabled, ctx)
+            Self::is_terminal_available_for_review(tv, repo_path, ctx)
         };
 
         // Try the focused terminal first.
@@ -1626,7 +1565,6 @@ impl RightPanelView {
         &self,
         pane_group: &ViewHandle<PaneGroup>,
         repo_path: &LocalOrRemotePath,
-        ai_enabled: bool,
         ctx: &AppContext,
     ) -> Option<ViewHandle<TerminalView>> {
         let terminal_views = pane_group.read(ctx, |pg, ctx| pg.visible_terminal_views(ctx));
@@ -1642,7 +1580,6 @@ impl RightPanelView {
             focused_terminal.as_ref(),
             preferred_terminal_id,
             repo_path,
-            ai_enabled,
             ctx,
         )
     }
@@ -1670,16 +1607,10 @@ impl RightPanelView {
             return;
         };
 
-        let ai_enabled = AISettings::as_ref(ctx).is_any_ai_enabled(ctx);
         let destination = self
-            .find_review_terminal(pane_group, &repo_path, ai_enabled, ctx)
-            .map(|tv| {
-                tv.read(ctx, |t, ctx| {
-                    t.active_cli_agent(ctx)
-                        .map(ReviewDestination::Cli)
-                        .unwrap_or(ReviewDestination::Warp)
-                })
-            })
+            .find_review_terminal(pane_group, &repo_path, ctx)
+            .and_then(|tv| tv.read(ctx, |t, ctx| t.active_cli_agent(ctx)))
+            .map(ReviewDestination::Cli)
             .unwrap_or(ReviewDestination::None);
 
         code_review_view.update(ctx, |view, ctx| {

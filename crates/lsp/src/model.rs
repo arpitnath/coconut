@@ -3,6 +3,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::{Error, Result};
 use instant::Instant;
@@ -21,11 +22,12 @@ use warp_errors::report_error;
 #[cfg(not(target_arch = "wasm32"))]
 use warpui_core::SingletonEntity;
 use warpui_core::r#async::executor::Background;
+use warpui_core::r#async::{SpawnedFutureHandle, Timer};
 use warpui_core::{Entity, ModelContext};
 
 use crate::config::{LanguageId, lsp_uri_to_path};
+use crate::registry::ServerId;
 use crate::server_repo_watcher::LspRepoWatcher;
-use crate::supported_servers::LSPServerType;
 use crate::types::{
     DefinitionLocation, DocumentVersion, HoverResult, Location, ReferenceLocation,
     TextDocumentContentChangeEvent, TextEdit, WatchedFileChangeEvent,
@@ -35,6 +37,11 @@ use crate::{LspServerConfig, LspServerLogLevel, LspService};
 use crate::{LspServiceInitializationResult, spawn_lsp_service};
 
 static NEXT_LANGUAGE_SERVER_ID: AtomicUsize = AtomicUsize::new(0);
+
+const MAX_AUTO_RESTARTS: u32 = 3;
+/// Failed starts in a row after which a data-dir install is deleted and installed again.
+const REINSTALL_AFTER_FAILED_STARTS: u32 = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
 /// Unique identifier for a running language server instance.
 /// This is used to track which LSP server is associated with external files
@@ -106,6 +113,14 @@ pub struct LspServerModel {
     diagnostics_by_path: HashMap<PathBuf, DocumentDiagnostics>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) repo_watcher: LspRepoWatcher,
+    crash_count: u32,
+    last_crash: Option<Instant>,
+    pending_restart: Option<SpawnedFutureHandle>,
+    /// Starts in a row that failed before the server came up.
+    failed_starts: u32,
+    /// Set once an automatic reinstall ran; no further one happens until the server starts.
+    reinstall_attempted: bool,
+    reinstalling: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +166,64 @@ pub enum LspEvent {
     DiagnosticsUpdated { path: PathBuf },
 }
 
+/// A request kind a server may or may not advertise in its `ServerCapabilities`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LspCapability {
+    Completion,
+    Hover,
+    SignatureHelp,
+    Definition,
+    References,
+    Rename,
+    CodeAction,
+    Formatting,
+}
+
+fn advertises(capabilities: &lsp_types::ServerCapabilities, capability: LspCapability) -> bool {
+    use lsp_types::{CodeActionProviderCapability, HoverProviderCapability, OneOf};
+    fn one_of<T>(provider: &Option<OneOf<bool, T>>) -> bool {
+        match provider {
+            Some(OneOf::Left(enabled)) => *enabled,
+            Some(OneOf::Right(_)) => true,
+            None => false,
+        }
+    }
+    match capability {
+        LspCapability::Completion => capabilities.completion_provider.is_some(),
+        LspCapability::Hover => match &capabilities.hover_provider {
+            Some(HoverProviderCapability::Simple(enabled)) => *enabled,
+            Some(HoverProviderCapability::Options(_)) => true,
+            None => false,
+        },
+        LspCapability::SignatureHelp => capabilities.signature_help_provider.is_some(),
+        LspCapability::Definition => one_of(&capabilities.definition_provider),
+        LspCapability::References => one_of(&capabilities.references_provider),
+        LspCapability::Rename => one_of(&capabilities.rename_provider),
+        LspCapability::CodeAction => match &capabilities.code_action_provider {
+            Some(CodeActionProviderCapability::Simple(enabled)) => *enabled,
+            Some(CodeActionProviderCapability::Options(_)) => true,
+            None => false,
+        },
+        LspCapability::Formatting => one_of(&capabilities.document_formatting_provider),
+    }
+}
+
+/// Whether `failed_starts` failed starts in a row call for deleting and reinstalling the server.
+fn should_reinstall(failed_starts: u32, reinstall_attempted: bool) -> bool {
+    !reinstall_attempted && failed_starts >= REINSTALL_AFTER_FAILED_STARTS
+}
+
+/// Returns the consecutive crash count after a crash `since_last_crash` after the previous one,
+/// and the delay before the next automatic restart, or `None` once the limit is reached.
+fn next_crash(previous_count: u32, since_last_crash: Option<Duration>) -> (u32, Option<Duration>) {
+    let count = match since_last_crash {
+        Some(elapsed) if elapsed <= CRASH_WINDOW => previous_count + 1,
+        _ => 1,
+    };
+    let backoff = (count <= MAX_AUTO_RESTARTS).then(|| Duration::from_secs(1 << (count - 1)));
+    (count, backoff)
+}
+
 // Determines whether to accept an incoming diagnostic update based on version.
 //
 // An incoming version of None means the server is sending diagnostics not tied to a
@@ -179,6 +252,12 @@ impl LspServerModel {
             in_progress_tasks: HashMap::new(),
             diagnostics_by_path: HashMap::new(),
             repo_watcher: LspRepoWatcher::new(),
+            crash_count: 0,
+            last_crash: None,
+            pending_restart: None,
+            failed_starts: 0,
+            reinstall_attempted: false,
+            reinstalling: false,
         }
     }
 
@@ -192,12 +271,64 @@ impl LspServerModel {
         self.id
     }
 
-    pub fn server_type(&self) -> LSPServerType {
-        self.config.server_type()
+    pub fn server_type(&self) -> ServerId {
+        self.config.server_id()
     }
 
     pub fn server_name(&self) -> String {
         self.config.server_name()
+    }
+
+    /// The manifest's display name, such as "Pyright".
+    pub fn display_name(&self) -> String {
+        self.config.manifest_name().to_string()
+    }
+
+    /// Whether the running server advertises `capability` and its manifest allows it; false
+    /// until it is available.
+    pub fn supports(&self, capability: LspCapability) -> bool {
+        if capability == LspCapability::Formatting && !self.config.formatting_allowed() {
+            return false;
+        }
+        self.service().ok().is_some_and(|service| {
+            service
+                .server_capabilities()
+                .as_ref()
+                .is_some_and(|capabilities| advertises(capabilities, capability))
+        })
+    }
+
+    /// Whether the server's install is being deleted and installed again.
+    pub fn is_reinstalling(&self) -> bool {
+        self.reinstalling
+    }
+
+    /// The automatic restart waiting after a crash, as its attempt number.
+    pub fn pending_restart_attempt(&self) -> Option<u32> {
+        self.pending_restart.as_ref().map(|_| self.crash_count)
+    }
+
+    /// Short status: "restarting (n of 3)", "reinstalling", "failed: <reason>", or the state's
+    /// name.
+    pub fn status_text(&self) -> String {
+        if self.reinstalling {
+            return "reinstalling".to_string();
+        }
+        if let Some(attempt) = self.pending_restart_attempt() {
+            return format!("restarting ({attempt} of {MAX_AUTO_RESTARTS})");
+        }
+        match &self.server_state {
+            LspState::Failed { error } => format!("failed: {error}"),
+            LspState::Stopped { .. }
+            | LspState::Starting
+            | LspState::Stopping { .. }
+            | LspState::Available { .. } => self.server_state.name().to_string(),
+        }
+    }
+
+    /// Crashes in a row; zero until the server first crashes or after a manual restart.
+    pub fn crash_count(&self) -> u32 {
+        self.crash_count
     }
 
     pub fn state(&self) -> &LspState {
@@ -306,13 +437,19 @@ impl LspServerModel {
                                 me.repo_watcher.ensure(&me.config, ctx);
                             }
 
+                            me.failed_starts = 0;
+                            me.reinstall_attempted = false;
                             ctx.emit(LspEvent::Started);
                         }
                         Err(e) => {
                             report_error!(&e);
+                            me.failed_starts += 1;
                             let error = format!("{e:#}");
                             me.server_state = LspState::Failed { error };
                             ctx.emit(LspEvent::Failed(e));
+                            if should_reinstall(me.failed_starts, me.reinstall_attempted) {
+                                me.reinstall(false, ctx);
+                            }
                         }
                     },
                 );
@@ -361,6 +498,7 @@ impl LspServerModel {
     /// This should be called when the user explicitly wants to start the server.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn manual_start(&mut self, ctx: &mut ModelContext<Self>) -> Result<()> {
+        self.reset_crash_tracking();
         match &self.server_state {
             LspState::Stopped { .. } | LspState::Failed { .. } => {
                 // Clear the manually_stopped flag and start
@@ -402,6 +540,7 @@ impl LspServerModel {
     /// The server will emit `LspEvent::Stopped` followed by `LspEvent::Started` on success.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn restart(&mut self, ctx: &mut ModelContext<Self>) {
+        self.reset_crash_tracking();
         log::info!("Restarting LSP server: {}", self.config.server_name());
 
         match &self.server_state {
@@ -445,6 +584,94 @@ impl LspServerModel {
 
     #[cfg(target_arch = "wasm32")]
     pub fn restart(&mut self, _ctx: &mut ModelContext<Self>) {}
+
+    /// Deletes the data-dir install, installs the server again and starts it. Automatic
+    /// (`manual` false) only acts on a data-dir install and runs once until the server starts.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "local_fs"))]
+    pub fn reinstall(&mut self, manual: bool, ctx: &mut ModelContext<Self>) {
+        use crate::LanguageServerCandidate as _;
+
+        match &self.server_state {
+            LspState::Failed { .. } | LspState::Stopped { .. } => {}
+            LspState::Starting | LspState::Stopping { .. } | LspState::Available { .. } => {
+                log::debug!(
+                    "Unable to reinstall LSP server in state: {}",
+                    self.server_state.name()
+                );
+                return;
+            }
+        }
+        let name = self.server_name();
+        let previous_error = match &self.server_state {
+            LspState::Failed { error } => error.clone(),
+            _ => String::new(),
+        };
+        if manual {
+            self.reset_crash_tracking();
+            self.failed_starts = 0;
+        }
+        self.reinstall_attempted = true;
+        self.reinstalling = true;
+        self.server_state = LspState::Starting;
+        ctx.emit(LspEvent::Starting);
+        log::info!("Reinstalling LSP server {name}");
+
+        let (candidate, executor) = self.config.candidate();
+        ctx.spawn(
+            async move {
+                if !manual && candidate.install_state(&executor).await != crate::InstallState::DataDir
+                {
+                    return Ok(false);
+                }
+                candidate.remove_installation().await?;
+                let metadata = candidate.fetch_latest_server_metadata().await?;
+                candidate.install(metadata, &executor).await?;
+                Ok::<_, Error>(true)
+            },
+            move |me, result, ctx| {
+                me.reinstalling = false;
+                match result {
+                    Ok(true) => {
+                        log::info!("Reinstalled LSP server {name}; starting it");
+                        me.server_state = LspState::Stopped {
+                            manually_stopped: false,
+                        };
+                        if let Err(e) = me.start(ctx) {
+                            log::warn!("Failed to start reinstalled LSP server {name}: {e}");
+                        }
+                    }
+                    Ok(false) => {
+                        log::info!("LSP server {name} is not installed in the data directory; not reinstalling");
+                        me.server_state = LspState::Failed {
+                            error: previous_error.clone(),
+                        };
+                        ctx.emit(LspEvent::Failed(anyhow::anyhow!(previous_error)));
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to reinstall LSP server {name}: {e:#}");
+                        let error = format!("reinstall failed: {e:#}");
+                        me.server_state = LspState::Failed {
+                            error: error.clone(),
+                        };
+                        ctx.emit(LspEvent::Failed(anyhow::anyhow!(error)));
+                    }
+                }
+            },
+        );
+    }
+
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "local_fs")))]
+    pub fn reinstall(&mut self, _manual: bool, _ctx: &mut ModelContext<Self>) {}
+
+    /// Forgets past crashes and cancels any scheduled automatic restart.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn reset_crash_tracking(&mut self) {
+        self.crash_count = 0;
+        self.last_crash = None;
+        if let Some(pending) = self.pending_restart.take() {
+            pending.abort();
+        }
+    }
 
     /// Different from stop -- on terminate, we won't update the server state and emit events based on server response.
     fn terminate(&mut self) {
@@ -520,19 +747,23 @@ impl LspServerModel {
         Ok(async move { service.text_document().did_close(&path).await })
     }
 
+    pub fn did_save_document(
+        &self,
+        path: PathBuf,
+    ) -> Result<impl Future<Output = Result<()>> + use<>> {
+        let service = self.service()?;
+        Ok(async move { service.text_document().did_save(&path) })
+    }
+
     pub fn did_change_document(
         &self,
         path: PathBuf,
         version: DocumentVersion,
         deltas: Vec<TextDocumentContentChangeEvent>,
-    ) -> Result<impl Future<Output = Result<()>> + use<>> {
-        let service = self.service()?;
-        Ok(async move {
-            service
-                .text_document()
-                .did_change(&path, version.as_i32(), deltas)
-                .await
-        })
+    ) -> Result<()> {
+        self.service()?
+            .text_document()
+            .did_change(&path, version.as_i32(), deltas)
     }
 
     pub fn did_change_watched_files(&self, events: Vec<WatchedFileChangeEvent>) -> Result<()> {
@@ -577,9 +808,54 @@ impl LspServerModel {
                     Err(e) => log::warn!("Failed to parse PublishDiagnostics params: {e}"),
                 }
             }
+            crate::service::TRANSPORT_CLOSED_METHOD => self.handle_transport_closed(ctx),
             _ => {
                 log::warn!("Received unhandled notification {method}");
             }
+        }
+    }
+
+    /// The server's process exited or hung up. A stop we asked for is already on its way to
+    /// `Stopped`; anything else is a crash, shown as failed and restarted after a backoff until
+    /// too many crashes come in a row.
+    fn handle_transport_closed(&mut self, ctx: &mut ModelContext<Self>) {
+        if let LspState::Available { .. } = self.server_state {
+            let now = Instant::now();
+            let since_last_crash = self.last_crash.map(|last| now.duration_since(last));
+            let (count, backoff) = next_crash(self.crash_count, since_last_crash);
+            self.crash_count = count;
+            self.last_crash = Some(now);
+
+            let error = match backoff {
+                Some(delay) => {
+                    self.pending_restart = Some(ctx.spawn(
+                        async move {
+                            Timer::after(delay).await;
+                        },
+                        |me, _, ctx| {
+                            me.pending_restart = None;
+                            if let LspState::Failed { .. } = me.server_state {
+                                me.server_state = LspState::Stopped {
+                                    manually_stopped: false,
+                                };
+                                if let Err(e) = me.start(ctx) {
+                                    log::warn!("Failed to restart crashed LSP server: {e}");
+                                }
+                            }
+                        },
+                    ));
+                    format!(
+                        "The language server exited unexpectedly, restarting (attempt {count} of {MAX_AUTO_RESTARTS})"
+                    )
+                }
+                None => format!(
+                    "The language server crashed {count} times in a row; restart it manually"
+                ),
+            };
+            self.server_state = LspState::Failed {
+                error: error.clone(),
+            };
+            ctx.emit(LspEvent::Failed(anyhow::anyhow!(error)));
         }
     }
 
@@ -705,6 +981,137 @@ impl LspServerModel {
         Ok(async move { service.text_document().format(&path, options).await })
     }
 
+    /// Completion at `position`; `trigger_character` is the character just typed when it is one
+    /// the server asked to be triggered on.
+    pub fn completion(
+        &self,
+        path: PathBuf,
+        position: Location,
+        trigger_character: Option<String>,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::CompletionList>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let trigger_kind = if trigger_character.is_some() {
+                lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER
+            } else {
+                lsp_types::CompletionTriggerKind::INVOKED
+            };
+            let context = Some(lsp_types::CompletionContext {
+                trigger_kind,
+                trigger_character,
+            });
+            service
+                .text_document()
+                .completion(&path, position.into_lsp(), context)
+                .await
+        })
+    }
+
+    pub fn resolve_completion_item(
+        &self,
+        item: lsp_types::CompletionItem,
+    ) -> Result<impl Future<Output = Result<lsp_types::CompletionItem>> + use<>> {
+        let service = self.service()?;
+        Ok(async move { service.text_document().resolve_completion_item(item).await })
+    }
+
+    /// The server answers `completionItem/resolve`.
+    pub fn supports_completion_resolve(&self) -> bool {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                service
+                    .server_capabilities()
+                    .as_ref()?
+                    .completion_provider
+                    .as_ref()?
+                    .resolve_provider
+            })
+            .unwrap_or(false)
+    }
+
+    /// Code actions available at `position`, given the diagnostics there.
+    pub fn code_actions(
+        &self,
+        path: PathBuf,
+        position: Location,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CodeActionOrCommand>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let position = position.into_lsp();
+            let range = lsp_types::Range::new(position, position);
+            service
+                .text_document()
+                .code_actions(&path, range, diagnostics)
+                .await
+        })
+    }
+
+    /// Signature help at `position`. `trigger_character` is the character just typed when it is
+    /// one the server asked to be triggered on; `is_retrigger` when help was already showing.
+    pub fn signature_help(
+        &self,
+        path: PathBuf,
+        position: Location,
+        trigger_character: Option<String>,
+        is_retrigger: bool,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::SignatureHelp>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            let trigger_kind = match (&trigger_character, is_retrigger) {
+                (Some(_), _) => lsp_types::SignatureHelpTriggerKind::TRIGGER_CHARACTER,
+                (None, true) => lsp_types::SignatureHelpTriggerKind::CONTENT_CHANGE,
+                (None, false) => lsp_types::SignatureHelpTriggerKind::INVOKED,
+            };
+            let context = Some(lsp_types::SignatureHelpContext {
+                trigger_kind,
+                trigger_character,
+                is_retrigger,
+                active_signature_help: None,
+            });
+            service
+                .text_document()
+                .signature_help(&path, position.into_lsp(), context)
+                .await
+        })
+    }
+
+    /// Characters the server wants signature help requested on, such as `(` and `,`, plus the
+    /// ones that re-trigger it while showing. Empty until the server is available.
+    pub fn signature_help_trigger_characters(&self) -> Vec<String> {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                let provider = service
+                    .server_capabilities()
+                    .as_ref()?
+                    .signature_help_provider
+                    .as_ref()?;
+                let mut triggers = provider.trigger_characters.clone().unwrap_or_default();
+                triggers.extend(provider.retrigger_characters.clone().unwrap_or_default());
+                Some(triggers)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Characters the server wants completion requested on, beyond word characters. Empty until
+    /// the server is available.
+    pub fn completion_trigger_characters(&self) -> Vec<String> {
+        self.service()
+            .ok()
+            .and_then(|service| {
+                service
+                    .server_capabilities()
+                    .as_ref()?
+                    .completion_provider
+                    .as_ref()?
+                    .trigger_characters
+                    .clone()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn hover(
         &self,
         path: PathBuf,
@@ -723,6 +1130,21 @@ impl LspServerModel {
         Ok(self.diagnostics_by_path.get(path))
     }
 
+    pub fn rename(
+        &self,
+        path: PathBuf,
+        position: Location,
+        new_name: String,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::WorkspaceEdit>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            service
+                .text_document()
+                .rename(&path, position.into_lsp(), new_name)
+                .await
+        })
+    }
+
     pub fn find_references(
         &self,
         path: PathBuf,
@@ -736,6 +1158,74 @@ impl LspServerModel {
                 .await
         })
     }
+
+    /// `textDocument/documentSymbol` for `path`.
+    pub fn document_symbols(
+        &self,
+        path: PathBuf,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::DocumentSymbolResponse>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move { service.text_document().document_symbols(&path).await })
+    }
+
+    /// `workspace/symbol` for `query`.
+    pub fn workspace_symbols(
+        &self,
+        query: String,
+    ) -> Result<impl Future<Output = Result<Option<lsp_types::WorkspaceSymbolResponse>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move { service.text_document().workspace_symbols(query).await })
+    }
+
+    /// `textDocument/prepareCallHierarchy` at `position` in `path`.
+    pub fn prepare_call_hierarchy(
+        &self,
+        path: PathBuf,
+        position: Location,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyItem>>> + use<>> {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .prepare_call_hierarchy(&path, position.into_lsp())
+                .await?
+                .unwrap_or_default())
+        })
+    }
+
+    /// `callHierarchy/incomingCalls` for `item`.
+    pub fn incoming_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyIncomingCall>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .incoming_calls(item)
+                .await?
+                .unwrap_or_default())
+        })
+    }
+
+    /// `callHierarchy/outgoingCalls` for `item`.
+    pub fn outgoing_calls(
+        &self,
+        item: lsp_types::CallHierarchyItem,
+    ) -> Result<impl Future<Output = Result<Vec<lsp_types::CallHierarchyOutgoingCall>>> + use<>>
+    {
+        let service = self.service()?;
+        Ok(async move {
+            Ok(service
+                .text_document()
+                .outgoing_calls(item)
+                .await?
+                .unwrap_or_default())
+        })
+    }
 }
 
 impl Entity for LspServerModel {
@@ -747,3 +1237,7 @@ impl Drop for LspServerModel {
         self.terminate();
     }
 }
+
+#[cfg(test)]
+#[path = "model_tests.rs"]
+mod tests;

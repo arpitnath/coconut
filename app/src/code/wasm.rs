@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ai::diff_validation::DiffDelta;
+use code_types::DiffDelta;
 use warp_util::path::LineAndColumnArg;
 use warpui::elements::{DraggableState, Empty, MouseStateHandle};
 use warpui::{
@@ -244,7 +244,7 @@ impl BackingView for CodeView {
 
     fn render_header_content(
         &self,
-        _ctx: &HeaderRenderContext<'_>,
+        _ctx: &HeaderRenderContext,
         app: &AppContext,
     ) -> HeaderContent {
         HeaderContent::simple(self.pane_configuration.as_ref(app).title())

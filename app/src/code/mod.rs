@@ -11,23 +11,46 @@ use warpui::elements::DropTargetData;
 #[cfg(not(target_family = "wasm"))]
 pub mod find_references_view;
 #[cfg(not(target_family = "wasm"))]
+pub mod format_service;
+#[cfg(not(target_family = "wasm"))]
 pub mod language_server_extension;
+#[cfg(not(target_family = "wasm"))]
+pub mod lint_service;
 #[cfg_attr(not(target_family = "wasm"), path = "local_code_editor.rs")]
 #[cfg_attr(target_family = "wasm", path = "local_code_editor_wasm.rs")]
 pub mod local_code_editor;
+pub mod workspace_edit;
 #[cfg(not(target_family = "wasm"))]
 pub use local_code_editor::ShowFindReferencesCard;
 pub mod buffer_location;
+#[cfg(feature = "local_fs")]
+pub mod changes_view;
 pub mod diff_viewer;
 pub mod editor;
 pub mod editor_management;
+pub mod blame;
+pub mod blame_card;
+pub mod agent_touch;
+pub mod ask_agent;
+pub mod edit_log;
+pub mod session_names;
+#[cfg(not(target_family = "wasm"))]
+pub mod trail;
+pub mod git_base;
+pub mod git_stage;
 pub mod global_buffer_model;
-pub mod inline_diff;
 #[cfg(feature = "local_fs")]
 pub mod language_server_shutdown_manager;
+pub mod lsp_workspace;
+pub mod split_diff;
 #[cfg(not(target_family = "wasm"))]
 pub mod lsp_logs;
-pub mod lsp_telemetry;
+#[cfg(not(target_family = "wasm"))]
+pub mod multi_buffer;
+#[cfg(not(target_family = "wasm"))]
+pub mod outline_panel;
+#[cfg(not(target_family = "wasm"))]
+pub mod symbols;
 
 #[derive(Debug, thiserror::Error)]
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -131,8 +154,11 @@ pub mod view;
 pub fn init(app: &mut AppContext) {
     self::view::init(app);
     self::file_tree::init(app);
+    self::changes_view::init(app);
     #[cfg(not(target_family = "wasm"))]
     self::find_references_view::init(app);
+    #[cfg(not(target_family = "wasm"))]
+    self::multi_buffer::init(app);
 }
 
 /// The diff that results from editing a file.

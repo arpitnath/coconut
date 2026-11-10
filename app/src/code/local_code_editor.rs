@@ -3,6 +3,7 @@
 /// It also handles applying an optional diff to the file content that will be applied
 /// when the file is loaded.
 use std::{
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -10,12 +11,13 @@ use std::{
     time::Duration,
 };
 
-use ai::diff_validation::DiffType;
+use code_types::DiffType;
 use futures::stream::AbortHandle;
+use instant::Instant;
 use lsp::types::FileLocation;
 use lsp::{
-    LanguageId, LanguageServerId, LspEvent, LspManagerModel, LspManagerModelEvent, LspServerModel,
-    ReferenceLocation,
+    LanguageId, LanguageServerId, LspCapability, LspEvent, LspManagerModel, LspManagerModelEvent,
+    LspServerModel, ReferenceLocation,
 };
 use lsp_types::FormattingOptions;
 use markdown_parser::FormattedText;
@@ -24,8 +26,8 @@ use pathfinder_color::ColorU;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use remote_server::manager::RemoteServerManager;
+use settings::Setting as _;
 #[cfg(feature = "local_fs")]
-use repo_metadata::repositories::DetectedRepositories;
 use string_offset::CharOffset;
 use vec1::Vec1;
 use vim::vim::{MotionType, VimMode};
@@ -33,23 +35,27 @@ use warp_core::r#async::debounce;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::theme::Fill as ThemeFill;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::content::text::IndentUnit;
+use warp_editor::multiline::LF;
 use warp_editor::render::model::{Decoration, LineCount};
 use warp_util::content_version::ContentVersion;
 use warp_util::file::{FileId, FileLoadError, FileSaveError};
+use warp_util::file_type::is_markdown_file;
 #[cfg(feature = "local_fs")]
-use warp_util::local_or_remote_path::LocalOrRemotePath;
 use warp_util::path::to_relative_path;
 use warp_util::sync::Condition;
+use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildAnchor, ChildView, ClippedScrollStateHandle, ConstrainedBox, Container,
-    CornerRadius, CrossAxisAlignment, DropShadow, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    Anchored, AnchoredPlacement, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle,
+    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss, DropShadow, Flex,
+    FormattedTextElement, HighlightedHyperlink, Hoverable, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
-    Rect, Shrinkable, Stack, Text,
+    Rect, SavePosition, Shrinkable, Stack, Text,
 };
-use warpui::keymap::FixedBinding;
 use warpui::keymap::macros::*;
+use warpui::keymap::{EditableBinding, FixedBinding};
 use warpui::platform::SaveFilePickerConfiguration;
 use warpui::text::point::Point;
 use warpui::ui_components::button::ButtonVariant;
@@ -59,17 +65,43 @@ use warpui::{
     ViewHandle, WindowId,
 };
 
-use crate::ai::persisted_workspace::{PersistedWorkspace, PersistedWorkspaceEvent};
 use crate::code::buffer_location::LocalOrRemotePath as BufferFileLocation;
 use crate::code::editor::EditorReviewComment;
-use crate::code::editor::model::HoverableLink;
+use crate::code::editor::code_actions::CodeActionsRequest;
+use crate::code::editor::completion::{self, CompletionRequest};
+use crate::code::editor::model::{CodeEditorModel, HoverableLink};
+use crate::code::editor::signature_help::SignatureHelpRequest;
+use crate::code::editor::trailing_whitespace;
 use crate::code::footer::{CodeFooterView, CodeFooterViewEvent};
+use crate::code::format_service::{self, FileTools, FormatOutcome};
 use crate::code::global_buffer_model::{BufferState, GlobalBufferModel, GlobalBufferModelEvent};
+use crate::code::lint_service;
+use crate::code::lsp_workspace::{
+    LSPInstallationStatus, PersistedWorkspace, PersistedWorkspaceEvent,
+};
+use crate::code::multi_buffer::{MatchSpan, MultiBufferView};
+use crate::code::workspace_edit;
 use crate::code::{SaveOutcome, ShowFindReferencesCardProvider};
+use crate::code::editor_management::{CommitSha, DiffKind};
+use crate::editor::InteractionState;
+use crate::code::split_diff::{self, SplitDiffView};
+use crate::code::trail::TrailStore;
+use crate::code::ask_agent::{self, AskAgentView, Event as AskAgentEvent};
+use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage, session_names};
+use crate::code_review::pr_entry::live_sessions;
+use crate::terminal::CLIAgent;
+use crate::terminal::cli_agent_sessions::{
+    CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
+};
+use crate::view_components::DismissibleToast;
+use crate::workspace::ToastStack;
+use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
+use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
 use crate::menu::{Event, Menu, MenuItem, MenuItemFields};
 use crate::settings::{AISettings, CodeSettings};
 use crate::terminal::TerminalView;
+use warpui::fonts::{Properties, Weight};
 
 const DROP_SHADOW_COLOR: ColorU = ColorU {
     r: 0,
@@ -79,12 +111,30 @@ const DROP_SHADOW_COLOR: ColorU = ColorU {
 };
 
 const HOVER_DEBOUNCE_PERIOD: Duration = Duration::from_millis(500);
+/// How long the cursor rests before the inline blame comes back after typing.
+const BLAME_REST_PERIOD: Duration = Duration::from_millis(400);
 
 /// How long to wait after the user stops typing before triggering a debounced
 /// auto-save. Mirrors VS Code's default `files.autoSaveDelay` of 1000ms.
 const AUTO_SAVE_DEBOUNCE_PERIOD: Duration = Duration::from_millis(1000);
-
-use warp_core::send_telemetry_from_ctx;
+/// Typing pause before the project's linters run over the buffer.
+const LINT_DEBOUNCE_PERIOD: Duration = Duration::from_millis(600);
+const COMPLETION_MENU_WIDTH: f32 = 420.;
+const COMPLETION_MENU_MAX_HEIGHT: f32 = 260.;
+const COMPLETION_DOCS_WIDTH: f32 = 360.;
+const COMPLETION_DOCS_GAP: f32 = 4.;
+/// Space kept between an overlay and the editor's right edge.
+const OVERLAY_MARGIN: f32 = 8.;
+/// Fewest lines a shrunk overlay keeps when neither side of its anchor has room.
+const OVERLAY_MIN_LINES: f32 = 3.;
+/// Selection pause before the selected completion item is resolved.
+const COMPLETION_RESOLVE_DELAY: Duration = Duration::from_millis(80);
+const SIGNATURE_HELP_MAX_WIDTH: f32 = 560.;
+const SIGNATURE_HELP_MAX_HEIGHT: f32 = 120.;
+const CODE_ACTIONS_MENU_WIDTH: f32 = 420.;
+const CODE_ACTIONS_MENU_MAX_HEIGHT: f32 = 240.;
+/// Rows the code actions menu can draw; servers rarely offer more at one spot.
+const CODE_ACTION_ROWS: usize = 12;
 
 use super::ImmediateSaveError;
 use super::diff_viewer::DiffViewer;
@@ -92,7 +142,6 @@ use super::editor::scroll::{ScrollPosition, ScrollTrigger};
 use super::editor::view::{CodeEditorEvent, CodeEditorView};
 use super::find_references_view::{FindReferencesView, FindReferencesViewEvent};
 use super::language_server_extension::ProcessedDiagnostic;
-use super::lsp_telemetry::LspTelemetryEvent;
 
 type SaveCallback =
     Box<dyn FnOnce(SaveOutcome, &mut ViewContext<LocalCodeEditorView>) + Send + Sync + 'static>;
@@ -103,6 +152,27 @@ pub fn init(app: &mut AppContext) {
         LocalCodeEditorAction::InsertSelectedTextToInput,
         id!("LocalCodeEditorView") & !id!("IMEOpen"),
     )]);
+    app.register_editable_bindings([
+        EditableBinding::new(
+            "code_editor:ask_agent",
+            "Ask the agent about the selected lines",
+            LocalCodeEditorAction::AskAgent,
+        )
+        .with_context_predicate(id!("LocalCodeEditorView") & !id!("IMEOpen"))
+        .with_key_binding("cmdorctrl-shift-L"),
+        EditableBinding::new(
+            "code_editor:show_callers",
+            "Show callers",
+            LocalCodeEditorAction::ShowCallHierarchy { incoming: true },
+        )
+        .with_context_predicate(id!("LocalCodeEditorView")),
+        EditableBinding::new(
+            "code_editor:show_callees",
+            "Show callees",
+            LocalCodeEditorAction::ShowCallHierarchy { incoming: false },
+        )
+        .with_context_predicate(id!("LocalCodeEditorView")),
+    ]);
 }
 
 pub enum LocalCodeEditorEvent {
@@ -118,14 +188,30 @@ pub enum LocalCodeEditorEvent {
     FailedToSave {
         error: Arc<FileSaveError>,
     },
+    /// A project formatter could not run or rejected the file; the save still went ahead.
+    FormatFailed {
+        message: String,
+    },
+    /// A project linter could not run; findings from the others still show.
+    LintFailed {
+        message: String,
+    },
+    /// Part of a code action could not be applied here.
+    ActionNotApplied {
+        message: String,
+    },
     DiffAccepted,
     DiffRejected,
     /// Emitted when a user presses Escape in Vim Normal mode inside the embedded editor.
     VimMinimizeRequested,
+    /// Excerpts to show in the editor's results tab, such as a symbol's callers.
+    ShowResults(ViewHandle<MultiBufferView>),
     /// Emitted when a user edits the file.
     UserEdited,
     /// Emitted when the diff status changes (e.g., line counts update).
     DiffStatusUpdated,
+    /// The file a diff tab shows has no changes of that kind left.
+    GitDiffCleared,
     SelectionAddedAsContext {
         relative_file_path: String,
         /// 1-indexed line range of the selection: `[start, end]` both inclusive.
@@ -201,6 +287,19 @@ pub enum LocalCodeEditorAction {
         lsp_position: lsp::types::Location,
         anchor_offset: CharOffset,
     },
+    CompletionAcceptRow(usize),
+    CodeActionAcceptRow(usize),
+    /// Show the callers (`incoming`) or callees of the symbol at the cursor as excerpts.
+    ShowCallHierarchy {
+        incoming: bool,
+    },
+    /// Shows diff tabs side by side, or inline when `false`.
+    SetSideBySideDiff(bool),
+    /// Opens the blamed commit on the browser.
+    OpenBlameCommitUrl(String),
+    /// Opens the prompt that sends the selected lines and a question to an agent session.
+    AskAgent,
+    CloseAskAgent,
 }
 
 #[derive(Default)]
@@ -224,6 +323,15 @@ pub(super) enum HoverContentSegment {
 }
 
 /// State for the LSP hover tooltip.
+pub(super) struct HoverIntel {
+    pub(super) root: PathBuf,
+    pub(super) changed: Arc<HashSet<String>>,
+    pub(super) seq: u64,
+    pub(super) note: Option<String>,
+    pub(super) touched: Option<String>,
+    pub(super) touched_cache: std::collections::HashMap<(String, usize), String>,
+}
+
 pub(super) enum LspHoverState {
     None,
     Loading(Option<AbortHandle>),
@@ -266,8 +374,43 @@ impl LspHoverState {
     }
 }
 
-pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 400.;
-pub(super) const HOVER_TOOLTIP_MAX_HEIGHT: f32 = 100.;
+/// A request the editor sent to a language server, kept so it can be re-issued.
+#[derive(Clone)]
+pub(super) enum ReplayableRequest {
+    Completion(CompletionRequest),
+    SignatureHelp(SignatureHelpRequest),
+    Hover(CharOffset),
+    CodeActions(CodeActionsRequest),
+    Rename {
+        offset: CharOffset,
+        new_name: String,
+    },
+}
+
+impl ReplayableRequest {
+    fn kind(&self) -> lsp::RequestKind {
+        match self {
+            Self::Completion(_) => lsp::RequestKind::Completion,
+            Self::SignatureHelp(_) => lsp::RequestKind::SignatureHelp,
+            Self::Hover(_) => lsp::RequestKind::Hover,
+            Self::CodeActions(_) => lsp::RequestKind::CodeActions,
+            Self::Rename { .. } => lsp::RequestKind::Rename,
+        }
+    }
+}
+
+struct SentLspRequest {
+    request: ReplayableRequest,
+    buffer_version: usize,
+    sent_at: Instant,
+}
+
+/// Pause after a crashed server is back before its unanswered request is re-issued.
+const REPLAY_DELAY: Duration = Duration::from_millis(500);
+
+pub(super) const HOVER_TOOLTIP_MAX_WIDTH: f32 = 560.;
+pub(super) const HOVER_TOOLTIP_MAX_HEIGHT_FRACTION: f32 = 0.4;
+pub(super) const HOVER_TOOLTIP_FALLBACK_MAX_HEIGHT: f32 = 240.;
 
 pub struct LocalCodeEditorView {
     pub(super) editor: ViewHandle<CodeEditorView>,
@@ -276,6 +419,7 @@ pub struct LocalCodeEditorView {
     is_new_file: bool,
     diff_type: Option<DiffType>,
     selection_as_context_tooltip: Option<SelectionAsContextTooltip>,
+    pub(super) hover_intel: Option<HoverIntel>,
     /// A marker for when the backing file has first been loaded. This is used to prevent applying
     /// a diff before it can be properly calculated.
     file_loaded: Condition,
@@ -289,7 +433,14 @@ pub struct LocalCodeEditorView {
     conflict_banner_mouse_states: ConflictResolutionBannerMouseStates,
     /// Default directory to use for save dialogs when creating new files
     default_directory: Option<PathBuf>,
-    pub(super) lsp_server: Option<ModelHandle<LspServerModel>>,
+    /// Servers for the file's language, highest priority first.
+    pub(super) lsp_servers: Vec<ModelHandle<LspServerModel>>,
+    /// Each server's last unanswered request, re-issued once if it restarts after a crash.
+    sent_lsp_requests: HashMap<LanguageServerId, SentLspRequest>,
+    /// Kind of the latest request sent to any server.
+    latest_lsp_request: Option<lsp::RequestKind>,
+    /// Server that produced each completion item on show, by label, so resolve goes back to it.
+    completion_item_servers: HashMap<String, ModelHandle<LspServerModel>>,
     /// Footer for displaying LSP status. Only created for normal editing contexts, not for diff/review views.
     footer: Option<ViewHandle<CodeFooterView>>,
     /// Context menu for right-click actions.
@@ -314,8 +465,65 @@ pub struct LocalCodeEditorView {
     pub(super) processed_diagnostics: Vec<ProcessedDiagnostic>,
     /// Decorations for LSP diagnostics (errors and warnings).
     pub(super) diagnostic_decorations: Vec<Decoration>,
+    /// Findings from the project's linters, merged into `processed_diagnostics` on refresh.
+    pub(super) lint_diagnostics: Vec<ProcessedDiagnostic>,
+    lint_debounce_tx: async_channel::Sender<()>,
+    /// Last linter failure surfaced to the user, so a persistent failure toasts once.
+    lint_failure_shown: Option<String>,
+    /// The in-flight completion request, aborted when a newer one supersedes it.
+    completion_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    completion_row_mouse_states: Vec<MouseStateHandle>,
+    /// The pending resolve of the selected completion item, superseded by a newer selection.
+    completion_resolve: Option<(completion::ResolveKey, warpui::r#async::SpawnedFutureHandle)>,
+    /// The in-flight signature help request, aborted when a newer one supersedes it.
+    signature_help_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_actions_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    code_action_row_mouse_states: Vec<MouseStateHandle>,
     /// View for the find references feature.
     find_references_view: Option<ViewHandle<FindReferencesView>>,
+    /// Whether the diff base follows the file's committed version, set for plain editors.
+    git_gutter: bool,
+    /// Set for a diff tab, which shows every change against the base this names.
+    git_diff: Option<DiffKind>,
+    /// The file a commit diff tab shows, which has no buffer of its own to name it.
+    commit_diff_path: Option<PathBuf>,
+    /// The diff tab's side-by-side view, while it shows one in place of inline changes.
+    split_diff: Option<ViewHandle<SplitDiffView>>,
+    /// Which lines of a diff tab's file agent turns wrote, as of the last save.
+    agent_blame: Option<blame::FileBlame>,
+    /// Set when an agent session changed the file since its last commit.
+    agent_touch: Option<agent_touch::Touch>,
+    diff_layout_mouse_states: [MouseStateHandle; 2],
+    /// The committed text last set as the diff base.
+    git_base: Option<String>,
+    /// The staged text last given to the editor.
+    git_index: Option<String>,
+    ask_agent: ViewHandle<AskAgentView>,
+    /// The session the open ask prompt sends to, and the place it asks about.
+    ask_target: Option<(ask_agent::Target, String)>,
+    /// The session last asked, until it reports taking the prompt.
+    asked: Option<ask_agent::Target>,
+    /// The repo root and the file's path from it, once the file is known to be in a repo.
+    git_location: Option<(PathBuf, String)>,
+    git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// Status of the file's repository, held to refresh the base when `HEAD` moves.
+    git_repo_status: Option<ModelHandle<GitRepoStatusModel>>,
+    /// Blame of the file as last saved, reloaded whenever the git base is.
+    blame: Option<blame::FileBlame>,
+    blame_request: Option<warpui::r#async::SpawnedFutureHandle>,
+    /// The saved blame carried over to the buffer, and the buffer version it was carried to.
+    blame_lines: Arc<blame::LineAnnotations>,
+    blame_version: Option<BufferVersion>,
+    /// False while the user is typing, until the cursor has rested.
+    blame_resting: bool,
+    blame_rest_tx: async_channel::Sender<()>,
+    blame_text_mouse: MouseStateHandle,
+    blame_tip_mouse: MouseStateHandle,
+    /// GitHub web URL of the repo, for the commit link in the blame tip.
+    blame_remote: Option<String>,
+    /// Last scroll fraction seen while rendering; the inline blame hides until scrolling rests.
+    blame_scroll: std::cell::Cell<f32>,
+    blame_scrolling: std::cell::Cell<bool>,
 }
 
 impl LocalCodeEditorView {
@@ -339,12 +547,14 @@ impl LocalCodeEditorView {
             CodeEditorEvent::UnifiedDiffComputed => {
                 ctx.emit(LocalCodeEditorEvent::DiffAccepted);
             }
-            CodeEditorEvent::ContentChanged { origin, .. } => {
-                me.update_diff_hunk_gutter_buttons(ctx);
-
-                // Clear cached diagnostics/decorations on any content change. This is to avoid showing stale diagnostics while we are waiting for new diagnostics.
-                if !me.processed_diagnostics.is_empty() || !me.diagnostic_decorations.is_empty() {
-                    me.clear_diagnostics(ctx);
+            CodeEditorEvent::ContentChanged { origin, deltas } => {
+                if !me.processed_diagnostics.is_empty() || !me.lint_diagnostics.is_empty() {
+                    me.shift_diagnostics(deltas, ctx);
+                }
+                let _ = me.lint_debounce_tx.try_send(());
+                if me.blame.is_some() {
+                    me.blame_resting &= !origin.from_user();
+                    let _ = me.blame_rest_tx.try_send(());
                 }
 
                 if origin.from_user() {
@@ -363,6 +573,25 @@ impl LocalCodeEditorView {
                     }
                 }
             }
+            CodeEditorEvent::CompletionsRequested(request) => {
+                me.request_completions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CompletionMenuChanged => {
+                me.schedule_completion_resolve(ctx);
+                ctx.notify();
+            }
+            CodeEditorEvent::SignatureHelpRequested(request) => {
+                me.request_signature_help(request.clone(), ctx);
+            }
+            CodeEditorEvent::SignatureHelpChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionsRequested(request) => {
+                me.request_code_actions(request.clone(), ctx);
+            }
+            CodeEditorEvent::CodeActionsMenuChanged => ctx.notify(),
+            CodeEditorEvent::CodeActionChosen(action) => me.apply_code_action(action, ctx),
+            CodeEditorEvent::RenameRequested { offset, new_name } => {
+                me.request_rename(*offset, new_name.clone(), ctx)
+            }
             CodeEditorEvent::VimEscapeInNormalMode => {
                 if me.dismiss_lsp_overlays(ctx) {
                     ctx.notify();
@@ -378,7 +607,12 @@ impl LocalCodeEditorView {
             CodeEditorEvent::DiffUpdated => {
                 ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
             }
-            CodeEditorEvent::SelectionEnd => {
+            CodeEditorEvent::StagingRequested {
+                base_range,
+                current_range,
+                unstage,
+            } => me.stage_change(base_range.clone(), current_range.clone(), *unstage, ctx),
+            CodeEditorEvent::SelectionEnd | CodeEditorEvent::SelectionChanged => {
                 ctx.notify();
             }
             CodeEditorEvent::MouseHovered {
@@ -489,6 +723,14 @@ impl LocalCodeEditorView {
 
         let is_new_file = matches!(diff_type, Some(DiffType::Create { .. }));
 
+        let ask_agent = ctx.add_typed_action_view(AskAgentView::new);
+        ctx.subscribe_to_view(&ask_agent, |me, _, event, ctx| {
+            me.handle_ask_agent_event(event, ctx);
+        });
+        ctx.subscribe_to_model(&CLIAgentSessionsModel::handle(ctx), |me, _, event, ctx| {
+            me.confirm_asked_agent(event, ctx);
+        });
+
         // Set up debounce for hover requests
         let (hover_debounce_tx, hover_debounce_rx) = async_channel::unbounded();
         ctx.spawn_stream_local(
@@ -502,6 +744,37 @@ impl LocalCodeEditorView {
         ctx.spawn_stream_local(
             debounce(AUTO_SAVE_DEBOUNCE_PERIOD, auto_save_debounce_rx),
             |me, (), ctx| me.auto_save_after_delay(ctx),
+            |_, _| {},
+        );
+
+        let (blame_rest_tx, blame_rest_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(BLAME_REST_PERIOD, blame_rest_rx),
+            |me, (), ctx| {
+                me.blame_resting = true;
+                me.blame_scrolling.set(false);
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+            |_, _| {},
+        );
+
+        if ctx.has_singleton_model::<edit_log::EditNotifier>() {
+            ctx.subscribe_to_model(&edit_log::EditNotifier::handle(ctx), |me, _, event, ctx| {
+                let Some((repo_root, path)) = me.git_location.clone() else {
+                    return;
+                };
+                if event.paths.iter().any(|touched| touched.starts_with(&repo_root)) {
+                    me.refresh_blame(repo_root, path, ctx);
+                }
+            });
+        }
+
+        // Re-lint after a typing pause.
+        let (lint_debounce_tx, lint_debounce_rx) = async_channel::unbounded();
+        ctx.spawn_stream_local(
+            debounce(LINT_DEBOUNCE_PERIOD, lint_debounce_rx),
+            |me, (), ctx| me.run_lint(ctx),
             |_, _| {},
         );
 
@@ -520,12 +793,16 @@ impl LocalCodeEditorView {
             enable_diff_nav_by_default,
             file_loaded: Condition::new(),
             selection_as_context_tooltip: None,
+            hover_intel: None,
             was_edited: false,
             base_content_version: None,
             has_remote_conflict: false,
             conflict_banner_mouse_states: Default::default(),
             default_directory: None,
-            lsp_server: None,
+            lsp_servers: Vec::new(),
+            sent_lsp_requests: HashMap::new(),
+            latest_lsp_request: None,
+            completion_item_servers: HashMap::new(),
             footer: None,
             context_menu,
             context_menu_state: Default::default(),
@@ -536,7 +813,46 @@ impl LocalCodeEditorView {
             pending_scroll_on_load: None,
             processed_diagnostics: Vec::new(),
             diagnostic_decorations: Vec::new(),
+            lint_diagnostics: Vec::new(),
+            lint_debounce_tx,
+            lint_failure_shown: None,
+            completion_request: None,
+            completion_resolve: None,
+            signature_help_request: None,
+            code_actions_request: None,
+            code_action_row_mouse_states: (0..CODE_ACTION_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+            completion_row_mouse_states: (0..completion::VISIBLE_ROWS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
             find_references_view: None,
+            git_gutter: false,
+            git_diff: None,
+            commit_diff_path: None,
+            split_diff: None,
+            agent_blame: None,
+            agent_touch: None,
+            diff_layout_mouse_states: Default::default(),
+            git_base: None,
+            git_index: None,
+            ask_agent,
+            ask_target: None,
+            asked: None,
+            git_location: None,
+            git_base_request: None,
+            git_repo_status: None,
+            blame: None,
+            blame_request: None,
+            blame_lines: Default::default(),
+            blame_version: None,
+            blame_resting: true,
+            blame_rest_tx,
+            blame_text_mouse: Default::default(),
+            blame_tip_mouse: Default::default(),
+            blame_remote: None,
+            blame_scroll: std::cell::Cell::new(0.),
+            blame_scrolling: std::cell::Cell::new(false),
         };
 
         if let Some(display_mode) = display_mode {
@@ -565,7 +881,7 @@ impl LocalCodeEditorView {
             return false;
         };
 
-        let Some(lsp_server) = &self.lsp_server else {
+        let Some(lsp_server) = self.lsp_server_with(LspCapability::Definition, ctx) else {
             return false;
         };
 
@@ -603,7 +919,8 @@ impl LocalCodeEditorView {
             .offset_to_lsp_position(offset, ctx);
 
         if cfg!(debug_assertions)
-            && let (Some(file_path), Some(lsp_server)) = (self.file_path(), &self.lsp_server)
+            && let (Some(file_path), Some(lsp_server)) =
+                (self.file_path(), self.primary_lsp_server())
         {
             let buffer_version = self.editor().as_ref(ctx).buffer_version(ctx).as_usize();
             lsp_server.as_ref(ctx).log_to_server_log(
@@ -743,7 +1060,7 @@ impl LocalCodeEditorView {
             return;
         };
 
-        let Some(lsp_server) = &self.lsp_server else {
+        let Some(lsp_server) = self.lsp_server_with(LspCapability::References, ctx) else {
             return;
         };
 
@@ -778,20 +1095,9 @@ impl LocalCodeEditorView {
         request_offset: CharOffset,
         ctx: &mut ViewContext<Self>,
     ) {
-        if let Some(server) = &self.lsp_server {
-            send_telemetry_from_ctx!(
-                LspTelemetryEvent::FindReferencesShown {
-                    server_type: server.as_ref(ctx).server_name(),
-                    num_references: references.len(),
-                },
-                ctx
-            );
-        }
-
         // Get workspace root for relative path display from the LSP server
         let workspace_root = self
-            .lsp_server
-            .as_ref()
+            .primary_lsp_server()
             .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf());
 
         // Create the view with editor views as a TypedActionView
@@ -805,7 +1111,7 @@ impl LocalCodeEditorView {
         // Subscribe to view events
         ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
             FindReferencesViewEvent::GotoReference(index) => {
-                let Some(source_server_id) = me.lsp_server.as_ref().map(|s| s.as_ref(ctx).id())
+                let Some(source_server_id) = me.primary_lsp_server().map(|s| s.as_ref(ctx).id())
                 else {
                     log::debug!("No LSP server available for navigate to reference");
                     return;
@@ -844,57 +1150,943 @@ impl LocalCodeEditorView {
 
     /// Whether the local editor has a corresponding enabled LSP.
     pub fn language_server_enabled(&self) -> bool {
-        self.lsp_server.is_some()
+        !self.lsp_servers.is_empty()
     }
 
-    /// Helper function to compute card positioning for overlays at a given offset.
-    /// Positions the card above the offset if there's space, otherwise below.
-    fn compute_card_positioning(
-        &self,
-        offset: CharOffset,
-        max_card_height: f32,
+    pub(super) fn record_lsp_request(
+        &mut self,
+        servers: &[ModelHandle<LspServerModel>],
+        request: ReplayableRequest,
         app: &AppContext,
-    ) -> Option<OffsetPositioning> {
-        // Get the bounds of the offset in viewport coordinates.
+    ) {
+        let buffer_version = self.editor.as_ref(app).buffer_version(app).as_usize();
+        self.latest_lsp_request = Some(request.kind());
+        for server in servers {
+            self.sent_lsp_requests.insert(
+                server.as_ref(app).id(),
+                SentLspRequest {
+                    request: request.clone(),
+                    buffer_version,
+                    sent_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    pub(super) fn forget_lsp_request(
+        &mut self,
+        server: &ModelHandle<LspServerModel>,
+        app: &AppContext,
+    ) {
+        self.sent_lsp_requests.remove(&server.as_ref(app).id());
+    }
+
+    /// Re-issues the server's unanswered request once it is back from a crash, after a pause that
+    /// lets the document reopen on it first.
+    fn schedule_replay(
+        &mut self,
+        server: ModelHandle<LspServerModel>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if server.as_ref(ctx).crash_count() == 0 {
+            return;
+        }
+        let Some(sent) = self.sent_lsp_requests.remove(&server.as_ref(ctx).id()) else {
+            return;
+        };
+        // ponytail: fixed pause for didOpen to go out first; await the open if it ever races.
+        let _ = ctx.spawn(Timer::after(REPLAY_DELAY), move |me, _, ctx| {
+            let kind = sent.request.kind();
+            let current_version = me.editor.as_ref(ctx).buffer_version(ctx).as_usize();
+            if !lsp::should_replay(
+                kind,
+                sent.buffer_version,
+                me.latest_lsp_request,
+                current_version,
+                sent.sent_at.elapsed(),
+            ) {
+                return;
+            }
+            log::info!(
+                "Re-issuing {kind:?} after {} restarted",
+                server.as_ref(ctx).display_name()
+            );
+            match sent.request {
+                ReplayableRequest::Completion(request) => me
+                    .editor
+                    .update(ctx, |editor, ctx| editor.replay_completions(&request, ctx)),
+                ReplayableRequest::SignatureHelp(request) => {
+                    me.editor.update(ctx, |editor, ctx| {
+                        editor.replay_signature_help(&request, ctx)
+                    })
+                }
+                ReplayableRequest::CodeActions(request) => me
+                    .editor
+                    .update(ctx, |editor, ctx| editor.replay_code_actions(&request, ctx)),
+                ReplayableRequest::Hover(offset) => {
+                    me.lsp_hover_state = LspHoverState::Loading(None);
+                    me.hover_for_offset(offset, ctx);
+                }
+                ReplayableRequest::Rename { offset, new_name } => {
+                    me.request_rename(offset, new_name, ctx)
+                }
+            }
+        });
+    }
+
+    pub(super) fn primary_lsp_server(&self) -> Option<&ModelHandle<LspServerModel>> {
+        self.lsp_servers.first()
+    }
+
+    /// Ready servers advertising `capability`, highest priority first.
+    pub(super) fn lsp_servers_with(
+        &self,
+        capability: LspCapability,
+        app: &AppContext,
+    ) -> Vec<ModelHandle<LspServerModel>> {
+        self.lsp_servers
+            .iter()
+            .filter(|server| {
+                let server = server.as_ref(app);
+                server.is_ready_for_requests() && server.supports(capability)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The highest-priority ready server advertising `capability`.
+    pub(super) fn lsp_server_with(
+        &self,
+        capability: LspCapability,
+        app: &AppContext,
+    ) -> Option<ModelHandle<LspServerModel>> {
+        self.lsp_servers_with(capability, app).into_iter().next()
+    }
+
+    /// Sends the editor's completion request to the language server, cancelling any request still
+    /// in flight, and hands the answer back to the editor under the same id.
+    fn request_completions(&mut self, request: CompletionRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.completion_request.take() {
+            previous.abort();
+        }
+        self.completion_request = self.send_completion_request(request, ctx);
+        if self.completion_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_completions(ctx));
+        }
+    }
+
+    fn send_completion_request(
+        &mut self,
+        request: CompletionRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
+        let file_path = self.file_path().map(Path::to_path_buf)?;
+        let servers = self.lsp_servers_with(LspCapability::Completion, ctx);
+        if servers.is_empty() {
+            return None;
+        }
+        let mut triggers: Vec<String> = servers
+            .iter()
+            .flat_map(|server| server.as_ref(ctx).completion_trigger_characters())
+            .collect();
+        triggers.sort();
+        triggers.dedup();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
+
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let mut requested = Vec::new();
+        let mut futures = Vec::new();
+        for server in servers {
+            match server.as_ref(ctx).completion(
+                file_path.clone(),
+                position.clone(),
+                request.trigger_character.clone(),
+            ) {
+                Ok(future) => {
+                    requested.push(server);
+                    futures.push(future);
+                }
+                Err(error) => log::debug!("Completion not requested: {error}"),
+            }
+        }
+        if futures.is_empty() {
+            return None;
+        }
+        self.record_lsp_request(
+            &requested,
+            ReplayableRequest::Completion(request.clone()),
+            ctx,
+        );
+
+        let id = request.id;
+        let handle = ctx.spawn(
+            futures::future::join_all(futures),
+            move |me, results, ctx| {
+                me.completion_request = None;
+                let answers = results
+                    .into_iter()
+                    .zip(&requested)
+                    .map(|(result, server)| {
+                        if result.is_ok() {
+                            me.forget_lsp_request(server, ctx);
+                        }
+                        result
+                            .inspect_err(|error| {
+                                log::warn!("textDocument/completion failed: {error}")
+                            })
+                            .ok()
+                            .flatten()
+                    })
+                    .collect();
+                let (items, is_incomplete) = lsp::merge_completions(answers);
+                me.completion_item_servers.clear();
+                let items = items
+                    .into_iter()
+                    .map(|(source, item)| {
+                        me.completion_item_servers
+                            .entry(item.label.clone())
+                            .or_insert_with(|| requested[source].clone());
+                        item
+                    })
+                    .collect();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.show_completions(id, items, is_incomplete, ctx)
+                });
+            },
+        );
+        Some(handle)
+    }
+
+    /// Resolves the selected completion item after a short pause, so documentation and edits the
+    /// server computes lazily reach the menu. A newer selection aborts the pending resolve.
+    fn schedule_completion_resolve(&mut self, ctx: &mut ViewContext<Self>) {
+        let target = self
+            .editor
+            .as_ref(ctx)
+            .completion_menu()
+            .resolve_target()
+            .map(|(key, item)| (key, item.clone()));
+        let pending = self.completion_resolve.as_ref().map(|(key, _)| *key);
+        if pending == target.as_ref().map(|(key, _)| *key) {
+            return;
+        }
+        if let Some((_, handle)) = self.completion_resolve.take() {
+            handle.abort();
+        }
+        let Some((key, item)) = target else {
+            return;
+        };
+        let Some(lsp_server) = self
+            .completion_item_servers
+            .get(&item.label)
+            .or(self.primary_lsp_server())
+            .cloned()
+        else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        if !server.is_ready_for_requests() || !server.supports_completion_resolve() {
+            return;
+        }
+        let Ok(future) = server.resolve_completion_item(item) else {
+            return;
+        };
+        let handle = ctx.spawn(
+            async move {
+                Timer::after(COMPLETION_RESOLVE_DELAY).await;
+                future.await
+            },
+            move |me, result, ctx| {
+                me.completion_resolve = None;
+                let resolved = result
+                    .inspect_err(|error| log::warn!("completionItem/resolve failed: {error}"))
+                    .ok();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.merge_resolved_completion(key, resolved, ctx)
+                });
+            },
+        );
+        self.completion_resolve = Some((key, handle));
+    }
+
+    /// Sends the request, or closes the editor's pending signature help state when it cannot be sent.
+    fn request_signature_help(
+        &mut self,
+        request: SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(previous) = self.signature_help_request.take() {
+            previous.abort();
+        }
+        self.signature_help_request = self.send_signature_help_request(request, ctx);
+        if self.signature_help_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_signature_help(ctx));
+        }
+    }
+
+    fn send_signature_help_request(
+        &mut self,
+        request: SignatureHelpRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server_with(LspCapability::SignatureHelp, ctx),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return None;
+        };
+        let triggers = lsp_server.as_ref(ctx).signature_help_trigger_characters();
+        self.editor.update(ctx, |editor, _| {
+            editor.set_signature_help_triggers(triggers)
+        });
+
+        let editor = self.editor.as_ref(ctx);
+        let is_retrigger = editor.signature_help().shown().is_some();
+        let position = editor.offset_to_lsp_position(request.cursor, ctx);
+        let future = match lsp_server.as_ref(ctx).signature_help(
+            file_path,
+            position,
+            request.trigger_character.clone(),
+            is_retrigger,
+        ) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Signature help not requested: {error}");
+                return None;
+            }
+        };
+        self.record_lsp_request(
+            std::slice::from_ref(&lsp_server),
+            ReplayableRequest::SignatureHelp(request.clone()),
+            ctx,
+        );
+
+        let id = request.id;
+        let handle = ctx.spawn(future, move |me, result, ctx| {
+            me.signature_help_request = None;
+            let help = match result {
+                Ok(help) => {
+                    me.forget_lsp_request(&lsp_server, ctx);
+                    help
+                }
+                Err(error) => {
+                    log::warn!("textDocument/signatureHelp failed: {error}");
+                    None
+                }
+            };
+            me.editor
+                .update(ctx, |editor, ctx| editor.show_signature_help(id, help, ctx));
+        });
+        Some(handle)
+    }
+
+    /// Above the call, flipping below, so it does not cover the completion menu.
+    fn render_signature_help(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let editor = self.editor.as_ref(app);
+        let (signature, anchor) = editor.signature_help().shown()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mono = appearance.monospace_font_family();
+        let size = appearance.monospace_font_size();
+        let main = theme.active_ui_text_color();
+        let sub = theme.disabled_ui_text_color();
+
+        let mut label_row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_constrain_horizontal_bounds_to_parent(true);
+        let chars: Vec<char> = signature.label.chars().collect();
+        let mut piece = |text: String, highlighted: bool| {
+            if text.is_empty() {
+                return;
+            }
+            let color = if highlighted { theme.accent() } else { main };
+            let mut element = Text::new_inline(text, mono, size).with_color(color.into());
+            if highlighted {
+                element = element.with_style(Properties::default().weight(Weight::Bold));
+            }
+            label_row.add_child(element.finish());
+        };
+        match &signature.active_parameter {
+            Some(range) => {
+                piece(chars[..range.start].iter().collect(), false);
+                piece(chars[range.clone()].iter().collect(), true);
+                piece(chars[range.end..].iter().collect(), false);
+            }
+            None => piece(signature.label.clone(), false),
+        }
+        if let Some((index, count)) = signature.position {
+            label_row.add_child(
+                Container::new(
+                    Text::new_inline(
+                        format!("{index} of {count}"),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size() - 1.,
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_left(12.)
+                .finish(),
+            );
+        }
+
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(label_row.finish());
+        if let Some(documentation) = &signature.parameter_documentation {
+            column.add_child(
+                Container::new(
+                    Text::new(
+                        documentation.clone(),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size(),
+                    )
+                    .with_color(sub.into())
+                    .finish(),
+                )
+                .with_margin_top(4.)
+                .finish(),
+            );
+        }
+
+        let card = Container::new(
+            ConstrainedBox::new(Clipped::new(column.finish()).finish())
+                .with_max_width(SIGNATURE_HELP_MAX_WIDTH)
+                .with_max_height(SIGNATURE_HELP_MAX_HEIGHT)
+                .finish(),
+        )
+        .with_horizontal_padding(8.)
+        .with_vertical_padding(6.)
+        .with_background(theme.background())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .finish();
+        self.anchored_overlay(card, anchor, AnchoredPlacement::AboveStart, None, app)
+    }
+
+    /// Asks the server for the actions at the cursor, passing the diagnostics that cover it so
+    /// quick fixes come back first.
+    fn request_code_actions(&mut self, request: CodeActionsRequest, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.code_actions_request.take() {
+            previous.abort();
+        }
+        self.code_actions_request = self.send_code_actions_request(request, ctx);
+        if self.code_actions_request.is_none() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.close_code_actions(ctx));
+        }
+    }
+
+    fn send_code_actions_request(
+        &mut self,
+        request: CodeActionsRequest,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<warpui::r#async::SpawnedFutureHandle> {
+        let file_path = self.file_path().map(Path::to_path_buf)?;
+        let position = self
+            .editor
+            .as_ref(ctx)
+            .offset_to_lsp_position(request.cursor, ctx);
+        let lsp_position = position.clone().into_lsp();
+        let mut requested = Vec::new();
+        let mut futures = Vec::new();
+        for handle in self.lsp_servers_with(LspCapability::CodeAction, ctx) {
+            let future = {
+                let server = handle.as_ref(ctx);
+                let diagnostics = server
+                    .diagnostics_for_path(&file_path)
+                    .ok()
+                    .flatten()
+                    .map(|document| {
+                        document
+                            .diagnostics
+                            .iter()
+                            .filter(|diagnostic| {
+                                diagnostic.range.start <= lsp_position
+                                    && lsp_position <= diagnostic.range.end
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                server.code_actions(file_path.clone(), position.clone(), diagnostics)
+            };
+            match future {
+                Ok(future) => {
+                    requested.push(handle);
+                    futures.push(future);
+                }
+                Err(error) => log::debug!("Code actions not requested: {error}"),
+            }
+        }
+        if futures.is_empty() {
+            return None;
+        }
+        self.record_lsp_request(
+            &requested,
+            ReplayableRequest::CodeActions(request.clone()),
+            ctx,
+        );
+
+        let id = request.id;
+        let handle = ctx.spawn(
+            futures::future::join_all(futures),
+            move |me, results, ctx| {
+                me.code_actions_request = None;
+                let actions: Vec<_> = results
+                    .into_iter()
+                    .zip(&requested)
+                    .flat_map(|(result, server)| {
+                        if result.is_ok() {
+                            me.forget_lsp_request(server, ctx);
+                        }
+                        result
+                            .inspect_err(|error| {
+                                log::warn!("textDocument/codeAction failed: {error}")
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.show_code_actions(id, actions, ctx)
+                });
+            },
+        );
+        Some(handle)
+    }
+
+    /// Applies the action's edits to this file. Edits to other files are reported, not applied,
+    /// until the editor can open and save buffers it does not show.
+    fn apply_code_action(&mut self, action: &lsp_types::CodeAction, ctx: &mut ViewContext<Self>) {
+        if let Some(edit) = &action.edit {
+            self.apply_workspace_edit(edit, &action.title, ctx);
+        }
+    }
+
+    /// Applies a server edit everywhere it reaches: this file as one undoable step, other open
+    /// files in their buffers, files that are not open directly on disk.
+    fn apply_workspace_edit(
+        &mut self,
+        edit: &lsp_types::WorkspaceEdit,
+        title: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let own_file = self.file_path().map(Path::to_path_buf);
+        let (own_edits, outcome) = workspace_edit::apply_except_own(edit, own_file.as_deref(), ctx);
+        if !own_edits.is_empty() {
+            self.editor.update(ctx, |editor, ctx| {
+                editor.apply_lsp_text_edits(&own_edits, ctx)
+            });
+        }
+        if !outcome.failures.is_empty() {
+            ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!(
+                    "\"{title}\" could not change {}: {}",
+                    if outcome.failures.len() == 1 {
+                        "one file"
+                    } else {
+                        "some files"
+                    },
+                    outcome.failures.join("; ")
+                ),
+            });
+        }
+    }
+
+    fn request_rename(
+        &mut self,
+        offset: CharOffset,
+        new_name: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server_with(LspCapability::Rename, ctx),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let server = lsp_server.as_ref(ctx);
+        let position = self.editor.as_ref(ctx).offset_to_lsp_position(offset, ctx);
+        let future = match server.rename(file_path, position, new_name.clone()) {
+            Ok(future) => future,
+            Err(error) => {
+                log::debug!("Rename not requested: {error}");
+                return;
+            }
+        };
+        self.record_lsp_request(
+            std::slice::from_ref(&lsp_server),
+            ReplayableRequest::Rename {
+                offset,
+                new_name: new_name.clone(),
+            },
+            ctx,
+        );
+        // Dropping the handle leaves the request running; a rename is never superseded.
+        let _ = ctx.spawn(future, move |me, result, ctx| match result {
+            Ok(Some(edit)) => {
+                me.forget_lsp_request(&lsp_server, ctx);
+                me.apply_workspace_edit(&edit, "Rename", ctx)
+            }
+            Ok(None) => {
+                me.forget_lsp_request(&lsp_server, ctx);
+                ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                    message: "Nothing to rename here".to_string(),
+                })
+            }
+            Err(error) => ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                message: format!("Rename to \"{new_name}\" failed: {error}"),
+            }),
+        });
+    }
+
+    /// Below the cursor, flipping above.
+    fn render_code_actions_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let menu = self.editor.as_ref(app).code_actions();
+        if !menu.is_open() {
+            return None;
+        }
+        let anchor = menu.anchor()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, action, selected), mouse_state) in
+            menu.rows().zip(&self.code_action_row_mouse_states)
+        {
+            let mut container = Container::new(
+                Text::new_inline(
+                    action.title.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(4.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(LocalCodeEditorAction::CodeActionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        let card = Container::new(
+            ConstrainedBox::new(Clipped::new(rows.finish()).finish())
+                .with_width(CODE_ACTIONS_MENU_WIDTH)
+                .with_max_height(CODE_ACTIONS_MENU_MAX_HEIGHT)
+                .finish(),
+        )
+        .with_vertical_padding(4.)
+        .with_background(theme.background())
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .finish();
+        self.anchored_overlay(
+            card,
+            anchor,
+            AnchoredPlacement::BelowStart,
+            Some(CODE_ACTIONS_MENU_MAX_HEIGHT),
+            app,
+        )
+    }
+
+    /// The menu below the word being completed, flipping above, with the selected item's
+    /// documentation to its right, flipping left and dropped when neither side has room.
+    fn render_completion_overlay(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let editor = self.editor.as_ref(app);
+        let menu = self.render_completion_menu(COMPLETION_MENU_WIDTH, app)?;
+        let anchor = editor.completion_menu().anchor()?;
+        let bounds = editor.character_bounds_in_viewport(anchor, app)?;
+        let mut overlay = Anchored::new(menu, bounds, AnchoredPlacement::BelowStart)
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN)
+            .with_height_bounds(
+                OVERLAY_MIN_LINES * bounds.height(),
+                COMPLETION_MENU_MAX_HEIGHT,
+            );
+        if let Some(docs) = self.render_completion_docs(app) {
+            overlay = overlay.with_side_child(docs, COMPLETION_DOCS_GAP);
+        }
+        Some(overlay.finish())
+    }
+
+    /// The selected item's detail (first line, monospace) and documentation, clipped to the
+    /// card's size. `None` when the item has neither.
+    fn render_completion_docs(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let item = self.editor.as_ref(app).completion_menu().selected_item()?;
+        let detail = item
+            .detail
+            .as_deref()
+            .and_then(|detail| detail.lines().next())
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        let documentation = item.documentation.as_ref().and_then(|documentation| {
+            let (value, is_markdown) = match documentation {
+                lsp_types::Documentation::String(text) => (text, false),
+                lsp_types::Documentation::MarkupContent(content) => (
+                    &content.value,
+                    content.kind == lsp_types::MarkupKind::Markdown,
+                ),
+            };
+            let value = value.trim();
+            (!value.is_empty()).then(|| {
+                let plain = || {
+                    FormattedText::new([markdown_parser::FormattedTextLine::Line(vec![
+                        markdown_parser::FormattedTextFragment::plain_text(value),
+                    ])])
+                };
+                if is_markdown {
+                    markdown_parser::parse_markdown(value).unwrap_or_else(|_| plain())
+                } else {
+                    plain()
+                }
+            })
+        });
+        if detail.is_none() && documentation.is_none() {
+            return None;
+        }
+
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if let Some(detail) = detail {
+            column.add_child(
+                Text::new_inline(
+                    detail.to_string(),
+                    appearance.monospace_font_family(),
+                    appearance.monospace_font_size(),
+                )
+                .with_color(theme.active_ui_text_color().into())
+                .with_clip(warpui::text_layout::ClipConfig::end())
+                .finish(),
+            );
+        }
+        if let Some(documentation) = documentation {
+            let mut text = Container::new(
+                FormattedTextElement::new(
+                    documentation,
+                    appearance.ui_font_size(),
+                    appearance.ui_font_family(),
+                    appearance.monospace_font_family(),
+                    theme.disabled_ui_text_color().into(),
+                    HighlightedHyperlink::default(),
+                )
+                .finish(),
+            );
+            if detail.is_some() {
+                text = text.with_margin_top(4.);
+            }
+            column.add_child(text.finish());
+        }
+
+        Some(
+            ConstrainedBox::new(
+                Container::new(Clipped::new(column.finish()).finish())
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(6.)
+                    .with_background(theme.background())
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                    .finish(),
+            )
+            .with_width(COMPLETION_DOCS_WIDTH)
+            .with_max_height(COMPLETION_MENU_MAX_HEIGHT)
+            .finish(),
+        )
+    }
+
+    fn render_completion_menu(&self, width: f32, app: &AppContext) -> Option<Box<dyn Element>> {
+        let editor = self.editor.as_ref(app);
+        let menu = editor.completion_menu();
+        if !menu.is_open() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let syntax = CodeEditorModel::syntax_highlighting_color_map(app);
+        let muted: ColorU = theme.disabled_ui_text_color().into();
+        let icon_size = appearance.monospace_font_size();
+
+        let mut rows = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((row, item, selected), mouse_state) in
+            menu.visible_rows().zip(&self.completion_row_mouse_states)
+        {
+            let (icon, role) = completion::icon_for_kind(item.kind);
+            let icon_color = match role {
+                completion::ColourRole::Function => syntax.function_color,
+                completion::ColourRole::Type => syntax.type_color,
+                completion::ColourRole::Keyword => syntax.keyword_color,
+                completion::ColourRole::Property => syntax.property_color,
+                completion::ColourRole::Constant => syntax.number_color,
+                completion::ColourRole::Muted => muted,
+            };
+            let mut line = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_constrain_horizontal_bounds_to_parent(true)
+                .with_child(
+                    Container::new(
+                        ConstrainedBox::new(
+                            icon.to_warpui_icon(ThemeFill::Solid(icon_color)).finish(),
+                        )
+                        .with_width(icon_size)
+                        .with_height(icon_size)
+                        .finish(),
+                    )
+                    .with_margin_right(6.)
+                    .finish(),
+                )
+                .with_child(
+                    Shrinkable::new(
+                        3.,
+                        Text::new_inline(
+                            item.label.clone(),
+                            appearance.monospace_font_family(),
+                            appearance.monospace_font_size(),
+                        )
+                        .with_color(theme.active_ui_text_color().into())
+                        .with_clip(warpui::text_layout::ClipConfig::end())
+                        .with_single_highlight(
+                            warpui::elements::Highlight::new()
+                                .with_properties(Properties::default().weight(Weight::Bold)),
+                            menu.label_match_positions(row).to_vec(),
+                        )
+                        .finish(),
+                    )
+                    .finish(),
+                );
+            if let Some(detail) = &item.detail {
+                line.add_child(
+                    Shrinkable::new(
+                        1.,
+                        Container::new(
+                            Text::new_inline(
+                                detail.clone(),
+                                appearance.ui_font_family(),
+                                appearance.ui_font_size() - 1.,
+                            )
+                            .with_color(theme.disabled_ui_text_color().into())
+                            .with_clip(warpui::text_layout::ClipConfig::end())
+                            .finish(),
+                        )
+                        .with_margin_left(12.)
+                        .finish(),
+                    )
+                    .finish(),
+                );
+            }
+            let mut container = Container::new(line.finish())
+                .with_horizontal_padding(8.)
+                .with_vertical_padding(3.);
+            if selected {
+                container = container.with_background(theme.surface_2());
+            }
+            rows.add_child(
+                Hoverable::new(mouse_state.clone(), |_| container.finish())
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(LocalCodeEditorAction::CompletionAcceptRow(row));
+                    })
+                    .finish(),
+            );
+        }
+
+        Some(
+            Container::new(
+                ConstrainedBox::new(rows.finish())
+                    .with_width(width)
+                    .finish(),
+            )
+            .with_vertical_padding(4.)
+            .with_background(theme.background())
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .finish(),
+        )
+    }
+
+    fn render_editor_child(&self, app: &AppContext) -> Box<dyn Element> {
+        let editor = match &self.split_diff {
+            Some(split) => ChildView::new(split).finish(),
+            None => SavePosition::new(
+                ChildView::new(&self.editor).finish(),
+                &self.overlay_anchor_id(),
+            )
+            .finish(),
+        };
+        if self.git_diff.is_none() {
+            return editor;
+        }
+        let toggle = split_diff::render_layout_toggle(
+            self.split_diff.is_some(),
+            &self.diff_layout_mouse_states,
+            LocalCodeEditorAction::SetSideBySideDiff,
+            Appearance::as_ref(app),
+        );
+        Flex::column()
+            .with_child(toggle)
+            .with_child(Shrinkable::new(1., editor).finish())
+            .finish()
+    }
+
+    /// Saved position of the editor view that overlay anchors are measured from.
+    fn overlay_anchor_id(&self) -> String {
+        format!("code_editor_overlay_anchor_{}", self.editor.id())
+    }
+
+    /// Wraps `card` in an [`Anchored`] against the character at `offset`, laid out with this
+    /// frame's text layout and snapped to the window. With `max_height`, the card shrinks to the
+    /// room left by the window, down to [`OVERLAY_MIN_LINES`] lines.
+    fn anchored_overlay(
+        &self,
+        card: Box<dyn Element>,
+        offset: CharOffset,
+        placement: AnchoredPlacement,
+        max_height: Option<f32>,
+        app: &AppContext,
+    ) -> Option<Box<dyn Element>> {
         let bounds = self
             .editor
             .as_ref(app)
             .character_bounds_in_viewport(offset, app)?;
-
-        // Check if there's enough space above the symbol to render the card.
-        // If not, position it below the symbol instead.
-        let has_space_above = bounds.origin_y() >= max_card_height;
-
-        if has_space_above {
-            // Position the card above the symbol (bottom of card at top of symbol).
-            Some(OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.origin_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::BottomLeft,
-            ))
-        } else {
-            // Position the card below the symbol (top of card at bottom of symbol).
-            Some(OffsetPositioning::offset_from_parent(
-                Vector2F::new(bounds.origin_x(), bounds.max_y()),
-                ParentOffsetBounds::ParentByPosition,
-                ParentAnchor::TopLeft,
-                ChildAnchor::TopLeft,
-            ))
+        let mut overlay = Anchored::new(card, bounds, placement)
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN);
+        if let Some(max_height) = max_height {
+            overlay = overlay.with_height_bounds(OVERLAY_MIN_LINES * bounds.height(), max_height);
         }
+        Some(overlay.finish())
     }
 
-    /// Get the positioning for the hover tooltip based on the hovered symbol position.
-    fn hover_tooltip_positioning(&self, app: &AppContext) -> Option<OffsetPositioning> {
-        let offset_start = match &self.lsp_hover_state {
-            LspHoverState::Loaded {
-                hovered_offset_range,
-                ..
-            } => hovered_offset_range.start,
-            _ => return None,
+    /// The hover card above the hovered symbol, flipping below.
+    fn anchored_hover_tooltip(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let LspHoverState::Loaded {
+            hovered_offset_range,
+            ..
+        } = &self.lsp_hover_state
+        else {
+            return None;
         };
-
-        self.compute_card_positioning(offset_start, HOVER_TOOLTIP_MAX_HEIGHT, app)
+        let tooltip = self.render_hover_tooltip(app)?;
+        self.anchored_overlay(
+            tooltip,
+            hovered_offset_range.start,
+            AnchoredPlacement::AboveStart,
+            None,
+            app,
+        )
     }
 
     /// Get the positioning for the find references card based on the request offset.
@@ -937,51 +2129,81 @@ impl LocalCodeEditorView {
         ))
     }
 
+    /// Connects every registered server for the file's language that is not connected yet, and
+    /// asks for the rest to be started.
     fn try_connect_lsp_server(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.lsp_server.is_some() {
-            return;
-        }
-        let lsp_manager = LspManagerModel::handle(ctx);
         let Some(path) = self.file_path().map(|p| p.to_path_buf()) else {
             return;
         };
-
-        let Some(lsp_server) = lsp_manager.as_ref(ctx).server_for_path(&path, ctx) else {
-            // If the LSP is not registered, try to start it via PersistedWorkspace.
+        let servers = LspManagerModel::as_ref(ctx).servers_for_path(&path, ctx);
+        let wanted = LanguageId::from_path(&path)
+            .map(|language| lsp::registry().servers_for(language).len())
+            .unwrap_or_default();
+        if servers.len() < wanted {
             #[cfg(feature = "local_fs")]
-            {
-                use crate::ai::persisted_workspace::LspTask;
-                PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
-                    workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
-                });
-            }
-            return;
-        };
-
-        // Connect footer and subscribe to server events BEFORE attempting to open the document.
-        // This ensures the footer shows the correct state (including Failed) regardless of
-        // whether document opening succeeds.
-        if let Some(footer) = &self.footer {
-            footer.update(ctx, |footer, ctx| {
-                footer.subscribe_to_server_events(&lsp_server, ctx)
-            });
+            Self::start_lsp_for_path(path.clone(), ctx);
         }
 
-        // Subscribe to LSP server events for diagnostics updates.
-        ctx.subscribe_to_model(&lsp_server, |me, _, event, ctx| {
-            if let LspEvent::DiagnosticsUpdated { path: updated_path } = event
-                && let Some(file_path) = me.file_path()
-                && file_path == updated_path
-            {
-                me.refresh_diagnostics(ctx);
+        let connected: Vec<_> = self
+            .lsp_servers
+            .iter()
+            .map(|server| server.as_ref(ctx).id())
+            .collect();
+        let new_servers: Vec<_> = servers
+            .iter()
+            .filter(|server| !connected.contains(&server.as_ref(ctx).id()))
+            .cloned()
+            .collect();
+        if new_servers.is_empty() {
+            return;
+        }
+
+        for lsp_server in &new_servers {
+            // Connect the footer before any document opens so it shows Failed too.
+            if let Some(footer) = &self.footer {
+                footer.update(ctx, |footer, ctx| {
+                    footer.subscribe_to_server_events(lsp_server, ctx)
+                });
             }
+            ctx.subscribe_to_model(lsp_server, |me, server, event, ctx| match event {
+                LspEvent::DiagnosticsUpdated { path: updated_path } => {
+                    if me.file_path() == Some(updated_path.as_path()) {
+                        me.refresh_diagnostics(ctx);
+                    }
+                }
+                LspEvent::Started => me.schedule_replay(server, ctx),
+                LspEvent::Starting
+                | LspEvent::BackgroundTaskUpdated
+                | LspEvent::Idle
+                | LspEvent::Stopped
+                | LspEvent::Failed(_) => {}
+            });
+        }
+        let order: Vec<_> = servers
+            .iter()
+            .map(|server| server.as_ref(ctx).id())
+            .collect();
+        self.lsp_servers.extend(new_servers);
+        self.lsp_servers.sort_by_key(|server| {
+            let id = server.as_ref(ctx).id();
+            order.iter().position(|candidate| *candidate == id)
         });
 
-        // Store the server reference.
-        self.lsp_server = Some(lsp_server.clone());
+        if let Some(server) = self.lsp_server_with(LspCapability::SignatureHelp, ctx) {
+            let triggers = server.as_ref(ctx).signature_help_trigger_characters();
+            self.editor.update(ctx, |editor, _| {
+                editor.set_signature_help_triggers(triggers)
+            });
+        }
+        let triggers: Vec<String> = self
+            .lsp_servers
+            .iter()
+            .flat_map(|server| server.as_ref(ctx).completion_trigger_characters())
+            .collect();
+        self.editor
+            .update(ctx, |editor, _| editor.set_completion_triggers(triggers));
 
-        // Load initial diagnostics. The document open (didOpen) is handled by
-        // GlobalBufferModel, which owns the full LSP document lifecycle.
+        // didOpen is handled by GlobalBufferModel, which owns the document lifecycle.
         self.refresh_diagnostics(ctx);
     }
 
@@ -995,7 +2217,7 @@ impl LocalCodeEditorView {
             match event {
                 LspManagerModelEvent::ServerStarted(path) if file_path.starts_with(path) => {
                     // Make sure we don't connect lsp server when the file content hasn't been loaded yet.
-                    if me.lsp_server.is_none() && me.base_content_version.is_some() {
+                    if me.base_content_version.is_some() {
                         me.try_connect_lsp_server(ctx);
                     }
                     ctx.notify();
@@ -1004,21 +2226,16 @@ impl LocalCodeEditorView {
                     ctx.notify();
                 }
                 LspManagerModelEvent::ServerRemoved { server_id, .. } => {
-                    // Check if the removed server matches our current server by unique ID
-                    let matches = me
-                        .lsp_server
-                        .as_ref()
-                        .map(|s| s.as_ref(ctx).id() == *server_id)
-                        .unwrap_or(false);
-                    if matches {
-                        // Clear our reference to the removed server
-                        me.lsp_server = None;
-                        // Tell footer to clear its server subscription
+                    let before = me.lsp_servers.len();
+                    me.lsp_servers
+                        .retain(|server| server.as_ref(ctx).id() != *server_id);
+                    if me.lsp_servers.len() != before {
                         if let Some(footer) = &me.footer {
                             footer.update(ctx, |footer, ctx| {
-                                footer.clear_server_subscription(ctx);
+                                footer.clear_server_subscription(*server_id, ctx);
                             });
                         }
+                        me.refresh_diagnostics(ctx);
                         ctx.notify();
                     }
                 }
@@ -1028,43 +2245,157 @@ impl LocalCodeEditorView {
     }
 
     fn is_lsp_server_available(&self, ctx: &mut ViewContext<Self>) -> bool {
-        self.lsp_server
-            .as_ref()
-            .map(|server| server.as_ref(ctx).is_ready_for_requests())
-            .unwrap_or(false)
+        self.lsp_servers
+            .iter()
+            .any(|server| server.as_ref(ctx).is_ready_for_requests())
     }
 
+    /// Formats with the project's own tools when it has any, otherwise with the language server,
+    /// then saves. Formatting never blocks the save: any failure is reported and the buffer is
+    /// written as is.
     fn format_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
-        // Respect the user's format-on-save setting. When disabled, save without
-        // requesting LSP document formatting; all other LSP features (hover,
-        // go-to-definition, references, diagnostics) are unaffected.
         if !*CodeSettings::as_ref(ctx).format_on_save {
             self.perform_save(file_id, ctx);
             return;
         }
-
-        let Some(lsp_server) = &self.lsp_server else {
-            self.perform_save(file_id, ctx);
-            return;
-        };
 
         let Some(file_path) = self.file_path() else {
             self.perform_save(file_id, ctx);
             return;
         };
 
-        if !lsp_server.as_ref(ctx).is_ready_for_requests() {
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        };
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.format_with_tools_and_save(file_id, &file_path, tools, ctx);
+        });
+    }
+
+    fn format_with_tools_and_save(
+        &mut self,
+        file_id: FileId,
+        file_path: &Path,
+        tools: FileTools,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        for warning in &tools.set.warnings {
+            ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                message: warning.clone(),
+            });
+        }
+        if tools.set.formatters.is_empty() {
+            log::info!(
+                "No project formatter for {}; falling back to the language server",
+                file_path.display()
+            );
+            self.format_with_lsp_and_save(file_id, ctx);
+            return;
+        }
+
+        let invocations = tools.invocations(&tools.set.formatters, file_path);
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            format_service::run_formatters(invocations, text.clone()),
+            move |me, outcome, ctx| {
+                match outcome {
+                    FormatOutcome::Unchanged => {}
+                    FormatOutcome::Formatted {
+                        text: formatted,
+                        tools,
+                    } => {
+                        if me.editor.as_ref(ctx).version(ctx) == version {
+                            me.apply_text_edits(
+                                format_service::edits_between(&text, &formatted),
+                                ctx,
+                            );
+                            log::info!("Formatted with {}", tools.join(", "));
+                        } else {
+                            log::info!("Buffer changed while formatting; saving unformatted");
+                        }
+                    }
+                    FormatOutcome::Failed { tool, message } => {
+                        log::warn!("{tool} failed: {message}");
+                        ctx.emit(LocalCodeEditorEvent::FormatFailed {
+                            message: format!("{tool}: {message}"),
+                        });
+                    }
+                }
+                me.perform_save(file_id, ctx);
+            },
+        );
+    }
+
+    /// Runs the project's linters over the current buffer and merges their findings into the
+    /// diagnostics. A result for a buffer that has changed since is dropped; the change already
+    /// queued a newer run.
+    fn run_lint(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file_path) = self.file_path() else {
+            return;
+        };
+        let tool_settings = CodeSettings::as_ref(ctx).tools.value().to_tools_settings();
+        let Some(resolving) = format_service::tools_for(file_path, tool_settings, ctx) else {
+            return;
+        };
+        let file_path = file_path.to_path_buf();
+        ctx.spawn(resolving, move |me, tools, ctx| {
+            me.lint_with_tools(&file_path, tools, ctx);
+        });
+    }
+
+    fn lint_with_tools(&mut self, file_path: &Path, tools: FileTools, ctx: &mut ViewContext<Self>) {
+        if tools.set.linters.is_empty() {
+            if !self.lint_diagnostics.is_empty() {
+                self.lint_diagnostics.clear();
+                self.refresh_diagnostics(ctx);
+            }
+            return;
+        }
+
+        let invocations = tools.invocations(&tools.set.linters, file_path);
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.text(ctx).into_string();
+        let version = editor.version(ctx);
+
+        ctx.spawn(
+            lint_service::run_linters(invocations, text),
+            move |me, outcome, ctx| {
+                if me.editor.as_ref(ctx).version(ctx) != version {
+                    return;
+                }
+                let diagnostics: Vec<_> = outcome
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| me.processed_from_lint(diagnostic, ctx))
+                    .collect();
+                me.lint_diagnostics = diagnostics;
+                me.refresh_diagnostics(ctx);
+                for failure in outcome.failures {
+                    log::warn!("{failure}");
+                    if me.lint_failure_shown.as_deref() != Some(failure.as_str()) {
+                        me.lint_failure_shown = Some(failure.clone());
+                        ctx.emit(LocalCodeEditorEvent::LintFailed { message: failure });
+                    }
+                }
+            },
+        );
+    }
+
+    fn format_with_lsp_and_save(&mut self, file_id: FileId, ctx: &mut ViewContext<Self>) {
+        let (Some(lsp_server), Some(file_path)) = (
+            self.lsp_server_with(LspCapability::Formatting, ctx),
+            self.file_path(),
+        ) else {
             self.perform_save(file_id, ctx);
             return;
         };
-
         let file_path_for_format = file_path.to_path_buf();
-
-        // Now proceed with formatting
-        let Some(lsp_server) = &self.lsp_server else {
-            self.perform_save(file_id, ctx);
-            return;
-        };
 
         let (tab_size, insert_spaces) = match self.editor.as_ref(ctx).indent_unit(ctx) {
             IndentUnit::Tab => (1, false),
@@ -1239,14 +2570,18 @@ impl LocalCodeEditorView {
             return;
         }
 
-        // Mark this as an auto-save so the "File saved." toast is suppressed.
-        // If the save never starts (untitled file with no `file_id`, or a
-        // disconnected remote), clear the marker so the next manual save still
-        // shows its "File saved." toast.
-        self.auto_save_in_flight = true;
-        if self.save_local(ctx).is_err() {
-            self.auto_save_in_flight = false;
+        // Auto-save never formats: formatting is reserved for an explicit save so the buffer does
+        // not change under the user's cursor. Skip (rather than fail) when the save cannot start
+        // so the next manual save still shows its "File saved." toast.
+        if self.is_remote_disconnected(ctx) {
+            return;
         }
+        let Some(file_id) = self.file_id() else {
+            return;
+        };
+
+        self.auto_save_in_flight = true;
+        self.perform_save(file_id, ctx);
     }
 
     /// Handles application window focus changes. When the window containing this
@@ -1378,6 +2713,8 @@ impl LocalCodeEditorView {
     fn on_file_loaded(&mut self, ctx: &mut ViewContext<Self>) {
         self.apply_diffs_if_any(ctx);
         self.file_loaded.set();
+        self.run_lint(ctx);
+        self.refresh_git_base(ctx);
 
         // Apply any pending scroll position that was set before the file finished loading.
         if let Some(position) = self.pending_scroll_on_load.take() {
@@ -1388,14 +2725,377 @@ impl LocalCodeEditorView {
         }
     }
 
-    /// Updates the enablement state of the visible "add as context" gutter button based on the file state.
-    /// If the button is hidden to begin with, this is a no-op.
-    pub fn update_diff_hunk_gutter_buttons(&self, ctx: &mut ViewContext<Self>) {
-        let has_unsaved_changes = self.has_unsaved_changes(ctx);
-        let enabled = !has_unsaved_changes;
-        self.editor.update(ctx, |code_editor, ctx| {
-            code_editor.set_add_diff_hunk_as_context_button(enabled, ctx);
+    /// Shows hunk marks against the file's committed version, kept current as `HEAD` moves.
+    pub(crate) fn with_git_gutter(mut self, ctx: &mut ViewContext<Self>) -> Self {
+        self.git_gutter = true;
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.push_blame_gutter(ctx)
         });
+        if self.file_loaded(ctx) {
+            self.refresh_git_base(ctx);
+        }
+        self
+    }
+
+    /// Shows every change against the base `kind` names, in place of hunk marks only.
+    pub(crate) fn show_git_diff(&mut self, kind: DiffKind, ctx: &mut ViewContext<Self>) {
+        self.git_diff = Some(kind);
+        self.git_gutter = true;
+        self.editor.update(ctx, |editor, ctx| {
+            editor.set_show_nav_bar(false);
+            if kind == DiffKind::Index {
+                editor.hide_revert_diff_hunk_button();
+            }
+            editor.expand_diffs(ctx);
+        });
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.apply_diff_layout(ctx)
+        });
+        self.apply_diff_layout(ctx);
+        if self.file_loaded(ctx) {
+            self.refresh_git_base(ctx);
+        }
+    }
+
+    /// Shows what `sha` changed in `path`: the file as its parent had it against the file at the
+    /// commit, which can't be edited.
+    pub(crate) fn show_commit_diff(
+        &mut self,
+        path: PathBuf,
+        sha: CommitSha,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.git_diff = Some(DiffKind::Commit(sha));
+        self.commit_diff_path = Some(path.clone());
+        self.editor.update(ctx, |editor, ctx| {
+            editor.set_show_nav_bar(false);
+            editor.set_interaction_state(InteractionState::Selectable, ctx);
+            editor.set_language_with_local_path(&path, ctx);
+            editor.expand_diffs(ctx);
+        });
+        ctx.subscribe_to_model(&CodeSettings::handle(ctx), |me, _, _, ctx| {
+            me.apply_diff_layout(ctx)
+        });
+        self.apply_diff_layout(ctx);
+        ctx.spawn(
+            git_base::load_commit_versions(path, sha),
+            |me, versions, ctx| {
+                let Some((before, at_commit)) = versions else {
+                    return;
+                };
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.reset(InitialBufferState::plain_text(&at_commit), ctx);
+                    editor.set_base(&before, true, ctx);
+                });
+            },
+        );
+    }
+
+    /// Shows the diff side by side or inline, as the setting says.
+    fn apply_diff_layout(&mut self, ctx: &mut ViewContext<Self>) {
+        let side_by_side = *CodeSettings::as_ref(ctx).side_by_side_diff;
+        if side_by_side == self.split_diff.is_some() {
+            return;
+        }
+        if side_by_side {
+            let live = self.editor.clone();
+            let path = self
+                .file_path()
+                .or(self.commit_diff_path.as_deref())
+                .map(Path::to_path_buf);
+            let anchor_id = self.overlay_anchor_id();
+            let show_revert = self.git_diff != Some(DiffKind::Index);
+            self.split_diff = Some(ctx.add_typed_action_view(|ctx| {
+                SplitDiffView::new(live, path.as_deref(), anchor_id, show_revert, ctx)
+            }));
+            self.push_agent_lines(ctx);
+        } else if let Some(split) = self.split_diff.take() {
+            split.update(ctx, |split, ctx| split.detach(ctx));
+        }
+        ctx.notify();
+    }
+
+    /// Reloads the committed version of the file in the background and sets it as the diff base.
+    fn refresh_git_base(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.git_gutter || !*CodeSettings::as_ref(ctx).git_gutter {
+            return;
+        }
+        let Some(path) = self.file_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Some(previous) = self.git_base_request.take() {
+            previous.abort();
+        }
+        let kind = self.git_diff;
+        let load = async move {
+            match kind {
+                Some(DiffKind::WorkingTree) => git_base::load_unstaged_base(path).await,
+                _ => git_base::load_head_base(path).await,
+            }
+        };
+        let handle = ctx.spawn(load, |me, base, ctx| {
+            me.git_base_request = None;
+            let Some(base) = base else {
+                return;
+            };
+            if me.git_repo_status.is_none() {
+                me.watch_git_repo(base.repo_root.clone(), ctx);
+            }
+            me.git_location = Some((base.repo_root.clone(), base.path.clone()));
+            me.refresh_blame(base.repo_root.clone(), base.path.clone(), ctx);
+            if me.git_diff_cleared(&base, ctx) {
+                ctx.emit(LocalCodeEditorEvent::GitDiffCleared);
+            }
+            if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
+                me.editor.update(ctx, |editor, ctx| {
+                    editor.set_index(base.index.as_deref(), ctx);
+                    editor.set_base(&base.text, true, ctx);
+                });
+                me.git_base = Some(base.text);
+                me.git_index = base.index;
+            }
+        });
+        self.git_base_request = Some(handle);
+    }
+
+    fn git_diff_cleared(&self, base: &git_base::HeadBase, ctx: &AppContext) -> bool {
+        let Some(kind) = self.git_diff else {
+            return false;
+        };
+        let saved = (!self.has_unsaved_changes(ctx)).then(|| self.editor.as_ref(ctx).text(ctx));
+        git_base::diff_cleared(kind, saved.as_ref().map(|text| text.as_str()), base)
+    }
+
+    /// Blames the saved file in the background; the buffer's lines follow once it's done.
+    fn refresh_blame(&mut self, repo_root: PathBuf, path: String, ctx: &mut ViewContext<Self>) {
+        if let Some(previous) = self.blame_request.take() {
+            previous.abort();
+        }
+        let location = edit_log::LogLocation::current(ctx);
+        if let Some(location) = location.clone() {
+            let (root, rel) = (repo_root.clone(), path.clone());
+            ctx.spawn(
+                async move {
+                    let trail = TrailStore::for_repo(&location, &root)?;
+                    agent_touch::touched(&root, &trail, &[rel.clone()]).await.remove(&rel)
+                },
+                |me, touch, ctx| {
+                    if me.agent_touch != touch {
+                        me.agent_touch = touch;
+                        ctx.emit(LocalCodeEditorEvent::DiffStatusUpdated);
+                    }
+                },
+            );
+        }
+        if self.git_diff.is_some() {
+            let Some(location) = location else {
+                return;
+            };
+            self.blame_request = Some(ctx.spawn(
+                async move {
+                    let trail = TrailStore::for_repo(&location, &repo_root)?;
+                    blame::load_agent_lines(&repo_root, &path, &trail)
+                },
+                |me, loaded, ctx| {
+                    me.blame_request = None;
+                    me.agent_blame = loaded;
+                    me.push_agent_lines(ctx);
+                },
+            ));
+            return;
+        }
+        let handle = ctx.spawn(
+            async move {
+                let remote = blame::remote_url(&repo_root).await;
+                let trail = location.and_then(|location| TrailStore::for_repo(&location, &repo_root));
+                (blame::load(&repo_root, &path, trail.as_deref()).await, remote)
+            },
+            |me, (loaded, remote), ctx| {
+                me.blame_request = None;
+                me.blame = loaded;
+                me.blame_remote = remote;
+                me.blame_version = None;
+                me.blame_lines = Default::default();
+                me.remap_blame(ctx);
+                ctx.notify();
+            },
+        );
+        self.blame_request = Some(handle);
+    }
+
+    pub fn is_agent_touched(&self) -> bool {
+        self.agent_touch.is_some()
+    }
+
+    /// Tells the side-by-side diff which of the buffer's lines agents wrote.
+    fn push_agent_lines(&mut self, ctx: &mut ViewContext<Self>) {
+        let (Some(split), Some(blame)) = (self.split_diff.clone(), &self.agent_blame) else {
+            return;
+        };
+        let text = self.editor.as_ref(ctx).text(ctx);
+        let lines = blame::remap(&blame.lines, &blame.text, text.as_str())
+            .iter()
+            .map(Option::is_some)
+            .collect();
+        split.update(ctx, |split, ctx| split.set_agent_lines(lines, ctx));
+    }
+
+    /// The annotation of the cursor's line (`None` inside for an uncommitted one) and the end of
+    /// that line's text, when blame is showing.
+    fn cursor_annotation(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Option<Arc<blame::Annotation>>, pathfinder_geometry::rect::RectF)> {
+        let editor = self.editor.as_ref(app);
+        if self.blame.is_none()
+            || !self.blame_resting
+            || self.blame_version != Some(editor.buffer_version(app))
+        {
+            return None;
+        }
+        let scroll = editor.scroll_fraction(app);
+        if scroll != self.blame_scroll.get() {
+            self.blame_scroll.set(scroll);
+            self.blame_scrolling.set(true);
+            let _ = self.blame_rest_tx.try_send(());
+        }
+        if self.blame_scrolling.get() {
+            return None;
+        }
+        let (line, end) = editor.cursor_line_end(app)?;
+        Some((self.blame_lines.get(line)?.clone(), end))
+    }
+
+    /// The inline blame after the cursor line and, while it is hovered, its card.
+    fn anchored_blame(&self, app: &AppContext) -> Vec<Box<dyn Element>> {
+        const GAP: f32 = 24.;
+        const MIN_WIDTH: f32 = 80.;
+        const SCROLLBAR: f32 = 16.;
+        let Some((annotation, end)) = self.cursor_annotation(app) else {
+            return Vec::new();
+        };
+        let editor = self.editor.as_ref(app);
+        let Some(area) =
+            app.element_position_by_id_at_last_frame(editor.window_id(), &self.overlay_anchor_id())
+        else {
+            return Vec::new();
+        };
+        let max_width = area.width() - end.origin_x() - GAP - SCROLLBAR;
+        if max_width < MIN_WIDTH {
+            return Vec::new();
+        }
+        let anchor = pathfinder_geometry::rect::RectF::new(
+            end.origin() + pathfinder_geometry::vector::vec2f(GAP, 0.),
+            end.size(),
+        );
+        let text = blame::inline_text(annotation.as_deref(), chrono::Utc::now(), 60);
+        let is_agent = annotation.as_deref().is_some_and(blame::Annotation::is_agent);
+        let mut overlays = vec![
+            Anchored::new(
+                blame_card::render_inline(
+                    text,
+                    is_agent,
+                    max_width,
+                    self.blame_text_mouse.clone(),
+                    app,
+                ),
+                anchor,
+                AnchoredPlacement::RightOf,
+            )
+            .relative_to(self.overlay_anchor_id())
+            .with_margin(OVERLAY_MARGIN)
+            .finish(),
+        ];
+        let hovered = [&self.blame_text_mouse, &self.blame_tip_mouse]
+            .iter()
+            .any(|mouse| mouse.lock().ok().is_some_and(|state| state.is_hovered()));
+        if let (true, Some(annotation)) = (hovered, annotation) {
+            let url = self.blame_remote.as_ref().zip(annotation.sha()).map(
+                |(remote, sha)| format!("{remote}/commit/{sha}"),
+            );
+            let (title, detail) = match annotation.session_label() {
+                Some(label) => (label, Some(annotation.summary.clone())),
+                None => (annotation.short_sha().unwrap_or_default().to_string(), None),
+            };
+            let tip = blame_card::render_tooltip(
+                &title,
+                detail.as_deref(),
+                url,
+                self.blame_tip_mouse.clone(),
+                app,
+            );
+            overlays.push(
+                Anchored::new(tip, anchor, AnchoredPlacement::AboveStart)
+                    .relative_to(self.overlay_anchor_id())
+                    .with_margin(OVERLAY_MARGIN)
+                    .finish(),
+            );
+        }
+        overlays
+    }
+
+    /// Carries the saved blame over to the buffer as it is now.
+    fn remap_blame(&mut self, ctx: &mut ViewContext<Self>) {
+        let version = self.editor.as_ref(ctx).buffer_version(ctx);
+        if let Some(blame) = &self.blame
+            && self.blame_version != Some(version)
+        {
+            let text = self.editor.as_ref(ctx).text(ctx);
+            self.blame_lines = Arc::new(blame::remap(&blame.lines, &blame.text, text.as_str()));
+            self.blame_version = Some(version);
+        }
+        self.push_blame_gutter(ctx);
+    }
+
+    /// Gives the editor the blame column to draw, or takes it away when the setting is off.
+    fn push_blame_gutter(&mut self, ctx: &mut ViewContext<Self>) {
+        let gutter = (*CodeSettings::as_ref(ctx).show_blame_gutter && self.blame.is_some())
+            .then(|| Arc::new(blame::BlameGutter::new(self.blame_lines.clone(), chrono::Utc::now())));
+        self.editor
+            .update(ctx, |editor, ctx| editor.set_blame_gutter(gutter, ctx));
+    }
+
+    /// Puts one change into the git index, or takes it back out, then reloads what's staged.
+    fn stage_change(
+        &mut self,
+        base_range: Range<usize>,
+        current_range: Range<usize>,
+        unstage: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (Some((repo_root, path)), Some(base)) = (self.git_location.clone(), &self.git_base)
+        else {
+            return;
+        };
+        let current = self.editor.as_ref(ctx).text(ctx);
+        let patch =
+            git_stage::change_patch(&path, base, current.as_str(), base_range, current_range);
+        ctx.spawn(
+            async move { git_stage::apply_to_index(&repo_root, &patch, unstage).await },
+            move |me, result, ctx| match result {
+                Ok(()) => me.refresh_git_base(ctx),
+                Err(err) => {
+                    log::warn!("Couldn't change what's staged: {err:#}");
+                    let verb = if unstage { "unstage" } else { "stage" };
+                    ctx.emit(LocalCodeEditorEvent::ActionNotApplied {
+                        message: format!("Couldn't {verb} this change"),
+                    });
+                }
+            },
+        );
+    }
+
+    fn watch_git_repo(&mut self, repo_root: PathBuf, ctx: &mut ViewContext<Self>) {
+        let repo = BufferFileLocation::Local(repo_root);
+        let Ok(status) =
+            GitRepoModels::handle(ctx).update(ctx, |models, ctx| models.subscribe(&repo, ctx))
+        else {
+            return;
+        };
+        ctx.subscribe_to_model(&status, |me, _, event, ctx| match event {
+            GitRepoStatusEvent::MetadataChanged => me.refresh_git_base(ctx),
+        });
+        self.git_repo_status = Some(status);
     }
 
     pub fn has_unsaved_changes(&self, ctx: &AppContext) -> bool {
@@ -1421,6 +3121,19 @@ impl LocalCodeEditorView {
             terminal_target_fn,
         });
         self
+    }
+
+    /// Adds where the hovered symbol is declared and used to its hover card; `changed` holds the
+    /// pull request's changed files, relative to `root`.
+    pub(crate) fn enable_hover_intel(&mut self, root: PathBuf, changed: Arc<HashSet<String>>) {
+        self.hover_intel = Some(HoverIntel {
+            root,
+            changed,
+            seq: 0,
+            note: None,
+            touched: None,
+            touched_cache: Default::default(),
+        });
     }
 
     /// Sets the find references card provider on the underlying editor.
@@ -1508,6 +3221,14 @@ impl LocalCodeEditorView {
                     });
                 }
             }
+            PersistedWorkspaceEvent::InstallStatusUpdate {
+                status: LSPInstallationStatus::Installed,
+                ..
+            } => {
+                if me.base_content_version.is_some() {
+                    me.try_connect_lsp_server(ctx);
+                }
+            }
             _ => {}
         }
     }
@@ -1520,7 +3241,7 @@ impl LocalCodeEditorView {
     /// 5. Starting the LSP server via PersistedWorkspace
     #[cfg(feature = "local_fs")]
     fn enable_lsp_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        use crate::ai::persisted_workspace::LspTask;
+        use crate::code::lsp_workspace::LspTask;
 
         // Get the language ID from the file path
         let Some(language_id) = LanguageId::from_path(path) else {
@@ -1528,34 +3249,56 @@ impl LocalCodeEditorView {
             return;
         };
 
-        // Find the appropriate LSP server type for this language
-        let lsp_server_type = language_id.server_type();
+        let server_types = server_types_for(language_id);
+        if server_types.is_empty() {
+            return;
+        }
 
-        // Get the repository root from PersistedWorkspace.
-        // If it doesn't exist, try to get it from DetectedRepositories.
-        // If it also doesn't exist in DetectedRepositories, use the parent path.
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()), // If we can't find root, treat the parent as the root.
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::lsp_root_for(path, ctx) else {
             return;
         };
 
-        // Enable and start the LSP server via PersistedWorkspace
+        // Enable and start the LSP servers via PersistedWorkspace
         let path = path.to_path_buf();
         PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
-            workspace.enable_lsp_server_for_path(&repo_root, lsp_server_type);
+            for server_type in server_types {
+                workspace.enable_lsp_server_for_path(&repo_root, server_type);
+            }
+            workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
+        });
+    }
+
+    /// Starts the language server for the file's project, enabling it first when it is installed
+    /// and the user has not disabled it for that project. Servers that are not installed, or whose
+    /// installation check is still running, are left to the footer; the check's completion retries.
+    #[cfg(feature = "local_fs")]
+    pub(crate) fn start_lsp_for_path<V: warpui::View>(path: PathBuf, ctx: &mut ViewContext<V>) {
+        use crate::code::lsp_workspace::{EnablementState, LspRepoStatus, LspTask};
+
+        let Some(language_id) = LanguageId::from_path(&path) else {
+            return;
+        };
+        let server_types = server_types_for(language_id);
+        if server_types.is_empty() {
+            return;
+        }
+        let auto_start = *CodeSettings::as_ref(ctx).auto_start_language_servers;
+        let project_root = format_service::lsp_root_for(&path, ctx);
+
+        PersistedWorkspace::handle(ctx).update(ctx, |workspace, ctx| {
+            if auto_start && let Some(root) = project_root {
+                for server_type in server_types {
+                    let disabled_by_user = workspace.lsp_server_enablement(&root, server_type)
+                        == Some(EnablementState::No);
+                    if !disabled_by_user
+                        && let LspRepoStatus::DisabledAndInstalled { .. } =
+                            workspace.detect_lsp_workspace_status(root.clone(), server_type, ctx)
+                    {
+                        log::info!("Starting {server_type:?} for {}", root.display());
+                        workspace.enable_lsp_server_for_path(&root, server_type);
+                    }
+                }
+            }
             workspace.execute_lsp_task(LspTask::Spawn { file_path: path }, ctx);
         });
     }
@@ -1565,31 +3308,19 @@ impl LocalCodeEditorView {
     /// and emits events that are handled by handle_persisted_workspace_event.
     #[cfg(feature = "local_fs")]
     fn install_and_enable_lsp_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        use crate::ai::persisted_workspace::LspTask;
+        use crate::code::lsp_workspace::LspTask;
 
         let Some(language_id) = LanguageId::from_path(path) else {
             log::warn!("Install and enable lsp for path should only work for supported file paths");
             return;
         };
 
-        let lsp_server_type = language_id.server_type();
+        let Some(lsp_server_type) = lsp::server_for(language_id) else {
+            return;
+        };
         let path = path.to_path_buf();
 
-        let repo_root = if let Some(workspace_root) =
-            PersistedWorkspace::as_ref(ctx).root_for_workspace(&path)
-        {
-            Some(workspace_root.to_path_buf())
-        } else {
-            match DetectedRepositories::as_ref(ctx)
-                .get_root_for_path(&LocalOrRemotePath::Local(path.to_path_buf()))
-                .and_then(|r| PathBuf::try_from(r).ok())
-            {
-                Some(root) => Some(root),
-                None => path.parent().map(|s| s.to_path_buf()),
-            }
-        };
-
-        let Some(repo_root) = repo_root else {
+        let Some(repo_root) = format_service::lsp_root_for(&path, ctx) else {
             return;
         };
 
@@ -1610,25 +3341,19 @@ impl LocalCodeEditorView {
     /// Emits an event that bubbles up to Workspace which handles opening the terminal.
     #[cfg(feature = "local_fs")]
     fn open_lsp_logs_for_path(path: &Path, ctx: &mut ViewContext<Self>) {
-        // Get the language ID from the file path
-        let Some(language_id) = LanguageId::from_path(path) else {
-            log::warn!(
-                "Could not determine language ID for path: {}",
-                path.display()
-            );
-            return;
-        };
-
         // Get the workspace root from LspManagerModel (canonical source for running servers)
         let lsp_manager = LspManagerModel::handle(ctx);
         let lsp_manager_ref = lsp_manager.as_ref(ctx);
 
-        // Find the LSP server for this path and get its workspace root
-        let repo_root = lsp_manager_ref
-            .server_for_path(path, ctx)
-            .map(|server| server.as_ref(ctx).initial_workspace().to_path_buf());
-
-        let Some(repo_root) = repo_root else {
+        let Some((repo_root, lsp_server_type)) =
+            lsp_manager_ref.server_for_path(path, ctx).map(|server| {
+                let server = server.as_ref(ctx);
+                (
+                    server.initial_workspace().to_path_buf(),
+                    server.server_type(),
+                )
+            })
+        else {
             log::warn!(
                 "Could not determine workspace root for path: {}",
                 path.display()
@@ -1636,8 +3361,6 @@ impl LocalCodeEditorView {
             return;
         };
 
-        // Compute the log file path (the log file is created by LspLogger when the server starts)
-        let lsp_server_type = language_id.server_type();
         let log_path = crate::code::lsp_logs::log_file_path(lsp_server_type, &repo_root);
 
         // Emit event to bubble up to Workspace
@@ -1663,6 +3386,8 @@ impl LocalCodeEditorView {
                     me.has_remote_conflict = false;
                     if me.base_content_version.is_some() {
                         me.base_content_version = Some(*content_version);
+                        me.git_base = None;
+                        me.refresh_git_base(ctx);
                         ctx.notify();
                     } else {
                         me.base_content_version = Some(*content_version);
@@ -1698,6 +3423,25 @@ impl LocalCodeEditorView {
                     let auto_saved = std::mem::take(&mut me.auto_save_in_flight);
                     me.base_content_version = Some(*content_version);
                     me.has_remote_conflict = false;
+                    if me.git_repo_status.is_none() {
+                        me.refresh_git_base(ctx);
+                    }
+                    if let Some(path) = me.file_path().map(Path::to_path_buf) {
+                        let futures: Vec<_> = me
+                            .lsp_servers
+                            .iter()
+                            .filter_map(|server| {
+                                server.as_ref(ctx).did_save_document(path.clone()).ok()
+                            })
+                            .collect();
+                        for future in futures {
+                            ctx.spawn(future, |_, result, _| {
+                                if let Err(error) = result {
+                                    log::debug!("textDocument/didSave failed: {error}");
+                                }
+                            });
+                        }
+                    }
                     ctx.emit(LocalCodeEditorEvent::FileSaved { auto_saved });
                 }
                 GlobalBufferModelEvent::FailedToSave { error, .. } => {
@@ -1715,8 +3459,6 @@ impl LocalCodeEditorView {
                     // Not relevant for local code editors.
                 }
             }
-
-            me.update_diff_hunk_gutter_buttons(ctx);
         });
     }
 
@@ -1765,9 +3507,36 @@ impl LocalCodeEditorView {
             return Err(ImmediateSaveError::NoFileId);
         };
 
+        self.trim_trailing_whitespace(ctx);
         // Always attempt to format before saving if LSP is available
         self.format_and_save(file_id, ctx);
         Ok(())
+    }
+
+    /// Markdown is skipped because two trailing spaces there mean a line break.
+    fn trim_trailing_whitespace(&mut self, ctx: &mut ViewContext<Self>) {
+        let is_markdown = self.file_path().is_some_and(is_markdown_file);
+        if !*CodeSettings::as_ref(ctx).trim_trailing_whitespace_on_save || is_markdown {
+            return;
+        }
+        // Ranges count characters as the buffer stores them, with `\n` line endings.
+        let text = self.editor.as_ref(ctx).text(ctx);
+        let text = text.to_format::<LF>();
+        // Last first, so earlier ranges stay valid as later ones are removed.
+        let edits = trailing_whitespace::trailing_ranges(text.as_str())
+            .into_iter()
+            .rev()
+            .map(|range| (String::new(), range))
+            .collect();
+        self.apply_text_edits(edits, ctx);
+    }
+
+    /// Applies edits given as char ranges into the editor's text.
+    fn apply_text_edits(&self, edits: Vec<(String, Range<usize>)>, ctx: &mut ViewContext<Self>) {
+        if let Ok(edits) = Vec1::try_from_vec(format_service::into_buffer_offsets(edits)) {
+            self.editor
+                .update(ctx, |editor, ctx| editor.apply_edits(edits, ctx));
+        }
     }
 
     /// Open a save dialog to save the file with a new name, optionally with a completion callback.
@@ -1884,6 +3653,12 @@ impl LocalCodeEditorView {
         self.metadata.as_ref().map(|m| &m.location)
     }
 
+    /// Current branch of the repo holding this file, once its git status has loaded.
+    pub fn git_branch(&self, app: &AppContext) -> Option<String> {
+        let status = self.git_repo_status.as_ref()?.as_ref(app);
+        Some(status.metadata(app)?.current_branch_name.clone())
+    }
+
     /// Returns the local path if this editor is backed by a local file.
     /// Returns `None` for remote files. Used by LSP and other local-only code paths.
     pub fn file_path(&self) -> Option<&Path> {
@@ -1912,6 +3687,9 @@ impl LocalCodeEditorView {
 
         // Re-subscribe to GlobalBufferModel events for the new file_id.
         Self::subscribe_to_global_buffer_events(file_id, ctx);
+        self.git_repo_status = None;
+        self.git_base = None;
+        self.refresh_git_base(ctx);
     }
 
     pub fn editor(&self) -> &ViewHandle<CodeEditorView> {
@@ -2058,35 +3836,165 @@ impl LocalCodeEditorView {
             })
     }
 
-    fn insert_selected_text_to_input(&mut self, ctx: &mut ViewContext<Self>) {
-        let Some(relative_file_path) = self.file_path_relative_to_terminal_view(ctx) else {
+    /// Opens the prompt for a question about the selected lines, or the cursor's line, addressed
+    /// to the Claude Code session best placed to take it.
+    fn show_ask_agent(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file) = self.file_path().map(Path::to_path_buf) else {
             return;
         };
+        let lines = self.read_selection(ctx, |editor, app| editor.selection_lines(app));
+        let Some((start, end)) = lines else {
+            return;
+        };
+        let window = ctx.window_id();
+        let Some(session) = live_sessions(ctx).into_iter().max_by_key(|session| {
+            ask_agent::fit(session.cwd.as_deref(), session.window == window, &file)
+        }) else {
+            self.show_ask_agent_toast("No Claude Code session is running to ask".to_string(), ctx);
+            return;
+        };
+        let agent = CLIAgent::Claude.command_prefix();
+        let title = match &session.session_id {
+            Some(id) => session_names::display_name(id, agent),
+            None => agent.to_string(),
+        };
+        let path = ask_agent::path_for_session(&file, session.cwd.as_deref());
+        let reference = ask_agent::reference(&path, start, end);
+        let label = format!("{reference}  →  {title}");
+        self.ask_target = Some((
+            ask_agent::Target {
+                terminal: session.terminal,
+                window: session.window,
+                title,
+            },
+            reference,
+        ));
+        self.ask_agent.update(ctx, |ask, ctx| ask.open(label, ctx));
+        ctx.focus(&self.ask_agent);
+        ctx.notify();
+    }
 
-        let mut line_range: Option<Range<LineCount>> = None;
-        let mut selected_text: Option<String> = None;
+    /// Reads the editor's selection, with a Vim visual selection turned into a plain one of whole
+    /// lines and Vim left in normal mode.
+    fn read_selection<R>(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+        read: impl FnOnce(&CodeEditorView, &AppContext) -> R,
+    ) -> R {
         self.editor.update(ctx, |editor, ctx| {
-            // If we have a vim visual selection, update the editor model to use that as a selection range
             let has_vim_visual = matches!(editor.vim_mode(ctx), Some(VimMode::Visual(_)));
             if has_vim_visual {
                 editor.model.update(ctx, |model, ctx| {
                     model.vim_visual_selection_range(MotionType::Linewise, false, ctx);
                 });
             }
-
-            if let Some((start, end)) = editor.selected_lines(ctx) {
-                // selected_lines() returns 1-indexed row numbers.
-                line_range = Some(LineCount::from(start as usize)..LineCount::from(end as usize));
-                selected_text = Some(editor.selected_text(ctx).unwrap_or_default());
-            }
-
-            // Enter normal mode
+            let selection = read(editor, ctx);
             if has_vim_visual {
                 editor.enter_vim_normal_mode(ctx);
             }
-        });
+            selection
+        })
+    }
 
-        let (Some(line_range), Some(selected_text)) = (line_range, selected_text) else {
+    fn close_ask_agent(&mut self, ctx: &mut ViewContext<Self>) {
+        self.ask_target = None;
+        self.ask_agent.update(ctx, |ask, ctx| ask.close(ctx));
+        self.editor.update(ctx, |editor, ctx| editor.focus(ctx));
+        ctx.notify();
+    }
+
+    fn handle_ask_agent_event(&mut self, event: &AskAgentEvent, ctx: &mut ViewContext<Self>) {
+        let question = match event {
+            AskAgentEvent::Close => return self.close_ask_agent(ctx),
+            AskAgentEvent::Send { question } => question,
+        };
+        let Some((target, reference)) = self.ask_target.clone() else {
+            return;
+        };
+        // Enter on a session's own permission prompt would answer it, so the question waits.
+        let blocked = CLIAgentSessionsModel::as_ref(ctx)
+            .session(target.terminal)
+            .is_some_and(|session| matches!(session.status, CLIAgentSessionStatus::Blocked { .. }));
+        if blocked {
+            self.show_ask_agent_toast(
+                format!(
+                    "{} is waiting on your answer; reply there, then send",
+                    target.title
+                ),
+                ctx,
+            );
+            return;
+        }
+        let prompt = format!("{reference} {question}");
+        let sent = ctx
+            .view_with_id::<TerminalView>(target.window, target.terminal)
+            .is_some_and(|terminal| {
+                terminal.update(ctx, |terminal, ctx| {
+                    terminal.submit_prompt_to_cli_agent(&prompt, ctx)
+                })
+            });
+        let message = if sent {
+            format!("Sent to {}", target.title)
+        } else {
+            format!("{} is no longer running", target.title)
+        };
+        self.show_ask_agent_toast(message, ctx);
+        self.asked = sent.then_some(target);
+        self.close_ask_agent(ctx);
+    }
+
+    /// Says so once the session asked reports taking the prompt.
+    fn confirm_asked_agent(
+        &mut self,
+        event: &CLIAgentSessionsModelEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(asked) = self
+            .asked
+            .as_ref()
+            .filter(|asked| asked.terminal == event.terminal_view_id())
+        else {
+            return;
+        };
+        match event {
+            CLIAgentSessionsModelEvent::StatusChanged {
+                is_prompt_submit: true,
+                ..
+            } => {
+                let message = format!("{} is working on it", asked.title);
+                self.asked = None;
+                self.show_ask_agent_toast(message, ctx);
+            }
+            CLIAgentSessionsModelEvent::Ended { .. } => self.asked = None,
+            CLIAgentSessionsModelEvent::StatusChanged { .. }
+            | CLIAgentSessionsModelEvent::Started { .. }
+            | CLIAgentSessionsModelEvent::SessionUpdated { .. } => {}
+        }
+    }
+
+    fn show_ask_agent_toast(&self, message: String, ctx: &mut ViewContext<Self>) {
+        let window_id = ctx.window_id();
+        ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+            let toast = DismissibleToast::default(message).with_object_id("ask_agent".to_string());
+            toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+        });
+    }
+
+    fn insert_selected_text_to_input(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(relative_file_path) = self.file_path_relative_to_terminal_view(ctx) else {
+            return;
+        };
+
+        let selection = self.read_selection(ctx, |editor, app| {
+            // selected_lines() returns 1-indexed row numbers.
+            editor.selected_lines(app).map(|(start, end)| {
+                (
+                    LineCount::from(start as usize)..LineCount::from(end as usize),
+                    editor.selected_text(app).unwrap_or_default(),
+                )
+            })
+        });
+        let Some((line_range, selected_text)) = selection else {
             return;
         };
 
@@ -2121,7 +4029,117 @@ impl LocalCodeEditorView {
             MenuItemFields::new("Find references")
                 .with_on_select_action(LocalCodeEditorAction::FindReferences)
                 .into_item(),
+            MenuItemFields::new("Show callers")
+                .with_on_select_action(LocalCodeEditorAction::ShowCallHierarchy { incoming: true })
+                .into_item(),
+            MenuItemFields::new("Show callees")
+                .with_on_select_action(LocalCodeEditorAction::ShowCallHierarchy { incoming: false })
+                .into_item(),
         ]
+    }
+
+    /// `textDocument/documentSymbol` for this file, when a language server serves it.
+    pub fn document_symbols(
+        &self,
+        app: &AppContext,
+    ) -> Option<
+        impl std::future::Future<Output = anyhow::Result<Option<lsp_types::DocumentSymbolResponse>>>
+        + use<>,
+    > {
+        let path = self.file_path()?.to_path_buf();
+        self.primary_lsp_server()?
+            .as_ref(app)
+            .document_symbols(path)
+            .ok()
+    }
+
+    /// Shows the callers (`incoming`) or callees of the symbol at `position`, or at the cursor,
+    /// as excerpts with the call sites highlighted.
+    pub fn show_call_hierarchy(
+        &mut self,
+        position: Option<lsp::types::Location>,
+        incoming: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.context_menu_state.is_open = false;
+        let (Some(server), Some(path)) = (
+            self.primary_lsp_server().cloned(),
+            self.file_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let position =
+            position.unwrap_or_else(|| self.editor().as_ref(ctx).cursor_lsp_position(ctx));
+        let prepare = match server.as_ref(ctx).prepare_call_hierarchy(path, position) {
+            Ok(prepare) => prepare,
+            Err(error) => {
+                log::info!("Failed to prepare call hierarchy: {error}");
+                return;
+            }
+        };
+        ctx.spawn(prepare, move |me, items, ctx| {
+            let Some(item) = items.ok().and_then(|items| items.into_iter().next()) else {
+                return;
+            };
+            let Some(server) = me.primary_lsp_server().cloned() else {
+                return;
+            };
+            let name = item.name.clone();
+            if incoming {
+                let Ok(calls) = server.as_ref(ctx).incoming_calls(item) else {
+                    return;
+                };
+                ctx.spawn(calls, move |me, calls, ctx| {
+                    let sites = calls
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|call| {
+                            Some((lsp::lsp_uri_to_path(&call.from.uri).ok()?, call.from_ranges))
+                        })
+                        .collect();
+                    me.show_call_sites(format!("Callers of {name}"), sites, ctx);
+                });
+            } else {
+                let Ok(item_path) = lsp::lsp_uri_to_path(&item.uri) else {
+                    return;
+                };
+                let Ok(calls) = server.as_ref(ctx).outgoing_calls(item) else {
+                    return;
+                };
+                ctx.spawn(calls, move |me, calls, ctx| {
+                    let sites = calls
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|call| (item_path.clone(), call.from_ranges))
+                        .collect();
+                    me.show_call_sites(format!("Callees of {name}"), sites, ctx);
+                });
+            }
+        });
+    }
+
+    fn show_call_sites(
+        &mut self,
+        title: String,
+        sites: Vec<(PathBuf, Vec<lsp_types::Range>)>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let results = ctx.add_typed_action_view(|ctx| MultiBufferView::new(title, ctx));
+        results.update(ctx, |results, ctx| {
+            for (path, ranges) in sites {
+                let spans = ranges.into_iter().map(|range| MatchSpan {
+                    line: range.start.line as usize,
+                    column: range.start.character as usize,
+                    len: if range.end.line == range.start.line {
+                        range.end.character.saturating_sub(range.start.character) as usize
+                    } else {
+                        0
+                    },
+                });
+                results.add_matches(BufferFileLocation::Local(path), spans, ctx);
+            }
+        });
+        ctx.emit(LocalCodeEditorEvent::ShowResults(results));
     }
 
     /// Perform find references at the cursor position and show the references card.
@@ -2148,45 +4166,29 @@ impl LocalCodeEditorView {
             return;
         }
         let lsp_position = self.editor().as_ref(ctx).cursor_lsp_position(ctx);
-        let Some(source_server_id) = self.lsp_server.as_ref().map(|s| s.as_ref(ctx).id()) else {
+        let Some(source_server_id) = self
+            .lsp_server_with(LspCapability::Definition, ctx)
+            .map(|s| s.as_ref(ctx).id())
+        else {
             log::debug!("No LSP server available for goto definition");
             return;
         };
 
-        let server_type_name = self
-            .lsp_server
-            .as_ref()
-            .map(|s| s.as_ref(ctx).server_name());
-
         self.call_goto_definition(
             lsp_position,
-            move |_me, result, ctx| {
-                let had_result = matches!(&result, Ok(locations) if !locations.is_empty());
-
-                if let Some(server_type) = server_type_name {
-                    send_telemetry_from_ctx!(
-                        LspTelemetryEvent::GotoDefinition {
-                            server_type,
-                            had_result,
-                        },
-                        ctx
-                    );
+            move |_me, result, ctx| match result {
+                Ok(locations) => {
+                    if let Some(location) = locations.first() {
+                        ctx.emit(LocalCodeEditorEvent::GotoDefinition {
+                            path: location.target.path.clone(),
+                            line: location.target.location.line,
+                            column: location.target.location.column,
+                            source_server_id,
+                        });
+                    }
                 }
-
-                match result {
-                    Ok(locations) => {
-                        if let Some(location) = locations.first() {
-                            ctx.emit(LocalCodeEditorEvent::GotoDefinition {
-                                path: location.target.path.clone(),
-                                line: location.target.location.line,
-                                column: location.target.location.column,
-                                source_server_id,
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        log::debug!("Failed to get goto definition: {e}");
-                    }
+                Err(e) => {
+                    log::debug!("Failed to get goto definition: {e}");
                 }
             },
             ctx,
@@ -2247,7 +4249,12 @@ impl View for LocalCodeEditorView {
     }
 
     fn on_focus(&mut self, focus_ctx: &warpui::FocusContext, ctx: &mut ViewContext<Self>) {
-        if focus_ctx.is_self_focused() {
+        if !focus_ctx.is_self_focused() {
+            return;
+        }
+        if self.ask_agent.as_ref(ctx).is_open() {
+            ctx.focus(&self.ask_agent);
+        } else {
             self.editor.update(ctx, |editor, ctx| editor.focus(ctx));
         }
     }
@@ -2273,7 +4280,7 @@ impl View for LocalCodeEditorView {
                 let banner = render_remote_disconnected_banner(appearance);
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = ChildView::new(&self.editor).finish();
+                let editor_view = self.render_editor_child(app);
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -2293,7 +4300,7 @@ impl View for LocalCodeEditorView {
                 );
                 let mut col = Flex::column().with_child(banner);
 
-                let editor_view = ChildView::new(&self.editor).finish();
+                let editor_view = self.render_editor_child(app);
                 if self.editor.as_ref(app).needs_vertical_constraint() {
                     col.add_child(Shrinkable::new(1., editor_view).finish());
                 } else {
@@ -2301,7 +4308,7 @@ impl View for LocalCodeEditorView {
                 }
                 col.finish()
             } else {
-                ChildView::new(&self.editor).finish()
+                self.render_editor_child(app)
             };
 
         let base_with_handler =
@@ -2316,6 +4323,7 @@ impl View for LocalCodeEditorView {
             .with_child(base_with_handler);
 
         let editor = self.editor().as_ref(app);
+        let mut tooltips = Vec::new();
         if self.selection_as_context_tooltip.is_some() {
             // When a single terminal exists in the window and the user has made a selection (but isn't currently selecting),
             // we render a tooltip that allows them to add the selected text to the terminal context.
@@ -2324,11 +4332,12 @@ impl View for LocalCodeEditorView {
                 && FeatureFlag::SelectionAsContext.is_enabled()
                 && !editor.is_selecting()
             {
-                let tooltip = self.render_selection_tooltip(app);
-                if let Some(tooltip) = tooltip {
-                    stack.add_positioned_child(tooltip, editor.selection_position_anchor(app))
-                }
+                tooltips.extend(self.render_selection_tooltip(app));
             }
+        }
+        if !tooltips.is_empty() {
+            let row = Flex::row().with_spacing(6.).with_children(tooltips).finish();
+            stack.add_positioned_child(row, editor.selection_position_anchor(app));
         }
 
         // Render context menu if open
@@ -2372,12 +4381,25 @@ impl View for LocalCodeEditorView {
             }
         }
 
-        // Render LSP hover tooltip if available (render last so it appears on top)
-        if let (Some(hover_tooltip), Some(positioning)) = (
-            self.render_hover_tooltip(app),
-            self.hover_tooltip_positioning(app),
-        ) {
-            stack.add_positioned_overlay_child(hover_tooltip, positioning);
+        stack.extend(
+            [
+                self.anchored_hover_tooltip(app),
+                self.render_completion_overlay(app),
+                self.render_signature_help(app),
+                self.render_code_actions_menu(app),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        stack.extend(self.anchored_blame(app));
+
+        if self.ask_agent.as_ref(app).is_open() {
+            let prompt = Dismiss::new(ChildView::new(&self.ask_agent).finish())
+                .on_dismiss(|ctx, _app| {
+                    ctx.dispatch_typed_action(LocalCodeEditorAction::CloseAskAgent);
+                })
+                .finish();
+            stack.add_overlay_child(prompt);
         }
 
         if let Some(footer) = &self.footer {
@@ -2400,9 +4422,19 @@ impl TypedActionView for LocalCodeEditorView {
 
     fn handle_action(&mut self, action: &Self::Action, ctx: &mut ViewContext<Self>) {
         match action {
+            LocalCodeEditorAction::CompletionAcceptRow(row) => {
+                self.editor
+                    .update(ctx, |editor, ctx| editor.accept_completion_row(*row, ctx));
+            }
+            LocalCodeEditorAction::CodeActionAcceptRow(row) => {
+                self.editor
+                    .update(ctx, |editor, ctx| editor.accept_code_action_row(*row, ctx));
+            }
             LocalCodeEditorAction::InsertSelectedTextToInput => {
                 self.insert_selected_text_to_input(ctx);
             }
+            LocalCodeEditorAction::AskAgent => self.show_ask_agent(ctx),
+            LocalCodeEditorAction::CloseAskAgent => self.close_ask_agent(ctx),
             LocalCodeEditorAction::SaveFile => {
                 if let Err(ImmediateSaveError::FailedToSave(err)) = self.save_local(ctx) {
                     report_error!(&err);
@@ -2429,7 +4461,9 @@ impl TypedActionView for LocalCodeEditorView {
                 }
             }
             LocalCodeEditorAction::NavigateToTarget(location) => {
-                let Some(source_server_id) = self.lsp_server.as_ref().map(|s| s.as_ref(ctx).id())
+                let Some(source_server_id) = self
+                    .lsp_server_with(LspCapability::Definition, ctx)
+                    .map(|s| s.as_ref(ctx).id())
                 else {
                     log::debug!("No LSP server available for navigate to target");
                     return;
@@ -2449,6 +4483,22 @@ impl TypedActionView for LocalCodeEditorView {
             LocalCodeEditorAction::FindReferences => {
                 self.context_menu_state.is_open = false;
                 self.find_references_at_cursor(ctx);
+            }
+            LocalCodeEditorAction::ShowCallHierarchy { incoming } => {
+                self.show_call_hierarchy(None, *incoming, ctx);
+            }
+            LocalCodeEditorAction::OpenBlameCommitUrl(url) => {
+                self.blame_text_mouse = Default::default();
+                self.blame_tip_mouse = Default::default();
+                ctx.open_url(url);
+                ctx.notify();
+            }
+            LocalCodeEditorAction::SetSideBySideDiff(side_by_side) => {
+                CodeSettings::handle(ctx).update(ctx, |settings, ctx| {
+                    warp_errors::report_if_error!(
+                        settings.side_by_side_diff.set_value(*side_by_side, ctx)
+                    )
+                });
             }
             LocalCodeEditorAction::OpenContextMenu => {
                 // Only show context menu if LSP is available
@@ -2475,6 +4525,16 @@ impl TypedActionView for LocalCodeEditorView {
 }
 
 /// Renders a banner warning that the file has saved changes not reflected in the diff
+/// Every server registered for `language`, highest priority first.
+#[cfg(feature = "local_fs")]
+fn server_types_for(language: LanguageId) -> Vec<lsp::ServerId> {
+    lsp::registry()
+        .servers_for(language)
+        .into_iter()
+        .map(|manifest| lsp::ServerId::new(&manifest.id))
+        .collect()
+}
+
 pub fn render_unsaved_changes_banner(
     appearance: &Appearance,
     discard_mouse_state: MouseStateHandle,

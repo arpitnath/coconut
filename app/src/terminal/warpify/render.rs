@@ -15,7 +15,6 @@ use warpui::{AppContext, Element, EventContext, PaintContext, SingletonEntity as
 
 use super::SubshellSource;
 use super::settings::WarpifySettings;
-use crate::ai::blocklist::inline_action::inline_action_icons;
 use crate::ui_components::blended_colors;
 
 /// The flag font size varies with the monospace font width, but if it gets too big it will start
@@ -31,8 +30,6 @@ const WARP_DRIVE_ENV_VAR_COLLECTION_ICON_COLOR: u32 = 0xC464FFFF;
 const ICON_MARGIN: f32 = 4.;
 const TERMINAL_ICON: &str = "bundled/svg/terminal.svg";
 pub const HORIZONTAL_TEXT_MARGIN: f32 = 20.;
-pub const SSH_DOCS_URL: &str = "https://docs.warp.dev/terminal/warpify/ssh";
-pub const SUBSHELL_DOCS_URL: &str = "https://docs.warp.dev/terminal/warpify/subshells";
 
 /// Errored blocks have a red stripe, and subshells have a gray one.
 pub const LEFT_STRIPE_WIDTH: f32 = 5.;
@@ -86,7 +83,12 @@ pub fn header_row(
 }
 
 fn green_check_icon(appearance: &Appearance, size: f32) -> Box<dyn Element> {
-    ConstrainedBox::new(inline_action_icons::green_check_icon(appearance).finish())
+    let icon = Icon::new(
+        crate::ui_components::icons::Icon::Check.into(),
+        warp_core::ui::theme::AnsiColorIdentifier::Green
+            .to_ansi_color(&appearance.theme().terminal_colors().normal),
+    );
+    ConstrainedBox::new(icon.finish())
         .with_max_height(size)
         .with_max_width(size)
         .finish()
@@ -181,7 +183,7 @@ pub fn render_never_warpify_ssh_link(
     let link = appearance
         .ui_builder()
         .link(
-            "Never Warpify this host".into(),
+            "Never attach to this host".into(),
             None,
             Some(Box::new({
                 let ssh_host = ssh_host.clone();

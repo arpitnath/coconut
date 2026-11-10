@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ai::diff_validation::DiffType;
+use code_types::DiffType;
 use warp_core::ui::appearance::Appearance;
 use warp_editor::content::buffer::InitialBufferState;
 use warp_editor::render::model::LineCount;
@@ -80,6 +80,13 @@ impl LocalCodeEditorView {
 
     pub fn with_selection_as_context(self, _terminal_target_fn: Box<TerminalTargetFn>) -> Self {
         self
+    }
+
+    pub fn enable_hover_intel(
+        &mut self,
+        _root: std::path::PathBuf,
+        _changed: std::sync::Arc<std::collections::HashSet<String>>,
+    ) {
     }
 
     pub fn reset_with_state(&mut self, _state: InitialBufferState, _ctx: &mut ViewContext<Self>) {}

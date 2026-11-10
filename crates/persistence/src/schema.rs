@@ -8,26 +8,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    agent_conversations (id) {
-        id -> Integer,
-        conversation_id -> Text,
-        conversation_data -> Text,
-        last_modified_at -> Timestamp,
-        summary -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    agent_tasks (id) {
-        id -> Integer,
-        conversation_id -> Text,
-        task_id -> Text,
-        task -> Binary,
-        last_modified_at -> Timestamp,
-    }
-}
-
-diesel::table! {
     ai_document_panes (id) {
         id -> Integer,
         kind -> Text,
@@ -119,6 +99,7 @@ diesel::table! {
         code_pane_id -> Integer,
         tab_index -> Integer,
         local_path -> Nullable<Binary>,
+        diff_data -> Nullable<Text>,
     }
 }
 
@@ -363,6 +344,7 @@ diesel::table! {
         color -> Nullable<Text>,
         collapsed -> Bool,
         pinned -> Bool,
+        project -> Nullable<Text>,
     }
 }
 
@@ -374,6 +356,10 @@ diesel::table! {
         color -> Nullable<Text>,
         tab_group_id -> Nullable<Integer>,
         pinned -> Bool,
+        view_kind -> Nullable<Text>,
+        view_root -> Nullable<Text>,
+        default_view -> Bool,
+        view_roots -> Nullable<Text>,
     }
 }
 

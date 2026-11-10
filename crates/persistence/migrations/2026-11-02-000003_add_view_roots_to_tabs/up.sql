@@ -1,0 +1,1 @@
+ALTER TABLE tabs ADD COLUMN view_roots TEXT;
