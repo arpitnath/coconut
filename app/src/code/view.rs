@@ -73,6 +73,7 @@ use crate::terminal::cli_agent::{
 };
 use crate::ui_components::blended_colors;
 use crate::ui_components::buttons::icon_button;
+use crate::util::bindings::keybinding_name_to_display_string;
 use crate::util::path::{display_name_with_host, display_path_with_host};
 use crate::view_components::{DismissibleToast, MarkdownToggleEvent, MarkdownToggleView};
 use crate::workspace::util::get_context_target_terminal_view;
@@ -1788,6 +1789,62 @@ impl CodeView {
         }
     }
 
+    /// What the pane shows with no file open: where to go next, with the keys bound right now.
+    fn render_empty_state(app: &AppContext) -> Box<dyn Element> {
+        const HINTS: [(&str, &str); 5] = [
+            ("Go to file", "workspace:toggle_files_palette"),
+            ("Search in project", "workspace:left_panel_global_search"),
+            ("Show changes", "workspace:toggle_changes"),
+            ("Terminal drawer", "workspace:toggle_scratch_drawer"),
+            ("Command palette", "workspace:toggle_command_palette"),
+        ];
+        const HINT_FONT_SIZE: f32 = 13.;
+        const HINT_ROW_WIDTH: f32 = 260.;
+
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let label_color = blended_colors::text_sub(theme, theme.surface_1());
+        let key_color = theme.disabled_ui_text_color();
+
+        let mut column = Flex::column()
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center);
+        column.add_child(
+            Container::new(
+                Text::new_inline("No file open", appearance.ui_font_family(), 15.)
+                    .with_color(label_color)
+                    .finish(),
+            )
+            .with_margin_bottom(16.)
+            .finish(),
+        );
+        for (label, binding_name) in HINTS {
+            let Some(keys) = keybinding_name_to_display_string(binding_name, app) else {
+                continue;
+            };
+            let row = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
+                .with_child(
+                    Text::new_inline(label, appearance.ui_font_family(), HINT_FONT_SIZE)
+                        .with_color(label_color)
+                        .finish(),
+                )
+                .with_child(
+                    Text::new_inline(keys, appearance.ui_font_family(), HINT_FONT_SIZE)
+                        .with_color(key_color.into())
+                        .finish(),
+                )
+                .finish();
+            column.add_child(
+                Container::new(ConstrainedBox::new(row).with_width(HINT_ROW_WIDTH).finish())
+                    .with_margin_bottom(8.)
+                    .finish(),
+            );
+        }
+        Align::new(column.finish()).finish()
+    }
+
     fn relative_path(path: PathBuf, window_id: WindowId, app: &AppContext) -> String {
         let maybe_relative_path = ActiveSession::as_ref(app)
             .path_if_local(window_id)
@@ -2327,7 +2384,13 @@ impl CodeView {
                     .filter(|n| !n.is_empty())
             })
             .or_else(|| self.results_title(app))
-            .unwrap_or_else(|| "Untitled".to_string());
+            .unwrap_or_else(|| {
+                if self.tab_group.is_empty() {
+                    String::new()
+                } else {
+                    "Untitled".to_string()
+                }
+            });
 
         let appearance = Appearance::as_ref(app);
         let is_pane_dragging = header_ctx.draggable_state.is_dragging();
@@ -2590,7 +2653,7 @@ impl View for CodeView {
         let body = if let Some(tab) = tab {
             ChildView::new(&tab.editor_view).finish()
         } else {
-            Empty::new().finish()
+            Self::render_empty_state(app)
         };
 
         let mut container = Container::new(body).with_padding_top(PADDING);

@@ -2064,6 +2064,12 @@ impl PaneGroup {
         true
     }
 
+    /// Whether `pane_id` is the Editor view's last pane, which stays open with no file in it
+    /// rather than closing a view that only closes with its project.
+    fn keeps_empty_editor_pane(&self, pane_id: PaneId) -> bool {
+        !self.editor_roots.is_empty() && self.tab_strip_pane_ids() == [pane_id]
+    }
+
     /// Pane ids listed as sessions in the tab strip.
     pub fn tab_strip_pane_ids(&self) -> Vec<PaneId> {
         let mut ids = self.panes.visible_pane_ids();
@@ -2762,6 +2768,7 @@ impl PaneGroup {
         ctx: &mut ViewContext<Self>,
     ) {
         match event {
+            PaneEvent::Close if self.keeps_empty_editor_pane(pane_id) => ctx.notify(),
             PaneEvent::Close => self.close_pane(pane_id, ctx),
             PaneEvent::CloseAndFocus { pane_to_focus } => {
                 self.close_pane_and_focus(pane_id, *pane_to_focus, ctx);
