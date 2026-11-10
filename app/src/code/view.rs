@@ -586,7 +586,16 @@ impl CodeView {
             });
         }
 
-        ctx.subscribe_to_view(&code_editor, |me, _, event, ctx| match event {
+        ctx.subscribe_to_view(&code_editor, |me, editor, event, ctx| match event {
+            LocalCodeEditorEvent::GitDiffCleared => {
+                let cleared = me
+                    .tab_group
+                    .iter()
+                    .position(|tab| tab.diff.is_some() && tab.editor_view.id() == editor.id());
+                if let Some(index) = cleared {
+                    me.remove_tab_data_index(index, ctx);
+                }
+            }
             LocalCodeEditorEvent::FileLoaded => {
                 me.pane_configuration.update(ctx, |pane_config, ctx| {
                     pane_config.refresh_pane_header_overflow_menu_items(ctx);

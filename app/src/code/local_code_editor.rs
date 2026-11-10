@@ -195,6 +195,8 @@ pub enum LocalCodeEditorEvent {
     UserEdited,
     /// Emitted when the diff status changes (e.g., line counts update).
     DiffStatusUpdated,
+    /// The file a diff tab shows has no changes of that kind left.
+    GitDiffCleared,
     SelectionAddedAsContext {
         relative_file_path: String,
         /// 1-indexed line range of the selection: `[start, end]` both inclusive.
@@ -2807,6 +2809,9 @@ impl LocalCodeEditorView {
             }
             me.git_location = Some((base.repo_root.clone(), base.path.clone()));
             me.refresh_blame(base.repo_root.clone(), base.path.clone(), ctx);
+            if me.git_diff_cleared(&base, ctx) {
+                ctx.emit(LocalCodeEditorEvent::GitDiffCleared);
+            }
             if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
                 me.editor.update(ctx, |editor, ctx| {
                     editor.set_index(base.index.as_deref(), ctx);
@@ -2817,6 +2822,15 @@ impl LocalCodeEditorView {
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    fn git_diff_cleared(&self, base: &git_base::HeadBase, ctx: &AppContext) -> bool {
+        let Some(kind) = self.git_diff else {
+            return false;
+        };
+        let saved =
+            (!self.has_unsaved_changes(ctx)).then(|| self.editor.as_ref(ctx).text(ctx));
+        git_base::diff_cleared(kind, saved.as_ref().map(|text| text.as_str()), base)
     }
 
     /// Blames the saved file in the background; the buffer's lines follow once it's done.
