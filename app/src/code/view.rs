@@ -350,6 +350,11 @@ impl CodeView {
         view
     }
 
+    /// A code view with no file open, which shows the empty state.
+    pub fn new_empty(default_directory: Option<PathBuf>, ctx: &mut ViewContext<Self>) -> Self {
+        Self::new_internal(CodeSource::New { default_directory }, ctx)
+    }
+
     /// A code view whose only tab is `results`.
     #[cfg(not(target_family = "wasm"))]
     pub fn new_for_results(
