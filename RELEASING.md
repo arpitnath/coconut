@@ -1,112 +1,79 @@
-# Releasing Coconut (first pre-release)
+# Releasing Coconut
 
-Working notes for cutting the first signed macOS build to hand to a few people as a dmg. Nothing
-here has been run end to end yet: the facts below were read from the scripts on 2026-11-10, and
-the checklist is what has to be confirmed on the machine that holds the Apple Developer ID.
-
-Read `ONBOARDING.md` first for setup, the rules (no AI attribution in commits or PRs, `develop`
-is the base, `main` takes release merges only) and the dev loop.
+How to cut a signed, notarized Apple Silicon `Coconut.dmg` and hand it to people. Read
+`ONBOARDING.md` first for setup, the rules (no AI attribution in commits or PRs, `develop` is the
+base) and the dev loop.
 
 ## Goal
 
-A notarized, stapled `Coconut.dmg` that opens on someone else's Mac without a Gatekeeper warning,
-starts on a clean machine with no `~/.coconut`, and sends nothing to Warp's servers.
+A notarized, stapled dmg that opens on someone else's Mac without a Gatekeeper warning, starts on
+a clean machine with no `~/.coconut`, and sends nothing to Warp's servers.
 
-## What exists today
+## The two builds
 
-- `./script/run --release` builds `target/release/bundle/osx/Coconut.app`, signed with a local
-  "Apple Development" cert or ad hoc, using `script/Debug-Entitlements.plist`. This is the daily
-  build. It is not distributable: wrong cert type, `get-task-allow`, no notarization.
-- `./script/bundle` (→ `script/macos/bundle`) is Warp's distribution script, renamed but otherwise
-  inherited. For the app it builds with `release_bundle,extern_plist,jemalloc_pprof,
-  heap_usage_tracking,gui,nld_classifier_v3,nld_heuristic_v2`, bundles, signs, makes a dmg with
-  `create-dmg`, notarizes with `notarytool` and staples. Useful flags: `--nouniversal`,
-  `--arch aarch64`, `--selfsign`, `--nosign`, `--skip-build`, `--release-tag`,
-  `--dmg-name-suffix`, `--read-passwords-from-env`.
-- Bundle id `dev.coconut.Coconut`, URL scheme `coconut`, app version `0.1.0` (`app/Cargo.toml`),
-  minimum macOS 10.14 (`.cargo/config.toml` and `script/macos/bundle`, keep in sync).
-- There is no CI and no `.github/` directory. Releases are built by hand.
+- `./script/run --release` is the daily build: `target/release/bundle/osx/Coconut.app`, ad-hoc
+  signed with `script/Debug-Entitlements.plist` (`get-task-allow`). Not distributable.
+- `./script/bundle` (→ `script/macos/bundle`) is the distribution build: profile `release-lto`,
+  target `aarch64-apple-darwin`, features `release_bundle,extern_plist,gui`, hardened runtime,
+  `script/Entitlements.plist`. Output in `target/release-lto/bundle/osx/`: `Coconut.app`, the dmg
+  and `coconut.dSYM`. The script prints the dmg's sha256 at the end.
 
-## What in `script/macos/bundle` is still Warp's
+Both builds enable the same feature flags; `release_bundle` only embeds assets and sets the
+profiling output directory.
 
-Each of these must change, or be worked around, before the signed path can run:
+## One-time setup on the release machine
 
-1. `APPLE_TEAM_ID="2BBY89MBSN"` is Warp's team, hard-coded; it is also the `codesign -s` identity.
-2. Done: the app group is gone from `script/Entitlements.plist` and the code. State lives in
-   `~/Library/Application Support/dev.coconut.Coconut`; the first launch copies it out of Warp's
-   `~/Library/Group Containers/2BBY89MBSN.dev.warp` container (`migrate_legacy_data_dirs`).
-3. Signing only happens with `--read-passwords-from-env`; without it the script prints "Skipping
-   code-signing" and still produces an unsigned dmg. It then expects `WARP_DEVELOPER_ID_CERT`
-   (base64 p12), `WARP_DEVELOPER_ID_CERT_PASSWORD`, `WARP_CODESIGN_KEYCHAIN_PASSWORD`,
-   `WARP_NOTARIZATION_APPLE_ID` and `WARP_NOTARIZATION_PASSWORD` (an app-specific password).
-4. It runs `security list-keychains -s warp-codesign-keychain`, which replaces the user's keychain
-   search list with a temporary keychain and deletes that keychain on exit. That is fine on a CI
-   runner and harmful on a personal Mac. On a personal Mac the Developer ID cert is already in the
-   login keychain, so the keychain step should be skipped and `codesign` pointed at the identity.
-5. The dmg volume is named `Warp` and uses `app/assets/resources/mac/warp_install_image.png` as
-   its background; the cleanup trap detaches `/Volumes/Warp*`.
-6. The default is a universal binary, which needs the `x86_64-apple-darwin` target and doubles the
-   build. Decide: Apple Silicon only (`--arch aarch64`) for the first build, or universal.
-7. `--release-tag` only rewrites the plist version for tags shaped like
-   `vN.YYYY.MM.DD.HH.MM.channel_NN`. Decide the version scheme (plain `0.1.0` is enough to start).
+- `ONBOARDING.md` setup: full Xcode with the Metal toolchain, Rust (pinned), `protobuf`, `jq`,
+  `./script/install_cargo_bundle`.
+- `brew install create-dmg`.
+- `security find-identity -v -p codesigning` lists a "Developer ID Application" identity. An
+  "Apple Development" identity cannot be notarized.
+- Accept any pending agreement at developer.apple.com, create an app-specific password at
+  account.apple.com (Sign-In and Security → App-Specific Passwords), then store it:
+  `xcrun notarytool store-credentials coconut-notary --apple-id <apple id> --team-id <team id>`.
+  Check with `xcrun notarytool history --keychain-profile coconut-notary`. Changing the Apple ID
+  password revokes app-specific passwords; a later 401 means storing a new one.
 
-## Checklist for the release machine
+## Cutting a release
 
-Setup
+1. `./script/bundle --nosign --release-tag vX.Y.Z-pre` builds the distribution build ad-hoc
+   signed. Install it from the dmg and use it before signing anything.
+2. `./script/bundle --release-tag vX.Y.Z-pre` builds, signs with the keychain's Developer ID
+   identity, verifies the signature, makes the dmg, signs it, notarizes it with the
+   `coconut-notary` profile, staples it and checks it with `stapler validate` and `spctl`.
+   `CODESIGN_IDENTITY` and `NOTARY_PROFILE` override the identity and profile. If notarization
+   is still queued after `NOTARIZATION_TIMEOUT_SECONDS` (default 3600), the script prints the
+   `notarytool wait` and `stapler staple` commands to finish by hand.
+3. Check the build on a second macOS user account (no `~/.coconut`, nothing from the daily
+   build), opened from a browser download so the quarantine flag is set:
+   - Gatekeeper opens the dmg and the app without a warning.
+   - First launch goes straight to the workspace.
+   - Nothing reaches Warp: watch with `nettop -p <pid>` while opening a terminal, a project, the
+     editor, settings and a review.
+   - Menus, About, the dmg window and permission prompts say Coconut.
+   - Terminal, editor, LSP, Changes, blame, Reviews and asks work.
+4. Tag the commit `vX.Y.Z-pre`, push the tag, and attach the dmg to a GitHub release.
 
-- [ ] `ONBOARDING.md` setup done: full Xcode with the Metal toolchain, Rust (pinned 1.92.0),
-      `protobuf`, `jq`, `./script/install_cargo_bundle`.
-- [ ] `brew install create-dmg`.
-- [ ] `security find-identity -p codesigning -v` lists a "Developer ID Application" identity. An
-      "Apple Development" identity cannot be notarized.
-- [ ] Notary credentials stored once: `xcrun notarytool store-credentials` (Apple ID, team id,
-      app-specific password), then use `--keychain-profile` instead of passing passwords.
+The tag is compiled into the binary as `GIT_RELEASE_TAG`; the plist gets its numeric part
+(`v0.1.0-alpha.1` → `CFBundleShortVersionString` `0.1.0`), since Apple's version keys take
+integers only.
 
-Build
+## What to tell people who get a build
 
-- [ ] `./script/run --release` on `develop` builds and launches. This proves the machine before
-      any signing work.
-- [ ] `./script/bundle --nosign --arch aarch64` produces `Coconut.app` and `Coconut.dmg`. This is
-      the first run of the distribution feature set (`release_bundle`); expect differences from
-      the daily build and note them. It also needs the settings schema step and the dock tile
-      plugin (`app/DockTilePlugin`, built by `app/build.rs`) to succeed.
-- [ ] Sign with the hardened runtime, the release entitlements and a timestamp; verify with
-      `codesign --verify --deep --strict -vv Coconut.app`.
-- [ ] Notarize the dmg, staple it, then `xcrun stapler validate Coconut.dmg` and
-      `spctl -a -t open --context context:primary-signature -vv Coconut.dmg`.
+- Apple Silicon Macs only. No auto-update: a new build replaces the app in Applications, and data
+  in `~/.coconut` and `~/Library/Application Support/dev.coconut.Coconut` stays.
+- Claude Code is the agent it observes.
+- SSH remote mode is not supported yet.
+- To report a problem, attach the zip from the Logs item in the user menu.
 
-Behaviour of the distributable build (check on a second user account or a clean Mac)
+## Known state
 
-- [ ] First launch with no `~/.coconut`: what the first screen is, and whether a login screen
-      still appears. Daily builds show one with "Skip for now"; friends should not see it.
-- [ ] No network calls to Warp: run with Little Snitch or `nettop` and open a terminal, a project,
-      the editor and settings. Look at telemetry, crash reporting (Sentry), autoupdate
-      (`app/src/autoupdate`) and anything behind the default cargo features `agent_mode`,
-      `shared_with_me`, `viewing_shared_sessions`, `global_ai_analytics_collection`.
-- [ ] Autoupdate does nothing (there is no release server).
-- [ ] Menus, About box, dmg window and permission prompts say Coconut, not Warp.
-- [ ] Terminal, editor, LSP, Changes and Review work; the app coexists with an installed Warp.
-- [ ] Open the downloaded dmg from another Mac's browser download (quarantine flag set) and
-      confirm Gatekeeper opens it without a warning.
-
-## Decisions to take before building
-
-- Architecture: Apple Silicon only, or universal.
-- Version and tag scheme; whether the build is cut from `develop` or merged to `main` first.
-- Whether to keep `jemalloc_pprof,heap_usage_tracking` in a build for other people.
-- How friends receive it (GitHub release on the private repo, or a direct link) and how they
-  report problems (`~/Library/Logs/coconut.log` is the log to ask for).
-- What to tell them up front: macOS only, no autoupdate, data in `~/.coconut`, Claude Code is the
-  agent it observes.
-
-## State of `develop` at the time of writing
-
-- Recently merged and not yet used in a release build: the editor tab right-click menu, the empty
-  Editor state, diff tabs closing when their file is clean, the Appearance cursor shape in the
-  code editor, and ask-the-agent on `cmd-shift-L`. Verify these by hand in the first release
-  build.
-- Two `workspace::view` unit tests fail on `develop`:
-  `test_left_panel_window_scoped_non_following_tab_does_not_reconcile_but_updates_window_state`
-  and `test_vertical_tabs_context_menu_does_not_show_hover_only_tab_bar`.
+- Used only in the daily build so far: the editor tab right-click menu, the empty Editor state, diff tabs closing when clean, the Appearance cursor
+  shape in the code editor, ask-the-agent on `cmd-shift-L`, and Reviews (#38–#40). Click through
+  them in each release build.
+- Failing unit tests on `develop`: two `workspace::view` tests
+  (`test_left_panel_window_scoped_non_following_tab_does_not_reconcile_but_updates_window_state`,
+  `test_vertical_tabs_context_menu_does_not_show_hover_only_tab_bar`) and `local_control`'s
+  `catalog_has_exactly_84_retained_actions` (80 actions).
 - `develop` is not rustfmt-clean, so `./script/format` produces a large unrelated diff.
 - The build emits 382 warnings.
