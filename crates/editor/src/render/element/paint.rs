@@ -21,7 +21,7 @@ use crate::render::model::{
 const DEFAULT_BLOCK_CURSOR_WIDTH: f32 = 8.;
 
 /// Cursor display types for vim mode support.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum CursorDisplayType {
     #[default]
     Bar,
