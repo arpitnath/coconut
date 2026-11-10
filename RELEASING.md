@@ -55,7 +55,7 @@ Each of these must change, or be worked around, before the signed path can run:
 Setup
 
 - [ ] `ONBOARDING.md` setup done: full Xcode with the Metal toolchain, Rust (pinned 1.92.0),
-      `protobuf`, `jq`, `git-lfs`, `./script/install_cargo_bundle`.
+      `protobuf`, `jq`, `./script/install_cargo_bundle`.
 - [ ] `brew install create-dmg`.
 - [ ] `security find-identity -p codesigning -v` lists a "Developer ID Application" identity. An
       "Apple Development" identity cannot be notarized.

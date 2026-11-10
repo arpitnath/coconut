@@ -60,8 +60,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profil
 source ~/.cargo/env
 
 # 3. Build tools
-brew install protobuf jq git-lfs
-git lfs install --local && git lfs pull
+brew install protobuf jq
 ./script/install_cargo_bundle
 cargo fetch            # optional: downloads all crates up front (~2 GB)
 ```
