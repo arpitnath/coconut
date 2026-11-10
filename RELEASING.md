@@ -32,9 +32,9 @@ starts on a clean machine with no `~/.coconut`, and sends nothing to Warp's serv
 Each of these must change, or be worked around, before the signed path can run:
 
 1. `APPLE_TEAM_ID="2BBY89MBSN"` is Warp's team, hard-coded; it is also the `codesign -s` identity.
-2. `script/Entitlements.plist` declares the app group `2BBY89MBSN.dev.warp`. A cert from another
-   team cannot sign that; drop the group unless something still needs it (check for
-   `application-groups` / app-group container use in `app/` and `crates/`).
+2. Done: the app group is gone from `script/Entitlements.plist` and the code. State lives in
+   `~/Library/Application Support/dev.coconut.Coconut`; the first launch copies it out of Warp's
+   `~/Library/Group Containers/2BBY89MBSN.dev.warp` container (`migrate_legacy_data_dirs`).
 3. Signing only happens with `--read-passwords-from-env`; without it the script prints "Skipping
    code-signing" and still produces an unsigned dmg. It then expects `WARP_DEVELOPER_ID_CERT`
    (base64 p12), `WARP_DEVELOPER_ID_CERT_PASSWORD`, `WARP_CODESIGN_KEYCHAIN_PASSWORD`,

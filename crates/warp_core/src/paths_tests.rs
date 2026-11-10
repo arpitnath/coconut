@@ -39,7 +39,10 @@ fn test_config_local_dir_path() {
 #[cfg(target_os = "macos")]
 #[test]
 fn test_macos_config_dir_name_scopes_to_data_profile() {
-    assert_eq!(macos_config_dir_name_for(Channel::Coconut, None), ".coconut");
+    assert_eq!(
+        macos_config_dir_name_for(Channel::Coconut, None),
+        ".coconut"
+    );
     assert_eq!(
         macos_config_dir_name_for(Channel::Integration, None),
         ".coconut-integration"
@@ -161,13 +164,10 @@ fn test_tui_state_dir_is_tui_subdir_of_gui_state_base() {
     assert_eq!(tui_dir.file_name(), Some(std::ffi::OsStr::new("tui")));
 
     // The TUI state dir must be a direct `tui` child of the same base
-    // directory that holds the GUI's SQLite database (the secure state dir
-    // when available, otherwise the plain state dir), so the two front-ends
+    // directory that holds the GUI's SQLite database, so the two front-ends
     // keep sibling — never shared — databases.
-    let gui_state_base = secure_state_dir().unwrap_or_else(state_dir);
-    assert_eq!(tui_dir.parent(), Some(gui_state_base.as_path()));
+    assert_eq!(tui_dir.parent(), Some(state_dir().as_path()));
 }
-
 
 #[test]
 fn test_project_path_for_coconut_app_id() {
@@ -196,11 +196,86 @@ fn test_migrate_dir_copies_once_and_keeps_source() {
     std::fs::write(old.join("projects/p.json"), "{}").unwrap();
 
     migrate_dir(&old, &new).unwrap();
-    assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "a = 1");
+    assert_eq!(
+        std::fs::read_to_string(new.join("settings.toml")).unwrap(),
+        "a = 1"
+    );
     assert!(new.join("projects/p.json").exists());
     assert!(old.join("settings.toml").exists());
 
     std::fs::write(old.join("settings.toml"), "a = 2").unwrap();
     migrate_dir(&old, &new).unwrap();
-    assert_eq!(std::fs::read_to_string(new.join("settings.toml")).unwrap(), "a = 1");
+    assert_eq!(
+        std::fs::read_to_string(new.join("settings.toml")).unwrap(),
+        "a = 1"
+    );
+}
+
+#[test]
+fn test_migrate_entries_fills_an_existing_target_and_keeps_its_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("group");
+    let new = root.path().join("state");
+    std::fs::create_dir_all(old.join("lsp/rust")).unwrap();
+    std::fs::write(old.join("warp.sqlite"), "old db").unwrap();
+    std::fs::write(old.join("warp.sqlite-wal"), "old wal").unwrap();
+    std::fs::write(old.join("lsp/rust/a.log"), "log").unwrap();
+    std::fs::write(old.join("coconut.log"), "old log").unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("coconut.log"), "new log").unwrap();
+
+    migrate_entries(&old, &new).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(new.join("warp.sqlite")).unwrap(),
+        "old db"
+    );
+    assert_eq!(
+        std::fs::read_to_string(new.join("warp.sqlite-wal")).unwrap(),
+        "old wal"
+    );
+    assert!(new.join("lsp/rust/a.log").exists());
+    assert_eq!(
+        std::fs::read_to_string(new.join("coconut.log")).unwrap(),
+        "new log"
+    );
+    assert!(old.join("warp.sqlite").exists());
+    let leftovers = std::fs::read_dir(&new)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".migrating"))
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn test_migrate_entries_skips_sqlite_companions_of_a_database_already_in_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("group");
+    let new = root.path().join("state");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(old.join("warp.sqlite"), "old db").unwrap();
+    std::fs::write(old.join("warp.sqlite-wal"), "old wal").unwrap();
+    std::fs::write(old.join("warp.sqlite-shm"), "old shm").unwrap();
+    std::fs::write(new.join("warp.sqlite"), "new db").unwrap();
+
+    migrate_entries(&old, &new).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(new.join("warp.sqlite")).unwrap(),
+        "new db"
+    );
+    assert!(!new.join("warp.sqlite-wal").exists());
+    assert!(!new.join("warp.sqlite-shm").exists());
+}
+
+#[test]
+fn test_migrate_entries_without_a_source_creates_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let new = root.path().join("state");
+
+    migrate_entries(&root.path().join("missing"), &new).unwrap();
+
+    assert!(!new.exists());
 }
