@@ -32,7 +32,8 @@ use warp_editor::model::{CoreEditorModel, PlainTextEditorModel};
 use warp_editor::multiline::AnyMultilineString;
 use warp_editor::render::element::lens_element::RichTextElementLens;
 use warp_editor::render::element::{
-    DisplayOptions, DisplayStateHandle, RichTextElement, VerticalExpansionBehavior,
+    CursorDisplayType as ElementCursorType, DisplayOptions, DisplayStateHandle, RichTextElement,
+    VerticalExpansionBehavior,
 };
 use warp_editor::render::model::{
     AutoScrollMode, BlockSpacing, CODE_EDITOR_HIDDEN_SECTION_EXPANSION_LINES, Decoration,
@@ -92,7 +93,9 @@ use crate::code_review::pr_entry::EntryTarget;
 use crate::editor::InteractionState;
 use crate::features::FeatureFlag;
 use crate::notebooks::editor::rich_text_styles;
-use crate::settings::{AppEditorSettings, CodeEditorLineNumberMode, CodeSettings, FontSettings};
+use crate::settings::{
+    AppEditorSettings, CodeEditorLineNumberMode, CodeSettings, CursorDisplayType, FontSettings,
+};
 use crate::view_components::find::FindDirection;
 
 mod actions;
@@ -2296,6 +2299,18 @@ impl CodeEditorView {
     pub fn selected_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
         // Query the buffer model directly to determine if we have a selection
         let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        let offsets = selection_model.selection_offsets();
+        let selection_offsets = offsets.first();
+        if selection_offsets.head == selection_offsets.tail {
+            return None;
+        }
+        self.selection_lines(app)
+    }
+
+    /// The 1-indexed lines the selection spans, which is the cursor's line when nothing is
+    /// selected. `None` with several selections.
+    pub fn selection_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
 
         if !selection_model.is_single_selection() {
             return None;
@@ -2303,9 +2318,6 @@ impl CodeEditorView {
 
         let offsets = selection_model.selection_offsets();
         let selection_offsets = offsets.first();
-        if selection_offsets.head == selection_offsets.tail {
-            return None;
-        }
 
         let buffer = self.model.as_ref(app).buffer().as_ref(app);
         let (start_offset, end_offset) = (
@@ -2921,12 +2933,19 @@ impl View for CodeEditorView {
         let editable = self.is_editable(app);
 
         let focused = self.is_focused(app);
-        let blink_cursors = AppEditorSettings::as_ref(app).cursor_blink_enabled();
+        let editor_settings = AppEditorSettings::as_ref(app);
+        let blink_cursors = editor_settings.cursor_blink_enabled();
+        let cursor_type = match *editor_settings.cursor_display_type {
+            CursorDisplayType::Bar => ElementCursorType::Bar,
+            CursorDisplayType::Block => ElementCursorType::Block,
+            CursorDisplayType::Underline => ElementCursorType::Underline,
+        };
 
         let display_options = DisplayOptions {
             debug_bounds: false,
             focused,
             blink_cursors,
+            cursor_type,
             vertical_expansion_behavior: self.display_options.vertical_expansion_behavior,
             editable,
             ..Default::default()

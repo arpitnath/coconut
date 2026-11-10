@@ -68,6 +68,7 @@ pub(crate) fn initialize_app(app: &mut App) {
     app.add_singleton_model(|_| WorkspaceToastStack);
     app.add_singleton_model(NotebookKeybindings::new);
     app.add_singleton_model(|_| CLIAgentSessionsModel::new());
+    app.add_singleton_model(crate::code::session_names::SessionNames::new);
     app.add_singleton_model(AgentNotificationsModel::new);
     app.add_singleton_model(|_| SettingsPaneManager::new());
 

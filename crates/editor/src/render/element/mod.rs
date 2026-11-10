@@ -172,6 +172,9 @@ pub struct DisplayOptions {
     /// Whether or not cursor blinking is enabled.
     pub blink_cursors: bool,
 
+    /// The cursor's shape wherever Vim's mode doesn't set one.
+    pub cursor_type: CursorDisplayType,
+
     /// The block to record in the position cache as hovered. This is configurable so that the
     /// editor can choose when to update the hovered block based on mouse movement.
     pub hovered_block_start: Option<CharOffset>,
@@ -193,6 +196,7 @@ impl Default for DisplayOptions {
         Self {
             editable: true,
             blink_cursors: true,
+            cursor_type: CursorDisplayType::default(),
             debug_bounds: true,
             hovered_block_start: None,
             focused: true,
@@ -994,7 +998,7 @@ impl<V: EditorView> RichTextElement<V> {
                 VimMode::Replace => CursorDisplayType::Underline,
                 VimMode::Insert => CursorDisplayType::Bar,
             })
-            .unwrap_or(CursorDisplayType::Bar)
+            .unwrap_or(self.display_options.cursor_type)
     }
 }
 

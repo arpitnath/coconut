@@ -31,6 +31,7 @@ pub mod editor_management;
 pub mod blame;
 pub mod blame_card;
 pub mod agent_touch;
+pub mod ask_agent;
 pub mod edit_log;
 pub mod session_names;
 #[cfg(not(target_family = "wasm"))]

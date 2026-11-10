@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use warp_util::git::run_git_command;
 
-use super::editor_management::CommitSha;
+use super::editor_management::{CommitSha, DiffKind};
 
 #[cfg(test)]
 #[path = "git_base_tests.rs"]
@@ -34,6 +34,17 @@ pub struct HeadBase {
     /// The file's staged content. Only loaded when the file is committed, since only then can
     /// its changes be staged one at a time.
     pub index: Option<String>,
+}
+
+/// Whether a diff tab of `kind` has nothing left to show against `base`, the base loaded for that
+/// kind. `saved` is the file as saved, `None` while the buffer holds unsaved edits, so typing back
+/// to the base never counts.
+pub fn diff_cleared(kind: DiffKind, saved: Option<&str>, base: &HeadBase) -> bool {
+    match kind {
+        DiffKind::WorkingTree => saved == Some(base.text.as_str()),
+        DiffKind::Index => base.index.as_deref() == Some(base.text.as_str()),
+        DiffKind::Commit(_) => false,
+    }
 }
 
 /// Parses `git rev-parse --show-toplevel --show-prefix` run in the file's directory into the

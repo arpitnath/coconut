@@ -6,7 +6,7 @@ use warpui::{AppContext, EntityId, SingletonEntity, ViewContext, ViewHandle};
 use super::left_panel::LeftPanelAction;
 use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
 use crate::code::buffer_location::LocalOrRemotePath;
-use crate::code::editor_management::CodeSource;
+use crate::code::view::CodeView;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
 use crate::pane_group::{CodePane, PaneGroup};
@@ -342,13 +342,10 @@ impl Workspace {
 
     fn add_editor_view(&mut self, group_id: TabGroupId, ctx: &mut ViewContext<Self>) {
         let roots = self.editor_roots_for_group(group_id, ctx);
-        let pane = CodePane::new(
-            CodeSource::New {
-                default_directory: roots.first().cloned(),
-            },
-            None,
-            ctx,
-        );
+        let default_directory = roots.first().cloned();
+        let code_view =
+            ctx.add_typed_action_view(|ctx| CodeView::new_empty(default_directory, ctx));
+        let pane = CodePane::from_view(code_view, ctx);
         let index = self.index_after_group(group_id).unwrap_or(self.tabs.len());
         self.add_tab_from_existing_pane(Box::new(pane), index, Some(group_id), ctx);
         self.apply_view_kind(self.active_tab_index, ViewKind::Editor, roots, ctx);

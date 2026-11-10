@@ -49,7 +49,7 @@ use warp_util::sync::Condition;
 use warpui::r#async::Timer;
 use warpui::elements::{
     Anchored, AnchoredPlacement, Border, ChildAnchor, ChildView, Clipped, ClippedScrollStateHandle,
-    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DropShadow, Flex,
+    ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss, DropShadow, Flex,
     FormattedTextElement, HighlightedHyperlink, Hoverable, MainAxisAlignment, MainAxisSize,
     MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
     Rect, SavePosition, Shrinkable, Stack, Text,
@@ -86,7 +86,15 @@ use crate::code::editor_management::{CommitSha, DiffKind};
 use crate::editor::InteractionState;
 use crate::code::split_diff::{self, SplitDiffView};
 use crate::code::trail::TrailStore;
-use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage};
+use crate::code::ask_agent::{self, AskAgentView, Event as AskAgentEvent};
+use crate::code::{agent_touch, blame, blame_card, edit_log, git_base, git_stage, session_names};
+use crate::code_review::pr_entry::live_sessions;
+use crate::terminal::CLIAgent;
+use crate::terminal::cli_agent_sessions::{
+    CLIAgentSessionStatus, CLIAgentSessionsModel, CLIAgentSessionsModelEvent,
+};
+use crate::view_components::DismissibleToast;
+use crate::workspace::ToastStack;
 use warp_editor::content::version::BufferVersion;
 use crate::code_review::comments::CommentId;
 use crate::code_review::git_repo_model::{GitRepoModels, GitRepoStatusEvent, GitRepoStatusModel};
@@ -146,6 +154,13 @@ pub fn init(app: &mut AppContext) {
     )]);
     app.register_editable_bindings([
         EditableBinding::new(
+            "code_editor:ask_agent",
+            "Ask the agent about the selected lines",
+            LocalCodeEditorAction::AskAgent,
+        )
+        .with_context_predicate(id!("LocalCodeEditorView") & !id!("IMEOpen"))
+        .with_key_binding("cmdorctrl-shift-L"),
+        EditableBinding::new(
             "code_editor:show_callers",
             "Show callers",
             LocalCodeEditorAction::ShowCallHierarchy { incoming: true },
@@ -195,6 +210,8 @@ pub enum LocalCodeEditorEvent {
     UserEdited,
     /// Emitted when the diff status changes (e.g., line counts update).
     DiffStatusUpdated,
+    /// The file a diff tab shows has no changes of that kind left.
+    GitDiffCleared,
     SelectionAddedAsContext {
         relative_file_path: String,
         /// 1-indexed line range of the selection: `[start, end]` both inclusive.
@@ -280,6 +297,9 @@ pub enum LocalCodeEditorAction {
     SetSideBySideDiff(bool),
     /// Opens the blamed commit on the browser.
     OpenBlameCommitUrl(String),
+    /// Opens the prompt that sends the selected lines and a question to an agent session.
+    AskAgent,
+    CloseAskAgent,
 }
 
 #[derive(Default)]
@@ -478,6 +498,11 @@ pub struct LocalCodeEditorView {
     git_base: Option<String>,
     /// The staged text last given to the editor.
     git_index: Option<String>,
+    ask_agent: ViewHandle<AskAgentView>,
+    /// The session the open ask prompt sends to, and the place it asks about.
+    ask_target: Option<(ask_agent::Target, String)>,
+    /// The session last asked, until it reports taking the prompt.
+    asked: Option<ask_agent::Target>,
     /// The repo root and the file's path from it, once the file is known to be in a repo.
     git_location: Option<(PathBuf, String)>,
     git_base_request: Option<warpui::r#async::SpawnedFutureHandle>,
@@ -698,6 +723,14 @@ impl LocalCodeEditorView {
 
         let is_new_file = matches!(diff_type, Some(DiffType::Create { .. }));
 
+        let ask_agent = ctx.add_typed_action_view(AskAgentView::new);
+        ctx.subscribe_to_view(&ask_agent, |me, _, event, ctx| {
+            me.handle_ask_agent_event(event, ctx);
+        });
+        ctx.subscribe_to_model(&CLIAgentSessionsModel::handle(ctx), |me, _, event, ctx| {
+            me.confirm_asked_agent(event, ctx);
+        });
+
         // Set up debounce for hover requests
         let (hover_debounce_tx, hover_debounce_rx) = async_channel::unbounded();
         ctx.spawn_stream_local(
@@ -803,6 +836,9 @@ impl LocalCodeEditorView {
             diff_layout_mouse_states: Default::default(),
             git_base: None,
             git_index: None,
+            ask_agent,
+            ask_target: None,
+            asked: None,
             git_location: None,
             git_base_request: None,
             git_repo_status: None,
@@ -2807,6 +2843,9 @@ impl LocalCodeEditorView {
             }
             me.git_location = Some((base.repo_root.clone(), base.path.clone()));
             me.refresh_blame(base.repo_root.clone(), base.path.clone(), ctx);
+            if me.git_diff_cleared(&base, ctx) {
+                ctx.emit(LocalCodeEditorEvent::GitDiffCleared);
+            }
             if me.git_base.as_ref() != Some(&base.text) || me.git_index != base.index {
                 me.editor.update(ctx, |editor, ctx| {
                     editor.set_index(base.index.as_deref(), ctx);
@@ -2817,6 +2856,14 @@ impl LocalCodeEditorView {
             }
         });
         self.git_base_request = Some(handle);
+    }
+
+    fn git_diff_cleared(&self, base: &git_base::HeadBase, ctx: &AppContext) -> bool {
+        let Some(kind) = self.git_diff else {
+            return false;
+        };
+        let saved = (!self.has_unsaved_changes(ctx)).then(|| self.editor.as_ref(ctx).text(ctx));
+        git_base::diff_cleared(kind, saved.as_ref().map(|text| text.as_str()), base)
     }
 
     /// Blames the saved file in the background; the buffer's lines follow once it's done.
@@ -3789,35 +3836,165 @@ impl LocalCodeEditorView {
             })
     }
 
-    fn insert_selected_text_to_input(&mut self, ctx: &mut ViewContext<Self>) {
-        let Some(relative_file_path) = self.file_path_relative_to_terminal_view(ctx) else {
+    /// Opens the prompt for a question about the selected lines, or the cursor's line, addressed
+    /// to the Claude Code session best placed to take it.
+    fn show_ask_agent(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file) = self.file_path().map(Path::to_path_buf) else {
             return;
         };
+        let lines = self.read_selection(ctx, |editor, app| editor.selection_lines(app));
+        let Some((start, end)) = lines else {
+            return;
+        };
+        let window = ctx.window_id();
+        let Some(session) = live_sessions(ctx).into_iter().max_by_key(|session| {
+            ask_agent::fit(session.cwd.as_deref(), session.window == window, &file)
+        }) else {
+            self.show_ask_agent_toast("No Claude Code session is running to ask".to_string(), ctx);
+            return;
+        };
+        let agent = CLIAgent::Claude.command_prefix();
+        let title = match &session.session_id {
+            Some(id) => session_names::display_name(id, agent),
+            None => agent.to_string(),
+        };
+        let path = ask_agent::path_for_session(&file, session.cwd.as_deref());
+        let reference = ask_agent::reference(&path, start, end);
+        let label = format!("{reference}  →  {title}");
+        self.ask_target = Some((
+            ask_agent::Target {
+                terminal: session.terminal,
+                window: session.window,
+                title,
+            },
+            reference,
+        ));
+        self.ask_agent.update(ctx, |ask, ctx| ask.open(label, ctx));
+        ctx.focus(&self.ask_agent);
+        ctx.notify();
+    }
 
-        let mut line_range: Option<Range<LineCount>> = None;
-        let mut selected_text: Option<String> = None;
+    /// Reads the editor's selection, with a Vim visual selection turned into a plain one of whole
+    /// lines and Vim left in normal mode.
+    fn read_selection<R>(
+        &mut self,
+        ctx: &mut ViewContext<Self>,
+        read: impl FnOnce(&CodeEditorView, &AppContext) -> R,
+    ) -> R {
         self.editor.update(ctx, |editor, ctx| {
-            // If we have a vim visual selection, update the editor model to use that as a selection range
             let has_vim_visual = matches!(editor.vim_mode(ctx), Some(VimMode::Visual(_)));
             if has_vim_visual {
                 editor.model.update(ctx, |model, ctx| {
                     model.vim_visual_selection_range(MotionType::Linewise, false, ctx);
                 });
             }
-
-            if let Some((start, end)) = editor.selected_lines(ctx) {
-                // selected_lines() returns 1-indexed row numbers.
-                line_range = Some(LineCount::from(start as usize)..LineCount::from(end as usize));
-                selected_text = Some(editor.selected_text(ctx).unwrap_or_default());
-            }
-
-            // Enter normal mode
+            let selection = read(editor, ctx);
             if has_vim_visual {
                 editor.enter_vim_normal_mode(ctx);
             }
-        });
+            selection
+        })
+    }
 
-        let (Some(line_range), Some(selected_text)) = (line_range, selected_text) else {
+    fn close_ask_agent(&mut self, ctx: &mut ViewContext<Self>) {
+        self.ask_target = None;
+        self.ask_agent.update(ctx, |ask, ctx| ask.close(ctx));
+        self.editor.update(ctx, |editor, ctx| editor.focus(ctx));
+        ctx.notify();
+    }
+
+    fn handle_ask_agent_event(&mut self, event: &AskAgentEvent, ctx: &mut ViewContext<Self>) {
+        let question = match event {
+            AskAgentEvent::Close => return self.close_ask_agent(ctx),
+            AskAgentEvent::Send { question } => question,
+        };
+        let Some((target, reference)) = self.ask_target.clone() else {
+            return;
+        };
+        // Enter on a session's own permission prompt would answer it, so the question waits.
+        let blocked = CLIAgentSessionsModel::as_ref(ctx)
+            .session(target.terminal)
+            .is_some_and(|session| matches!(session.status, CLIAgentSessionStatus::Blocked { .. }));
+        if blocked {
+            self.show_ask_agent_toast(
+                format!(
+                    "{} is waiting on your answer; reply there, then send",
+                    target.title
+                ),
+                ctx,
+            );
+            return;
+        }
+        let prompt = format!("{reference} {question}");
+        let sent = ctx
+            .view_with_id::<TerminalView>(target.window, target.terminal)
+            .is_some_and(|terminal| {
+                terminal.update(ctx, |terminal, ctx| {
+                    terminal.submit_prompt_to_cli_agent(&prompt, ctx)
+                })
+            });
+        let message = if sent {
+            format!("Sent to {}", target.title)
+        } else {
+            format!("{} is no longer running", target.title)
+        };
+        self.show_ask_agent_toast(message, ctx);
+        self.asked = sent.then_some(target);
+        self.close_ask_agent(ctx);
+    }
+
+    /// Says so once the session asked reports taking the prompt.
+    fn confirm_asked_agent(
+        &mut self,
+        event: &CLIAgentSessionsModelEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(asked) = self
+            .asked
+            .as_ref()
+            .filter(|asked| asked.terminal == event.terminal_view_id())
+        else {
+            return;
+        };
+        match event {
+            CLIAgentSessionsModelEvent::StatusChanged {
+                is_prompt_submit: true,
+                ..
+            } => {
+                let message = format!("{} is working on it", asked.title);
+                self.asked = None;
+                self.show_ask_agent_toast(message, ctx);
+            }
+            CLIAgentSessionsModelEvent::Ended { .. } => self.asked = None,
+            CLIAgentSessionsModelEvent::StatusChanged { .. }
+            | CLIAgentSessionsModelEvent::Started { .. }
+            | CLIAgentSessionsModelEvent::SessionUpdated { .. } => {}
+        }
+    }
+
+    fn show_ask_agent_toast(&self, message: String, ctx: &mut ViewContext<Self>) {
+        let window_id = ctx.window_id();
+        ToastStack::handle(ctx).update(ctx, |toast_stack, ctx| {
+            let toast = DismissibleToast::default(message).with_object_id("ask_agent".to_string());
+            toast_stack.add_ephemeral_toast(toast, window_id, ctx);
+        });
+    }
+
+    fn insert_selected_text_to_input(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(relative_file_path) = self.file_path_relative_to_terminal_view(ctx) else {
+            return;
+        };
+
+        let selection = self.read_selection(ctx, |editor, app| {
+            // selected_lines() returns 1-indexed row numbers.
+            editor.selected_lines(app).map(|(start, end)| {
+                (
+                    LineCount::from(start as usize)..LineCount::from(end as usize),
+                    editor.selected_text(app).unwrap_or_default(),
+                )
+            })
+        });
+        let Some((line_range, selected_text)) = selection else {
             return;
         };
 
@@ -4072,7 +4249,12 @@ impl View for LocalCodeEditorView {
     }
 
     fn on_focus(&mut self, focus_ctx: &warpui::FocusContext, ctx: &mut ViewContext<Self>) {
-        if focus_ctx.is_self_focused() {
+        if !focus_ctx.is_self_focused() {
+            return;
+        }
+        if self.ask_agent.as_ref(ctx).is_open() {
+            ctx.focus(&self.ask_agent);
+        } else {
             self.editor.update(ctx, |editor, ctx| editor.focus(ctx));
         }
     }
@@ -4211,6 +4393,15 @@ impl View for LocalCodeEditorView {
         );
         stack.extend(self.anchored_blame(app));
 
+        if self.ask_agent.as_ref(app).is_open() {
+            let prompt = Dismiss::new(ChildView::new(&self.ask_agent).finish())
+                .on_dismiss(|ctx, _app| {
+                    ctx.dispatch_typed_action(LocalCodeEditorAction::CloseAskAgent);
+                })
+                .finish();
+            stack.add_overlay_child(prompt);
+        }
+
         if let Some(footer) = &self.footer {
             let mut col = Flex::column();
 
@@ -4242,6 +4433,8 @@ impl TypedActionView for LocalCodeEditorView {
             LocalCodeEditorAction::InsertSelectedTextToInput => {
                 self.insert_selected_text_to_input(ctx);
             }
+            LocalCodeEditorAction::AskAgent => self.show_ask_agent(ctx),
+            LocalCodeEditorAction::CloseAskAgent => self.close_ask_agent(ctx),
             LocalCodeEditorAction::SaveFile => {
                 if let Err(ImmediateSaveError::FailedToSave(err)) = self.save_local(ctx) {
                     report_error!(&err);

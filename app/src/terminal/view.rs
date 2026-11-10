@@ -11130,6 +11130,29 @@ impl TerminalView {
         true
     }
 
+    /// Pastes `prompt` into the active CLI agent's input and presses Enter, leaving focus where
+    /// it is. Returns `false` if no CLI agent is active.
+    pub fn submit_prompt_to_cli_agent(
+        &mut self,
+        prompt: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        // Enter goes in after the paste, so the agent's input holds the text before it submits.
+        const ENTER_AFTER_PASTE: Duration = Duration::from_millis(200);
+
+        if self.active_cli_agent(ctx).is_none() {
+            return false;
+        }
+        let mut bytes = escape_sequences::BRACKETED_PASTE_START.to_vec();
+        bytes.extend_from_slice(prompt.as_bytes());
+        bytes.extend_from_slice(escape_sequences::BRACKETED_PASTE_END);
+        self.write_to_pty(bytes, ctx);
+        let _ = ctx.spawn(Timer::after(ENTER_AFTER_PASTE), |me, _, ctx| {
+            me.write_to_pty(vec![escape_sequences::C0::CR], ctx);
+        });
+        true
+    }
+
     /// Sends code review comments to a running CLI agent's PTY.
     pub fn send_review_to_cli_agent(
         &mut self,
