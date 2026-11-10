@@ -30,6 +30,11 @@ pub const WARP_CONFIG_DIR: &str = ".coconut";
 
 const LEGACY_CONFIG_DIR: &str = ".warp-oss";
 
+/// Warp's app group, whose container held the macOS state directory until Coconut stopped using
+/// an app group.
+#[cfg(target_os = "macos")]
+const LEGACY_APP_GROUP: &str = "2BBY89MBSN.dev.warp";
+
 /// The name of the folder that stores Warp execution logs and network logs.
 /// This is currently only used on Windows to maintain backwards compatibility.
 pub const WARP_LOGS_DIR: &str = "logs";
@@ -253,42 +258,16 @@ pub fn state_dir() -> PathBuf {
         .to_owned()
 }
 
-/// Returns the path to the secure directory for non-portable application state data.
-///
-/// Prefer this over [`state_dir`] where possible.
-///
-/// On macOS, this will use the App Group container directory if available.
-pub fn secure_state_dir() -> Option<PathBuf> {
-    // Do not use the secure state directory in integration tests, which have a temporary home directory instead.
-    if ChannelState::channel() == Channel::Integration {
-        return None;
-    }
-
-    #[cfg(target_os = "macos")]
-    if let Some(app_group_root) = app_group_container_path() {
-        // The macOS project_path is the bundle ID (i.e. `dev.warp.Warp-Stable`).
-        let project_dirs = project_dirs()?;
-        return Some(
-            app_group_root
-                .join("Library/Application Support")
-                .join(project_dirs.project_path()),
-        );
-    }
-
-    None
-}
-
 /// Returns the path to the directory where non-portable application state
 /// data for the TUI front-end (`warp-tui`) should be stored.
 ///
-/// This is intentionally distinct from the GUI's state directory (see
-/// [`state_dir`] / [`secure_state_dir`]) so the two front-ends never share a
-/// SQLite database: they can be on different versions with different
-/// persistence schemas, and whichever binary is newer would otherwise migrate
-/// the shared database out from under the older one. Like other on-disk
-/// names, the `tui` directory name must not be changed once established.
+/// This is intentionally distinct from the GUI's state directory (see [`state_dir`]) so the two
+/// front-ends never share a SQLite database: they can be on different versions with different
+/// persistence schemas, and whichever binary is newer would otherwise migrate the shared database
+/// out from under the older one. Like other on-disk names, the `tui` directory name must not be
+/// changed once established.
 pub fn tui_state_dir() -> PathBuf {
-    secure_state_dir().unwrap_or_else(state_dir).join("tui")
+    state_dir().join("tui")
 }
 
 /// Returns the path to the directory containing the user's custom themes.
@@ -385,15 +364,27 @@ pub fn migrate_legacy_data_dirs() {
             Some(profile) => format!("{LEGACY_CONFIG_DIR}-{profile}"),
             None => LEGACY_CONFIG_DIR.to_owned(),
         };
-        pairs.push((home_dir.join(legacy_name), home_dir.join(warp_home_config_dir_name())));
+        pairs.push((
+            home_dir.join(legacy_name),
+            home_dir.join(warp_home_config_dir_name()),
+        ));
     }
     if let (Some(old), Some(new)) = (
-        project_dirs_for_app_id(AppId::new("dev", "warp", "WarpOss"), data_profile.as_deref()),
+        project_dirs_for_app_id(
+            AppId::new("dev", "warp", "WarpOss"),
+            data_profile.as_deref(),
+        ),
         project_dirs(),
     ) {
         pairs.push((old.data_dir().to_owned(), new.data_dir().to_owned()));
-        pairs.push((old.data_local_dir().to_owned(), new.data_local_dir().to_owned()));
-        pairs.push((old.config_local_dir().to_owned(), new.config_local_dir().to_owned()));
+        pairs.push((
+            old.data_local_dir().to_owned(),
+            new.data_local_dir().to_owned(),
+        ));
+        pairs.push((
+            old.config_local_dir().to_owned(),
+            new.config_local_dir().to_owned(),
+        ));
         pairs.push((old.cache_dir().to_owned(), new.cache_dir().to_owned()));
         if let (Some(old_state), Some(new_state)) = (old.state_dir(), new.state_dir()) {
             pairs.push((old_state.to_owned(), new_state.to_owned()));
@@ -408,6 +399,66 @@ pub fn migrate_legacy_data_dirs() {
             );
         }
     }
+
+    #[cfg(target_os = "macos")]
+    if let (Some(home_dir), Some(project_dirs)) = (dirs::home_dir(), project_dirs()) {
+        let old = home_dir
+            .join("Library/Group Containers")
+            .join(LEGACY_APP_GROUP)
+            .join("Library/Application Support")
+            .join(project_dirs.project_path());
+        let new = state_dir();
+        if let Err(err) = migrate_entries(&old, &new) {
+            log::error!(
+                "Failed to migrate {} to {}: {err}",
+                old.display(),
+                new.display()
+            );
+        }
+    }
+}
+
+/// Copies each entry of `old` that `new` does not have yet, so a `new` that already exists still
+/// receives what it is missing. A SQLite `-wal` or `-shm` file is skipped when `new` already has
+/// its database, since pairing it with a different database would corrupt that database. The old
+/// entries are left in place.
+#[cfg(any(target_os = "macos", test))]
+fn migrate_entries(old: &Path, new: &Path) -> std::io::Result<()> {
+    use std::collections::HashSet;
+    use std::ffi::OsStr;
+
+    if !old.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(new)?;
+    let existing = std::fs::read_dir(new)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<HashSet<_>>>()?;
+    for entry in std::fs::read_dir(old)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if existing.contains(&name) {
+            continue;
+        }
+        let database = name.to_str().and_then(|name| {
+            name.strip_suffix("-wal")
+                .or_else(|| name.strip_suffix("-shm"))
+        });
+        if database.is_some_and(|database| existing.contains(OsStr::new(database))) {
+            continue;
+        }
+        let target = new.join(&name);
+        if entry.file_type()?.is_dir() {
+            migrate_dir(&entry.path(), &target)?;
+        } else {
+            let mut staging_name = name.clone();
+            staging_name.push(".migrating");
+            let staging = new.join(staging_name);
+            std::fs::copy(entry.path(), &staging)?;
+            std::fs::rename(&staging, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate_dir(old: &Path, new: &Path) -> std::io::Result<()> {
@@ -439,42 +490,6 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Returns the path to the app's secure group container on macOS.
-///
-/// Returns `None` if the container URL cannot be resolved or converted.
-///
-/// See:
-/// * [Configuring app groups](https://developer.apple.com/documentation/Xcode/configuring-app-groups)
-/// * The [App Groups entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups?language=objc)
-/// * [`containerURLForSecurityApplicationGroupIdentifier`](https://developer.apple.com/documentation/foundation/filemanager/containerurl(forsecurityapplicationgroupidentifier:)?language=objc)
-#[cfg(target_os = "macos")]
-pub fn app_group_container_path() -> Option<PathBuf> {
-    use std::sync::LazyLock;
-    static CONTAINER_PATH: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
-        use objc2_foundation::{NSFileManager, NSString};
-
-        let fm = NSFileManager::defaultManager();
-        // Keep in sync with Entitlements.plist
-        let group_id = format!("{}.dev.warp", crate::macos::APPLE_TEAM_ID);
-        let group_id = NSString::from_str(&group_id);
-        // containerURLForSecurityApplicationGroupIdentifier always returns a value on macOS (unlike iOS).
-        // We have to double-check that the path points to a directory we can actually use. In addition to
-        // macOS returning a path that may not exist, processes may list the container directory without
-        // having permissions to read to or write from it.
-        if let Some(url) = fm.containerURLForSecurityApplicationGroupIdentifier(&group_id)
-            && let Some(ns_path) = url.path()
-        {
-            let path = PathBuf::from(ns_path.to_string());
-            if tempfile::tempfile_in(&path).is_ok() {
-                return Some(path);
-            }
-        }
-
-        None
-    });
-    LazyLock::force(&CONTAINER_PATH).clone()
 }
 
 /// Returns the path to resources included in the Warp distribution.
