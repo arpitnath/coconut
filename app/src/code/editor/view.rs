@@ -2299,6 +2299,18 @@ impl CodeEditorView {
     pub fn selected_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
         // Query the buffer model directly to determine if we have a selection
         let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
+        let offsets = selection_model.selection_offsets();
+        let selection_offsets = offsets.first();
+        if selection_offsets.head == selection_offsets.tail {
+            return None;
+        }
+        self.selection_lines(app)
+    }
+
+    /// The 1-indexed lines the selection spans, which is the cursor's line when nothing is
+    /// selected. `None` with several selections.
+    pub fn selection_lines(&self, app: &AppContext) -> Option<(u32, u32)> {
+        let selection_model = self.model.as_ref(app).buffer_selection_model().as_ref(app);
 
         if !selection_model.is_single_selection() {
             return None;
@@ -2306,9 +2318,6 @@ impl CodeEditorView {
 
         let offsets = selection_model.selection_offsets();
         let selection_offsets = offsets.first();
-        if selection_offsets.head == selection_offsets.tail {
-            return None;
-        }
 
         let buffer = self.model.as_ref(app).buffer().as_ref(app);
         let (start_offset, end_offset) = (
