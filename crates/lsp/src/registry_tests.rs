@@ -25,7 +25,7 @@ fn built_ins_keep_todays_commands() {
     assert_eq!(
         pyright.install,
         Install::Npm {
-            packages: vec!["pyright".to_string()]
+            packages: vec!["pyright@1.1.414".to_string()]
         }
     );
     let typescript = registry.get("typescript-language-server").unwrap();

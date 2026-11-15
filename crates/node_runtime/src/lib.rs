@@ -5,28 +5,22 @@
 //! (x64, arm64).
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
 
 cfg_if::cfg_if! {
     if #[cfg(feature = "local_fs")] {
         use flate2::read::GzDecoder;
         use futures::io::AsyncWriteExt;
-        use std::ffi::OsStr;
         use std::io::Read;
         use std::path::{Path, PathBuf};
         use tar::Archive;
         use command::r#async::Command;
-        use semver::Version;
     }
 }
 
-/// The pinned Node.js version to install.
+/// The Node.js every npm language server runs on, never the user's own. The servers' pinned
+/// versions in `crates/lsp/manifests` are tested against it; bump them together.
 #[cfg(feature = "local_fs")]
-const NODE_VERSION: &str = "v22.12.0";
-
-/// Minimum supported Node.js version for system-installed Node.
-#[cfg(feature = "local_fs")]
-const MIN_NODE_VERSION: Version = Version::new(20, 0, 0);
+const NODE_VERSION: &str = "v24.22.2";
 
 // Platform-specific paths for Node.js binaries
 cfg_if::cfg_if! {
@@ -36,26 +30,6 @@ cfg_if::cfg_if! {
     } else if #[cfg(feature = "local_fs")] {
         const NODE_BINARY_PATH: &str = "bin/node";
         const NPM_BINARY_PATH: &str = "bin/npm";
-    }
-}
-
-/// Information about an npm package from the npm registry.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct NpmInfo {
-    #[serde(default)]
-    dist_tags: NpmInfoDistTags,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub struct NpmInfoDistTags {
-    latest: Option<String>,
-}
-
-impl NpmInfo {
-    /// Returns the latest version of the package.
-    pub fn latest_version(&self) -> Option<&str> {
-        self.dist_tags.latest.as_deref()
     }
 }
 
@@ -389,147 +363,9 @@ where
     Ok(())
 }
 
-/// Finds a working Node.js binary, preferring our custom installation over system node.
-///
-/// This function checks:
-/// 1. First, our custom Node.js installation in the Warp data directory
-/// 2. Falls back to system Node.js if custom isn't available
-///
-/// # Arguments
-/// * `path_env_var` - The PATH environment variable to use when checking for system node.
-///   If None, system node will not be checked.
-///
-/// # Returns
-/// Returns the path to a working node binary, or `None` if no working node is found.
-/// For system node, returns `PathBuf::from("node")` to let PATH resolution handle it.
+/// Our Node.js binary, when it is installed and runs.
 #[cfg(feature = "local_fs")]
-pub async fn find_working_node_binary(path_env_var: Option<&str>) -> Option<PathBuf> {
-    // First, try our custom node installation
-    if let Ok(custom_node) = node_binary_path()
-        && custom_node.is_file()
-    {
-        let mut cmd = Command::new(&custom_node);
-        cmd.arg("--version");
-        if let Ok(output) = cmd.output().await
-            && output.status.success()
-        {
-            log::info!(
-                "Using custom node installation at {}",
-                custom_node.display()
-            );
-            return Some(custom_node);
-        }
-    }
-
-    // Fall back to system node if available
-    if let Some(path_env_var) = path_env_var
-        && detect_system_node(path_env_var).await.is_ok()
-    {
-        // System node is available and meets version requirements.
-        // Use "node" and let the PATH resolve it.
-        log::info!("Using system node");
-        return Some(PathBuf::from("node"));
-    }
-
-    log::info!("No working node binary found");
-    None
-}
-
-/// Detects and validates the system-installed Node.js meets the minimum version requirement.
-///
-/// This function runs `node --version` using the provided PATH environment variable
-/// and verifies that the installed version meets the minimum requirement.
-///
-/// # Arguments
-/// * `path_env_var` - The PATH environment variable value to use when running node
-///
-/// # Errors
-/// Returns an error if Node.js is not found or doesn't meet the minimum version.
-#[cfg(feature = "local_fs")]
-pub async fn detect_system_node(path_env_var: impl AsRef<OsStr>) -> Result<()> {
-    let path_env_var = path_env_var.as_ref();
-
-    // On Windows, we must use `cmd.exe /c node` so that the provided PATH
-    // (set via `.env("PATH", ...)`) is used for executable search.
-    // `CreateProcessW` uses the parent process's PATH, not the child's
-    // `lpEnvironment` PATH, so running `node` directly would find node.exe
-    // via Warp's inherited env rather than the captured interactive PATH.
-    #[cfg(windows)]
-    let output = Command::new("cmd.exe")
-        .args(["/c", "node", "--version"])
-        .env("PATH", path_env_var)
-        .output()
-        .await
-        .context("Failed to run node --version. Is Node.js installed?")?;
-
-    #[cfg(not(windows))]
-    let output = Command::new("node")
-        .env("PATH", path_env_var)
-        .arg("--version")
-        .output()
-        .await
-        .context("Failed to run node --version. Is Node.js installed?")?;
-
-    if !output.status.success() {
-        bail!(
-            "node --version failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let version_str = String::from_utf8_lossy(&output.stdout);
-    let version_str = version_str.trim().trim_start_matches('v');
-    let version = Version::parse(version_str)
-        .with_context(|| format!("Failed to parse Node.js version: {}", version_str))?;
-
-    if version < MIN_NODE_VERSION {
-        bail!(
-            "System Node.js version {} is too old. Minimum required: {}",
-            version,
-            MIN_NODE_VERSION
-        );
-    }
-
-    log::info!("Detected system Node.js {}", version);
-
-    Ok(())
-}
-
-/// Fetches the latest version of an npm package.
-///
-/// # Arguments
-/// * `client` - The HTTP client to use for the request
-/// * `package_name` - The name of the npm package
-///
-/// # Returns
-/// Returns the latest version string on success.
-pub async fn fetch_npm_package_version(
-    client: &http_client::Client,
-    package_name: &str,
-) -> Result<String> {
-    let url = format!("https://registry.npmjs.org/{}", package_name);
-
-    let response = client
-        .get(&url)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .with_context(|| format!("Failed to fetch npm info for {}", package_name))?;
-
-    if !response.status().is_success() {
-        bail!(
-            "npm registry returned status {} for {}",
-            response.status(),
-            package_name
-        );
-    }
-
-    let info: NpmInfo = response
-        .json()
-        .await
-        .with_context(|| format!("Failed to parse npm info for {}", package_name))?;
-
-    info.latest_version()
-        .map(|s| s.to_string())
-        .with_context(|| format!("No version found for npm package {}", package_name))
+pub async fn installed_node_binary() -> Option<PathBuf> {
+    let node = node_binary_path().ok()?;
+    is_valid_installation(&node).await.then_some(node)
 }

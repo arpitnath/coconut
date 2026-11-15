@@ -71,7 +71,7 @@ impl ManifestCandidate {
         let config = match &self.manifest.install {
             Install::Npm { packages } => {
                 let script = npm_bin_script(&self.install_dir(), packages, &self.manifest.command)?;
-                let node = node_runtime::find_working_node_binary(path_env_var).await?;
+                let node = node_runtime::installed_node_binary().await?;
                 CustomBinaryConfig {
                     binary_path: node,
                     prepend_args: vec![script.to_string_lossy().into_owned()],
@@ -200,30 +200,6 @@ impl ManifestCandidate {
             .map(str::to_string)
     }
 
-    async fn install_npm(
-        &self,
-        packages: &[String],
-        metadata: &LanguageServerMetadata,
-        executor: &CommandBuilder,
-    ) -> anyhow::Result<()> {
-        let npm = match Npm::find(executor).await {
-            Some(npm) => npm,
-            None => {
-                log::info!("System Node.js not found or too old, installing custom Node.js");
-                node_runtime::install_npm(&self.client).await?;
-                Npm::Custom {
-                    node: node_runtime::node_binary_path()?,
-                    npm: node_runtime::npm_binary_path()?,
-                }
-            }
-        };
-        let mut specs = packages.to_vec();
-        if let Some(first) = specs.first_mut() {
-            *first = format!("{}@{}", npm_package_name(first), metadata.version);
-        }
-        npm_install(executor, &npm, &self.install_dir(), &specs).await
-    }
-
     async fn install_github_release(
         &self,
         binary: &str,
@@ -328,6 +304,13 @@ fn npm_package_name(spec: &str) -> &str {
     }
 }
 
+/// The version a package spec pins: `typescript@5.9.3` → `5.9.3`, `pyright` → none.
+#[cfg(feature = "local_fs")]
+pub(crate) fn npm_package_version(spec: &str) -> Option<&str> {
+    spec.get(npm_package_name(spec).len() + 1..)
+        .filter(|version| !version.is_empty())
+}
+
 #[cfg(feature = "local_fs")]
 fn platform_binary(binary: &str) -> String {
     if cfg!(windows) {
@@ -364,33 +347,10 @@ pub(crate) fn has_root_marker(root: &Path, markers: &[String]) -> bool {
     })
 }
 
-/// How npm is run: from the shell PATH, or through our custom node.
+/// Runs our npm, on our Node, as `npm install --ignore-scripts <packages>` in `install_dir`.
 #[cfg(feature = "local_fs")]
-pub(crate) enum Npm {
-    System,
-    Custom { node: PathBuf, npm: PathBuf },
-}
-
-#[cfg(feature = "local_fs")]
-impl Npm {
-    /// npm from the shell PATH, else an already-installed custom node; never installs node.
-    pub(crate) async fn find(executor: &CommandBuilder) -> Option<Self> {
-        if let Some(path) = executor.path_env_var()
-            && node_runtime::detect_system_node(path).await.is_ok()
-        {
-            return Some(Self::System);
-        }
-        let node = node_runtime::node_binary_path().ok()?;
-        let npm = node_runtime::npm_binary_path().ok()?;
-        (node.is_file() && npm.is_file()).then_some(Self::Custom { node, npm })
-    }
-}
-
-/// Runs `npm install --ignore-scripts <packages>` in `install_dir`.
-#[cfg(feature = "local_fs")]
-pub(crate) async fn npm_install(
+async fn npm_install(
     executor: &CommandBuilder,
-    npm: &Npm,
     install_dir: &Path,
     packages: &[String],
 ) -> anyhow::Result<()> {
@@ -398,16 +358,10 @@ pub(crate) async fn npm_install(
         .await
         .with_context(|| format!("Failed to create {}", install_dir.display()))?;
 
-    // Custom node runs `node <npm_path>` to avoid relying on shebang resolution.
-    let mut cmd = match npm {
-        Npm::System => executor.command("npm"),
-        Npm::Custom { node, npm } => {
-            let mut c = executor.command(node);
-            c.arg(npm);
-            c
-        }
-    };
-    cmd.arg("install")
+    // `node <npm_path>` avoids relying on shebang resolution, which would pick the user's node.
+    let mut cmd = executor.command(node_runtime::node_binary_path()?);
+    cmd.arg(node_runtime::npm_binary_path()?)
+        .arg("install")
         .arg("--ignore-scripts")
         .args(packages)
         .current_dir(install_dir);
@@ -449,6 +403,11 @@ impl LanguageServerCandidate for ManifestCandidate {
     }
 
     async fn is_installed_on_path(&self, executor: &CommandBuilder) -> bool {
+        // A PATH copy of an npm server runs on the user's Node and version, which we neither
+        // control nor want to depend on.
+        if matches!(self.manifest.install, Install::Npm { .. }) {
+            return false;
+        }
         if !self.probes() {
             return on_path(&self.manifest.command, executor.path_env_var());
         }
@@ -464,7 +423,10 @@ impl LanguageServerCandidate for ManifestCandidate {
     ) -> anyhow::Result<()> {
         log::info!("Installing {} {}", self.manifest.id, metadata.version);
         match &self.manifest.install {
-            Install::Npm { packages } => self.install_npm(packages, &metadata, executor).await,
+            Install::Npm { packages } => {
+                node_runtime::install_npm(&self.client).await?;
+                npm_install(executor, &self.install_dir(), packages).await
+            }
             Install::GithubRelease { binary, .. } => {
                 self.install_github_release(binary, &metadata, executor)
                     .await
@@ -496,15 +458,12 @@ impl LanguageServerCandidate for ManifestCandidate {
     async fn fetch_latest_server_metadata(&self) -> anyhow::Result<LanguageServerMetadata> {
         match &self.manifest.install {
             Install::Npm { packages } => {
-                let package = packages
+                let version = packages
                     .first()
-                    .map(|p| npm_package_name(p))
-                    .context("npm install lists no packages")?;
-                let version = node_runtime::fetch_npm_package_version(&self.client, package)
-                    .await
-                    .with_context(|| format!("Failed to fetch {package} version from npm"))?;
+                    .and_then(|p| npm_package_version(p))
+                    .with_context(|| format!("{} pins no npm version", self.manifest.id))?;
                 Ok(LanguageServerMetadata {
-                    version,
+                    version: version.to_string(),
                     url: None,
                     digest: None,
                 })
