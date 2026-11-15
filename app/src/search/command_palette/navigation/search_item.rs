@@ -5,13 +5,17 @@ use warpui::{AppContext, Element, SingletonEntity};
 use crate::appearance::Appearance;
 use crate::pane_group::PaneId;
 use crate::search::command_palette::mixer::CommandPaletteItemAction;
-use crate::search::command_palette::navigation::render::render_navigation_session;
+use crate::search::command_palette::navigation::render::{AgentRow, render_navigation_session};
 use crate::search::command_palette::navigation::search::MatchedSession;
 use crate::search::command_palette::render_util::render_search_item_icon;
 use crate::search::item::IconLocation;
 use crate::search::result_renderer::ItemHighlightState;
 use crate::session_management::SessionNavigationData;
+use crate::terminal::cli_agent_sessions::CLIAgentSessionsModel;
 use crate::ui_components::icons::Icon;
+
+/// Agent sessions sort ahead of plain terminals, so the palette reads as agents, then terminals.
+const AGENT_SCORE_BOOST: f64 = 1e12;
 
 /// Search item to render a session within the command palette.
 pub struct SearchItem {
@@ -19,6 +23,7 @@ pub struct SearchItem {
     /// The current active session. `None` if there is no active session or we were
     /// unable to determine which session is currently active.
     active_session: Option<PaneId>,
+    agent: Option<AgentRow>,
 }
 
 impl SearchItem {
@@ -26,10 +31,22 @@ impl SearchItem {
         &self.matched_session.session
     }
 
-    pub fn new(matched_session: MatchedSession, active_session: Option<PaneId>) -> Self {
+    pub fn new(
+        matched_session: MatchedSession,
+        active_session: Option<PaneId>,
+        app: &AppContext,
+    ) -> Self {
+        let agent = CLIAgentSessionsModel::as_ref(app)
+            .session(matched_session.session.terminal_view_id())
+            .map(|session| AgentRow {
+                name: session.agent.display_name(),
+                status: session.status.to_conversation_status().to_string(),
+                title: session.session_context.display_title(),
+            });
         Self {
             matched_session,
             active_session,
+            agent,
         }
     }
 }
@@ -38,7 +55,7 @@ impl crate::search::item::SearchItem for SearchItem {
     type Action = CommandPaletteItemAction;
 
     fn is_multiline(&self) -> bool {
-        true
+        false
     }
 
     fn render_icon(
@@ -72,11 +89,11 @@ impl crate::search::item::SearchItem for SearchItem {
 
         let session_element = render_navigation_session(
             self.navigation_data(),
+            self.agent.as_ref(),
             appearance,
             highlight_state,
             is_active_session,
             self.matched_session.highlight_indices(),
-            app,
         );
         Container::new(session_element).finish()
     }
@@ -87,7 +104,12 @@ impl crate::search::item::SearchItem for SearchItem {
     }
 
     fn score(&self) -> OrderedFloat<f64> {
-        OrderedFloat::from(self.matched_session.score() as f64)
+        let boost = if self.agent.is_some() {
+            AGENT_SCORE_BOOST
+        } else {
+            0.
+        };
+        OrderedFloat::from(self.matched_session.score() as f64 + boost)
     }
 
     fn accept_result(&self) -> Self::Action {
