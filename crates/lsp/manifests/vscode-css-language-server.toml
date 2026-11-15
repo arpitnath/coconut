@@ -12,7 +12,7 @@ provideFormatter = true
 
 [install]
 kind = "npm"
-packages = ["vscode-langservers-extracted"]
+packages = ["vscode-langservers-extracted@4.10.0"]
 
 [settings.css]
 validate = true

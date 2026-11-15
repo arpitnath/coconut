@@ -132,18 +132,15 @@ impl LspServerConfig {
 
     /// Creates the command and init params for the LSP server.
     ///
-    /// PATH takes precedence over custom installations. If the binary is available
-    /// and working on PATH, we use that. Otherwise, we fall back to our custom installation.
+    /// PATH takes precedence over custom installations, except for npm servers, which only
+    /// run from our installation. If the binary is available and working on PATH, we use
+    /// that. Otherwise, we fall back to our custom installation.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn command_and_params(self) -> Result<ResolvedLspCommand> {
         let executor = crate::CommandBuilder::new(self.path_env_var.clone());
         let candidate = crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone());
         let is_working_on_path = candidate.is_installed_on_path(&executor).await;
         let custom_binary_config = if is_working_on_path {
-            #[cfg(feature = "local_fs")]
-            if self.manifest.id == crate::typescript::SERVER_ID {
-                crate::typescript::ensure_bundled_typescript(self.path_env_var.clone());
-            }
             None
         } else {
             candidate

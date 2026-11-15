@@ -11,6 +11,35 @@ fn npm_package_names_drop_versions() {
     assert_eq!(npm_package_name("@scope/pkg"), "@scope/pkg");
 }
 
+#[test]
+fn npm_package_versions_are_read_from_specs() {
+    assert_eq!(npm_package_version("typescript@5.9.3"), Some("5.9.3"));
+    assert_eq!(npm_package_version("@scope/pkg@1.2.3"), Some("1.2.3"));
+    assert_eq!(npm_package_version("pyright"), None);
+    assert_eq!(npm_package_version("@scope/pkg"), None);
+}
+
+/// Every install must get the server versions tested on our Node, not whatever npm has today.
+#[test]
+fn built_in_npm_servers_pin_exact_versions() {
+    for server in crate::ServerRegistry::built_in().servers() {
+        let Install::Npm { packages } = &server.install else {
+            continue;
+        };
+        for package in packages {
+            let exact = npm_package_version(package).is_some_and(|version| {
+                version.split('.').count() == 3
+                    && version.split('.').all(|part| part.parse::<u64>().is_ok())
+            });
+            assert!(
+                exact,
+                "{}: {package} is not pinned to an exact version",
+                server.id
+            );
+        }
+    }
+}
+
 fn write_package(install_dir: &Path, name: &str, bin: serde_json::Value, script: &str) {
     let dir = install_dir.join("node_modules").join(name);
     fs::create_dir_all(dir.join(script).parent().unwrap()).unwrap();
