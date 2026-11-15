@@ -563,6 +563,7 @@ impl<V: EditorView> EditorWrapper<V> {
             text_x: origin.x() + gutter_width + model.styles().block_spacings.text.margin.left()
                 - scroll_left,
             char_width: self.gutter_layout.char_width,
+            line_height: model.styles().base_line_height().as_f32(),
             guide_color: internal_colors::fg_overlay_2(theme),
             active_guide_color: internal_colors::fg_overlay_5(theme),
             whitespace_color: internal_colors::fg_overlay_4(theme),
@@ -683,7 +684,10 @@ impl<V: EditorView> EditorWrapper<V> {
             return GutterLayout::default();
         };
         let char_width = char_advance(app, config.font_family, config.font_size);
-        let blame_chars = self.blame_gutter.as_ref().map_or(0, |blame| blame.label_chars);
+        let blame_chars = self
+            .blame_gutter
+            .as_ref()
+            .map_or(0, |blame| blame.label_chars);
         GutterLayout::new(config.max_line_number, char_width, blame_chars)
     }
 
@@ -748,7 +752,13 @@ impl<V: EditorView> EditorWrapper<V> {
     }
 
     /// The blame column, with a hairline above each run of the same commit.
-    fn paint_blame_rows(&mut self, origin: Vector2F, gutter_bounds: RectF, ctx: &mut PaintContext, app: &AppContext) {
+    fn paint_blame_rows(
+        &mut self,
+        origin: Vector2F,
+        gutter_bounds: RectF,
+        ctx: &mut PaintContext,
+        app: &AppContext,
+    ) {
         if self.blame_rows.is_empty() {
             return;
         }

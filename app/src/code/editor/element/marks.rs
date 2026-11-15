@@ -24,6 +24,8 @@ pub(super) struct MarkStyle {
     /// Where column 0 of the code is drawn, after horizontal scrolling.
     pub text_x: f32,
     pub char_width: f32,
+    /// The height of one visual row.
+    pub line_height: f32,
     pub guide_color: Fill,
     pub active_guide_color: Fill,
     pub whitespace_color: Fill,
@@ -44,6 +46,9 @@ pub(super) fn paint_indent_guides(
 ) {
     let active = cursor_line.and_then(|line| guides.active_guide(line));
     for row in rows {
+        // A soft-wrapped line's continuation rows start at column 0, so its guides stay on the
+        // first row instead of cutting through the wrapped text.
+        let height = row.height.min(style.line_height);
         for level in 0..guides.level(row.line) {
             let is_active = active
                 .as_ref()
@@ -54,7 +59,7 @@ pub(super) fn paint_indent_guides(
                 style.guide_color
             };
             let x = style.column_x(level * guides.unit_columns());
-            draw_rect(vec2f(x, row.y), vec2f(GUIDE_WIDTH, row.height), color, ctx);
+            draw_rect(vec2f(x, row.y), vec2f(GUIDE_WIDTH, height), color, ctx);
         }
     }
 }
