@@ -6,7 +6,6 @@ use std::sync::Arc;
 use chrono::{DateTime, Local, Utc};
 use string_offset::CharOffset;
 use warp_editor::render::model::LineCount;
-use warpui::elements::{ScrollOffset, ScrollbarWidth};
 use warpui::elements::new_scrollable::{
     NewScrollable, NewScrollableElement, ScrollableAppearance, SingleAxisConfig,
 };
@@ -16,6 +15,7 @@ use warpui::elements::{
     MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, ScrollStateHandle, Shrinkable,
     Text,
 };
+use warpui::elements::{ScrollOffset, ScrollbarWidth};
 use warpui::fonts::{Properties, Weight};
 use warpui::keymap::{EditableBinding, FixedBinding};
 use warpui::platform::Cursor;
@@ -34,6 +34,7 @@ use crate::code_review::comments::{AttachedReviewComment, CommentId};
 use crate::code_review::diff_state::DiffMode;
 use crate::code_review::pr_entry::{EntryTarget, Pick, live_sessions};
 use crate::editor::InteractionState;
+use crate::editor::{EditorOptions, EditorView, Event as EditorEvent, TextOptions};
 use crate::notebooks::editor::view::RichTextEditorView;
 use crate::projects::ProjectsModel;
 use crate::reviews::doubts::{self, ALL, Doubt, Entry};
@@ -155,7 +156,10 @@ pub enum PrAction {
     ToggleSince(String),
     BackToPr,
     ToggleCommit(String),
-    OpenCommitFile { sha: String, path: String },
+    OpenCommitFile {
+        sha: String,
+        path: String,
+    },
     MarkCommit(String),
     ToggleDoubt(String),
     Resolve(String),
@@ -169,6 +173,14 @@ pub enum PrAction {
     ThreadAsks,
     ThreadCommit(Option<String>),
     PickThreadCommit,
+    /// Picks or unpicks a note to send.
+    ToggleNote(String),
+    /// Opens or closes the list of sessions to send notes to.
+    PickSendSession,
+    /// Sends the picked notes, or every unsent note, to the session at this index of the list.
+    SendNotes(usize),
+    /// Opens or closes the box for typing a note that points at `@path:line`.
+    NewNote,
     Escape,
 }
 
@@ -185,6 +197,10 @@ struct ThreadFilter {
     asks: bool,
     commit: Option<String>,
     picking_commit: bool,
+    /// Entry ids of the notes picked to send together.
+    selected: HashSet<String>,
+    /// The sessions offered while picking where to send notes.
+    send_sessions: Option<Vec<doubts::Session>>,
 }
 
 /// A conversation card, by its index in the doubts or the entries.
@@ -277,6 +293,8 @@ pub(super) struct PrReview {
     thread_picker_scroll: ClippedScrollStateHandle,
     open_doubts: HashSet<String>,
     entry: ViewHandle<EntryTarget>,
+    /// The box for a note typed in the conversation, while it is open.
+    composer: Option<ViewHandle<EditorView>>,
     thread: ThreadFilter,
     outbox: Vec<Outgoing>,
     /// Terminals handed a doubt that the user has not submitted yet.
@@ -468,6 +486,30 @@ fn text(
         .finish()
 }
 
+/// Splits `@path:a` or `@path:a-b` off the front of a typed note: the path, the 1-based lines and
+/// the rest as the body. `None` without a reference or a body.
+fn parse_reference(text: &str) -> Option<(String, (u32, u32), String)> {
+    let text = text.trim().strip_prefix('@')?;
+    let (reference, body) = text.split_once(char::is_whitespace)?;
+    let (path, lines) = reference.rsplit_once(':')?;
+    let (start, end) = match lines.split_once('-') {
+        Some((start, end)) => (start.parse().ok()?, end.parse().ok()?),
+        None => {
+            let line = lines.parse().ok()?;
+            (line, line)
+        }
+    };
+    let path = path.trim_start_matches("./");
+    let body = body.trim();
+    (!path.is_empty() && start >= 1 && end >= start && !body.is_empty())
+        .then(|| (path.to_string(), (start, end), body.to_string()))
+}
+
+/// A note the user saved without sending it to any session.
+fn is_unsent_note(entry: &Entry) -> bool {
+    entry.author_kind == "user" && entry.target.is_empty()
+}
+
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
@@ -540,6 +582,7 @@ impl CodeReviewView {
             thread_picker_scroll: ClippedScrollStateHandle::default(),
             open_doubts: HashSet::new(),
             entry,
+            composer: None,
             thread: ThreadFilter::default(),
             outbox: Vec::new(),
             pasted: HashSet::new(),
@@ -786,7 +829,11 @@ impl CodeReviewView {
     }
 
     /// Records which change of the file at the top of the viewport has reached the top.
-    pub(super) fn pr_track_top_change(&mut self, offset: ScrollOffset, ctx: &mut ViewContext<Self>) {
+    pub(super) fn pr_track_top_change(
+        &mut self,
+        offset: ScrollOffset,
+        ctx: &mut ViewContext<Self>,
+    ) {
         if cfg!(target_family = "wasm") || self.pr.is_none() {
             return;
         }
@@ -812,8 +859,9 @@ impl CodeReviewView {
                     line_number: line,
                     line_range: line..LineCount::from(hunk.new_start_line.max(1)),
                 };
-                let (start, _) =
-                    editor.read(ctx, |view, ctx| view.line_location_to_offsets(&location, ctx));
+                let (start, _) = editor.read(ctx, |view, ctx| {
+                    view.line_location_to_offsets(&location, ctx)
+                });
                 self.get_match_character_bounds(index, start, start + CharOffset::from(1), ctx)
                     .is_some_and(|(y, _)| y.as_f32() <= top + 1.)
             })
@@ -993,6 +1041,33 @@ impl CodeReviewView {
                     pr.thread.picking_commit = !pr.thread.picking_commit;
                 }
             }
+            PrAction::ToggleNote(id) => {
+                if let Some(pr) = self.pr.as_mut()
+                    && !pr.thread.selected.remove(id)
+                {
+                    pr.thread.selected.insert(id.clone());
+                }
+            }
+            PrAction::PickSendSession => {
+                let live = live_sessions(ctx);
+                if let Some(pr) = self.pr.as_mut() {
+                    pr.thread.send_sessions = match pr.thread.send_sessions.take() {
+                        Some(_) => None,
+                        None => {
+                            let checkout = pr.pr.checkout_dir().unwrap_or_default();
+                            let mut sessions =
+                                doubts::sessions(live, Vec::new(), &checkout, &pr.pr);
+                            sessions.retain(|session| session.terminal.is_some());
+                            sessions.sort_by_key(|session| {
+                                session.relation != doubts::Relation::ThisPr
+                            });
+                            Some(sessions)
+                        }
+                    };
+                }
+            }
+            PrAction::SendNotes(index) => self.pr_send_notes(*index, ctx),
+            PrAction::NewNote => self.pr_toggle_composer(ctx),
             PrAction::Escape => {
                 if let CodeReviewViewState::Loaded(state) = self.state() {
                     for file in state.file_states.values() {
@@ -1279,6 +1354,110 @@ impl CodeReviewView {
             log::warn!("Failed to delete entry {id}: {err:#}");
         }
         self.pr_thread_changed(ctx);
+    }
+
+    fn pr_toggle_composer(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(pr) = self.pr.as_mut() else {
+            return;
+        };
+        if pr.composer.take().is_some() {
+            return;
+        }
+        let composer = ctx.add_typed_action_view(|ctx| {
+            let appearance = Appearance::as_ref(ctx);
+            let mut editor = EditorView::new(
+                EditorOptions {
+                    text: TextOptions::ui_text(Some(appearance.ui_font_size()), appearance),
+                    ..Default::default()
+                },
+                ctx,
+            );
+            editor.set_placeholder_text("@path/to/file.ts:55 what to ask about it", ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&composer, |me, composer, event, ctx| match event {
+            EditorEvent::Enter => {
+                let text = composer.as_ref(ctx).buffer_text(ctx);
+                me.pr_save_composed(&text, ctx);
+            }
+            EditorEvent::Escape => {
+                if let Some(pr) = me.pr.as_mut() {
+                    pr.composer = None;
+                }
+                me.pr_thread_changed(ctx);
+                ctx.notify();
+            }
+            _ => {}
+        });
+        ctx.focus(&composer);
+        pr.composer = Some(composer);
+    }
+
+    /// Files a typed note as an unsent note on the place its `@path:line` names.
+    fn pr_save_composed(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
+        let Some((path, range, body)) = parse_reference(text) else {
+            self.pr_toast(
+                "start with @path:line, like @src/app.ts:55".to_string(),
+                ctx,
+            );
+            return;
+        };
+        let rev = self.pr_rev();
+        let Some(pr) = self.pr.as_mut() else {
+            return;
+        };
+        pr.put_entry(Entry::by_user(
+            CommentId::new().to_string(),
+            path,
+            range,
+            rev,
+            body,
+            String::new(),
+        ));
+        pr.composer = None;
+        self.pr_thread_changed(ctx);
+        ctx.notify();
+    }
+
+    /// Turns the picked notes, or every unsent note when none is picked, into asks to one session.
+    /// Each becomes an ask card in its place, which shows where it went and collects the answer.
+    fn pr_send_notes(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let rev = self.pr_rev();
+        let Some(pr) = self.pr.as_mut() else {
+            return;
+        };
+        let sessions = pr.thread.send_sessions.take().unwrap_or_default();
+        let selected = std::mem::take(&mut pr.thread.selected);
+        let Some(session) = sessions.into_iter().nth(index) else {
+            return;
+        };
+        let Some(terminal) = session.terminal else {
+            return;
+        };
+        let notes: Vec<Entry> = pr
+            .entries
+            .iter()
+            .filter(|entry| is_unsent_note(entry))
+            .filter(|entry| selected.is_empty() || selected.contains(&entry.entry_id))
+            .cloned()
+            .collect();
+        for note in notes {
+            let range = (note.line_start.max(1) as u32, note.line_end.max(1) as u32);
+            let mut doubt = Doubt::new(
+                note.path.clone(),
+                range,
+                note.body.trim().to_string(),
+                String::new(),
+                rev.clone(),
+            );
+            doubt.title = session.title.clone();
+            doubt.session_id = (!session.id.is_empty()).then(|| session.id.clone());
+            // A note's id is the id of the review comment it was saved from.
+            if let Ok(id) = uuid::Uuid::parse_str(&note.entry_id) {
+                self.delete_comment_by_id(CommentId::from_uuid(id), ctx);
+            }
+            self.pr_ask(doubt, terminal, ctx);
+        }
     }
 
     /// The conversation list renders from this view's state: brings its rows up to date, keeping
@@ -2120,7 +2299,9 @@ impl CodeReviewView {
             return None;
         }
         let label = match &pr.top_change {
-            Some((top, reached)) if top == path => format!("change {}/{count}", reached.min(&count)),
+            Some((top, reached)) if top == path => {
+                format!("change {}/{count}", reached.min(&count))
+            }
             _ => format!("{count} changes"),
         };
         Some(text(
@@ -2335,7 +2516,22 @@ impl CodeReviewView {
                 .finish(),
             )
             .finish();
-        render_note_card(&title, None, None, Some(body), app)
+        let pick = is_unsent_note(entry).then(|| {
+            let picked = pr.thread.selected.contains(&entry.entry_id);
+            let muted = appearance.theme().nonactive_ui_text_color().into_solid();
+            pr.pill(
+                &["note-pick", &entry.entry_id],
+                text(
+                    if picked { "Picked ✓" } else { "Pick" },
+                    SMALL + 1.,
+                    if picked { fg } else { muted },
+                    appearance,
+                ),
+                PrAction::ToggleNote(entry.entry_id.clone()),
+                appearance,
+            )
+        });
+        render_note_card(&title, pick, None, Some(body), app)
     }
 
     /// The conversation's filter row and its cards, for the comment list in a PR review.
@@ -2391,7 +2587,32 @@ impl CodeReviewView {
                 PrAction::ThreadAsks,
                 appearance,
             ))
-            .finish();
+            .with_child(pr.pill(
+                &["thread-new"],
+                filter(pr.composer.is_some(), "+ New".to_string()),
+                PrAction::NewNote,
+                appearance,
+            ));
+        let unsent = pr
+            .entries
+            .iter()
+            .filter(|entry| is_unsent_note(entry))
+            .count();
+        let header = if unsent > 0 {
+            let label = match pr.thread.selected.len() {
+                0 => format!("Send {unsent} to a session ▾"),
+                picked => format!("Send {picked} picked to a session ▾"),
+            };
+            header.with_child(pr.pill(
+                &["thread-send"],
+                filter(pr.thread.send_sessions.is_some(), label),
+                PrAction::PickSendSession,
+                appearance,
+            ))
+        } else {
+            header
+        }
+        .finish();
         let mut body = Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -2425,6 +2646,47 @@ impl CodeReviewView {
             .finish();
             body.add_child(
                 Container::new(ConstrainedBox::new(picker).with_max_height(240.).finish())
+                    .with_horizontal_padding(16.)
+                    .with_padding_top(16.)
+                    .finish(),
+            );
+        }
+        if let Some(composer) = &pr.composer {
+            body.add_child(
+                Container::new(
+                    Container::new(ChildView::new(composer).finish())
+                        .with_uniform_padding(8.)
+                        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                        .finish(),
+                )
+                .with_horizontal_padding(16.)
+                .with_padding_top(16.)
+                .finish(),
+            );
+        }
+        if let Some(sessions) = &pr.thread.send_sessions {
+            let mut picker = Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(8.);
+            if sessions.is_empty() {
+                picker.add_child(text(
+                    "No agent session is running. Start one in a terminal, then try again.",
+                    size,
+                    muted,
+                    appearance,
+                ));
+            }
+            for (index, session) in sessions.iter().enumerate() {
+                picker.add_child(pr.row(
+                    &["thread-send", &index.to_string()],
+                    text(session.title.clone(), size, fg, appearance),
+                    PrAction::SendNotes(index),
+                    appearance,
+                ));
+            }
+            body.add_child(
+                Container::new(picker.finish())
                     .with_horizontal_padding(16.)
                     .with_padding_top(16.)
                     .finish(),
@@ -2494,3 +2756,7 @@ impl CodeReviewView {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "pr_review_tests.rs"]
+mod tests;
