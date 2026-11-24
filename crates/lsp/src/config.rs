@@ -140,13 +140,30 @@ impl LspServerConfig {
         let executor = crate::CommandBuilder::new(self.path_env_var.clone());
         let candidate = crate::ManifestCandidate::new(self.manifest.clone(), self.client.clone());
         let is_working_on_path = candidate.is_installed_on_path(&executor).await;
-        let custom_binary_config = if is_working_on_path {
+        let mut custom_binary_config = if is_working_on_path {
             None
         } else {
             candidate
                 .find_installed_binary_config(executor.path_env_var())
                 .await
         };
+
+        // An enabled npm server with no working install is one set up before Coconut ran npm
+        // servers on its own pinned Node, or before a Node bump: install it again rather than
+        // leave it failing with nothing to click.
+        if custom_binary_config.is_none()
+            && matches!(self.manifest.install, crate::registry::Install::Npm { .. })
+        {
+            log::info!(
+                "Installing {} on Coconut's Node before starting it",
+                self.manifest.id
+            );
+            let metadata = candidate.fetch_latest_server_metadata().await?;
+            candidate.install(metadata, &executor).await?;
+            custom_binary_config = candidate
+                .find_installed_binary_config(executor.path_env_var())
+                .await;
+        }
 
         if !is_working_on_path && custom_binary_config.is_none() {
             anyhow::bail!(
