@@ -295,7 +295,7 @@ pub struct CodeView {
     window_id: WindowId,
     drag_position: Option<TabBarDragPosition>,
     markdown_mode_segmented_control: Option<ViewHandle<MarkdownToggleView>>,
-    tab_menu: ViewHandle<Menu<CodeViewAction>>,
+    tab_menu: ViewHandle<Menu<PaneHeaderAction<CodeViewAction, CodeViewAction>>>,
     /// The tab whose right-click menu is open.
     tab_menu_index: Option<usize>,
 }
@@ -1680,31 +1680,30 @@ impl CodeView {
         ctx.notify();
     }
 
-    fn tab_menu_items(&self, index: usize) -> Vec<MenuItem<CodeViewAction>> {
+    /// The menu is drawn inside the pane header, so its actions go through the header like the
+    /// tab bar's own; a bare `CodeViewAction` would find no handler in the header's chain.
+    fn tab_menu_items(
+        &self,
+        index: usize,
+    ) -> Vec<MenuItem<PaneHeaderAction<CodeViewAction, CodeViewAction>>> {
         let tab_count = self.tab_group.len();
+        let item = |label, action| {
+            MenuItemFields::new(label).with_on_select_action(PaneHeaderAction::CustomAction(action))
+        };
         vec![
-            MenuItemFields::new("Close")
-                .with_on_select_action(CodeViewAction::RemoveTabAtIndex { index })
-                .into_item(),
-            MenuItemFields::new("Close others")
-                .with_on_select_action(CodeViewAction::CloseOthers { index })
+            item("Close", CodeViewAction::RemoveTabAtIndex { index }).into_item(),
+            item("Close others", CodeViewAction::CloseOthers { index })
                 .with_disabled(tab_count < 2)
                 .into_item(),
-            MenuItemFields::new("Close to the left")
-                .with_on_select_action(CodeViewAction::CloseToLeft { index })
+            item("Close to the left", CodeViewAction::CloseToLeft { index })
                 .with_disabled(index == 0)
                 .into_item(),
-            MenuItemFields::new("Close to the right")
-                .with_on_select_action(CodeViewAction::CloseToRight { index })
+            item("Close to the right", CodeViewAction::CloseToRight { index })
                 .with_disabled(index + 1 >= tab_count)
                 .into_item(),
             MenuItem::Separator,
-            MenuItemFields::new("Close saved")
-                .with_on_select_action(CodeViewAction::CloseSaved)
-                .into_item(),
-            MenuItemFields::new("Close all")
-                .with_on_select_action(CodeViewAction::CloseAll)
-                .into_item(),
+            item("Close saved", CodeViewAction::CloseSaved).into_item(),
+            item("Close all", CodeViewAction::CloseAll).into_item(),
         ]
     }
 
