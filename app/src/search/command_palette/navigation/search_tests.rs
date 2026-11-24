@@ -92,9 +92,6 @@ fn highlight_indices_correct_after_byte_to_char_conversion() {
 
     searchable.push(' ');
     searchable.push_str(hint);
-    let hint_start = cmd_end + 1; // 7
-    let hint_end = hint_start + hint.chars().count(); // 17
-    let hint_text_range = hint_start..hint_end;
 
     // Simulate Tantivy returning byte offsets for "ls" in the searchable
     // string.  "→⇒≠ ls Running..." — 'l' is at byte 10, 's' at byte 11.
@@ -106,15 +103,11 @@ fn highlight_indices_correct_after_byte_to_char_conversion() {
     // char-based command_range (4..6), so highlights would be lost.
     let char_indices = byte_indices_to_char_indices(&searchable, vec![byte_of_l, byte_of_s]);
 
-    let ranges = SearchableSessionStringRanges {
-        command_range,
-        hint_text_range,
-    };
+    let ranges = SearchableSessionStringRanges { command_range };
     let highlights = SessionHighlightIndices::new(char_indices, ranges);
 
     // 'l' and 's' should map to command-relative indices 0 and 1.
     assert_eq!(highlights.command_indices, Some(vec![0, 1]));
-    assert!(highlights.hint_text_indices.is_empty());
 }
 
 /// Same scenario but without the conversion — demonstrates the bug.
@@ -135,23 +128,15 @@ fn raw_byte_indices_produce_wrong_highlights() {
 
     searchable.push(' ');
     searchable.push_str(hint);
-    let hint_start = cmd_end + 1;
-    let hint_end = hint_start + hint.chars().count();
-    let hint_text_range = hint_start..hint_end;
 
     // Feed raw byte offsets (10, 11) directly — the bug path.
     let byte_of_l = searchable.find('l').unwrap(); // 10
     let byte_of_s = byte_of_l + 1; // 11
 
-    let ranges = SearchableSessionStringRanges {
-        command_range,
-        hint_text_range,
-    };
+    let ranges = SearchableSessionStringRanges { command_range };
     let highlights = SessionHighlightIndices::new(vec![byte_of_l, byte_of_s], ranges);
 
-    // Byte 10 and 11 fall in the char-based hint_text_range (7..17), NOT the
-    // command_range (4..6), so command highlights are lost and hint highlights
-    // land on wrong characters.
+    // Byte 10 and 11 fall outside the char-based command_range (4..6), so command highlights
+    // are lost.
     assert_eq!(highlights.command_indices, Some(vec![]));
-    assert_eq!(highlights.hint_text_indices, vec![3, 4]); // wrong!
 }

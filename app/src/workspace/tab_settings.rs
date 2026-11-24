@@ -238,14 +238,7 @@ pub fn canonical_directory_key(path: &Path) -> String {
 }
 
 #[derive(
-    Clone,
-    Debug,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-    PartialEq,
-    Eq,
-    schemars::JsonSchema,
+    Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq, schemars::JsonSchema,
 )]
 #[schemars(
     description = "Configuration for the header toolbar chips in the vertical tab panel header.",
@@ -559,7 +552,7 @@ define_settings_group!(TabSettings, settings: [
     },
     use_vertical_tabs: UseVerticalTabs {
         type: bool,
-        default: false,
+        default: true,
         supported_platforms: SupportedPlatforms::ALL,
         sync_to_cloud: SyncToCloud::Globally(RespectUserSyncSetting::Yes),
         surface: settings::SettingSurfaces::GUI,

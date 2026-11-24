@@ -6,25 +6,25 @@ use warpui::{AppContext, EntityId, SingletonEntity, ViewContext, ViewHandle};
 use super::left_panel::LeftPanelAction;
 use super::{CodeReviewPaneContext, RightPanelUpdateParams, Workspace};
 use crate::code::buffer_location::LocalOrRemotePath;
+use crate::code::git_stage::current_branch;
+use crate::code::session_names::display_name;
 use crate::code::view::CodeView;
 use crate::code_review::telemetry_event::CodeReviewPaneEntrypoint;
 use crate::menu::{MenuItem, MenuItemFields, SubMenu};
 use crate::pane_group::{CodePane, PaneGroup};
-use crate::reviews::PrRef;
-use crate::view_components::DismissibleToast;
-use crate::workspace::toast_stack::ToastStack;
 use crate::projects::{
     ConfirmDialog, ConfirmDialogEvent, ProjectConfig, ProjectId, ProjectsModel, root_for_path,
 };
+use crate::reviews::PrRef;
 use crate::search::files::search_item::root_label;
-use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
-use crate::workspace::WorkspaceAction;
-use crate::workspace::tab_group::TabGroupId;
-use crate::code::git_stage::current_branch;
-use crate::code::session_names::display_name;
 use crate::settings::CodeSettings;
+use crate::tab::{FileOpenRoute, PlusAction, ViewKeyRoute, ViewKind, route_focus_view};
 use crate::terminal::CLIAgent;
 use crate::terminal::cli_agent_sessions::{CLIAgentSessionsModel, CLIAgentSessionsModelEvent};
+use crate::view_components::DismissibleToast;
+use crate::workspace::WorkspaceAction;
+use crate::workspace::tab_group::TabGroupId;
+use crate::workspace::toast_stack::ToastStack;
 
 /// An agent session whose cwd an Editor view's tree follows in place of a project root.
 pub(super) struct AgentFollow {
@@ -87,7 +87,9 @@ impl Workspace {
         self.tabs[index].kind = ViewKind::Review;
         let pane_group = self.tabs[index].pane_group.clone();
         if maximized {
-            pane_group.update(ctx, |pane_group, _| pane_group.is_right_panel_maximized = true);
+            pane_group.update(ctx, |pane_group, _| {
+                pane_group.is_right_panel_maximized = true
+            });
         }
         if !pane_group.as_ref(ctx).right_panel_open {
             match root {
@@ -117,20 +119,31 @@ impl Workspace {
             return true;
         }
         let window_id = ctx.window_id();
+        // Stays up for the whole first checkout, which clones the repository and can take minutes.
+        let progress_id = format!("pr-checkout-{}", pr.project_id().as_str());
         ToastStack::handle(ctx).update(ctx, |stack, ctx| {
-            let toast = DismissibleToast::default(format!("Checking out #{}…", pr.number));
-            stack.add_ephemeral_toast(toast, window_id, ctx);
+            let toast = DismissibleToast::default(format!(
+                "Opening {}/{} #{}: cloning the repository, this can take a minute…",
+                pr.owner, pr.repo, pr.number
+            ))
+            .with_object_id(progress_id.clone());
+            stack.add_persistent_toast(toast, window_id, ctx);
         });
         let open = crate::reviews::open_for(pr, ctx);
-        ctx.spawn(open, move |me, result, ctx| match result {
-            Ok(_) => match me.view_index_in_group(group_id, ViewKind::Review) {
-                Some(index) => me.activate_tab(index, ctx),
-                None => me.add_review_tab(group_id, Some(dir), true, ctx),
-            },
-            Err(err) => ToastStack::handle(ctx).update(ctx, |stack, ctx| {
-                let toast = DismissibleToast::error(format!("{err:#}"));
-                stack.add_ephemeral_toast(toast, window_id, ctx);
-            }),
+        ctx.spawn(open, move |me, result, ctx| {
+            ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                stack.remove_toast_by_identifier(progress_id, window_id, ctx);
+            });
+            match result {
+                Ok(_) => match me.view_index_in_group(group_id, ViewKind::Review) {
+                    Some(index) => me.activate_tab(index, ctx),
+                    None => me.add_review_tab(group_id, Some(dir), true, ctx),
+                },
+                Err(err) => ToastStack::handle(ctx).update(ctx, |stack, ctx| {
+                    let toast = DismissibleToast::error(format!("{err:#}"));
+                    stack.add_ephemeral_toast(toast, window_id, ctx);
+                }),
+            }
         });
         true
     }
@@ -199,8 +212,8 @@ impl Workspace {
             .map(|(index, _)| index)
             .collect();
         self.close_tabs(stale.into_iter(), true, false, ctx);
-        if let Some(index) = active
-            .and_then(|id| self.tabs.iter().position(|tab| tab.pane_group.id() == id))
+        if let Some(index) =
+            active.and_then(|id| self.tabs.iter().position(|tab| tab.pane_group.id() == id))
         {
             self.activate_tab_internal(index, ctx);
         }

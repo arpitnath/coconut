@@ -167,6 +167,10 @@ pub enum CodeViewAction {
     CloseOthers {
         index: usize,
     },
+    /// Closes the tabs before the one at `index`.
+    CloseToLeft {
+        index: usize,
+    },
     /// Closes the tabs after the one at `index`.
     CloseToRight {
         index: usize,
@@ -291,7 +295,7 @@ pub struct CodeView {
     window_id: WindowId,
     drag_position: Option<TabBarDragPosition>,
     markdown_mode_segmented_control: Option<ViewHandle<MarkdownToggleView>>,
-    tab_menu: ViewHandle<Menu<CodeViewAction>>,
+    tab_menu: ViewHandle<Menu<PaneHeaderAction<CodeViewAction, CodeViewAction>>>,
     /// The tab whose right-click menu is open.
     tab_menu_index: Option<usize>,
 }
@@ -307,8 +311,7 @@ impl CodeView {
         });
         ctx.subscribe_to_view(&tab_menu, |me, _, event, ctx| {
             if let MenuEvent::Close { .. } = event {
-                me.tab_menu_index = None;
-                ctx.notify();
+                me.set_tab_menu_index(None, ctx);
             }
         });
 
@@ -927,14 +930,10 @@ impl CodeView {
     /// active and editable.
     pub fn open_in_preview_or_promote(&mut self, path: PathBuf, ctx: &mut ViewContext<Self>) {
         // If the file already is open, set the active tab to the existing tab and return.
-        if let Some(existing_index) = self
-            .tab_group
-            .iter()
-            .position(|tab| {
-                tab.diff.is_none()
-                    && tab.location.as_ref() == Some(&LocalOrRemotePath::Local(path.clone()))
-            })
-        {
+        if let Some(existing_index) = self.tab_group.iter().position(|tab| {
+            tab.diff.is_none()
+                && tab.location.as_ref() == Some(&LocalOrRemotePath::Local(path.clone()))
+        }) {
             self.set_active_tab_index(existing_index, ctx);
             self.promote_if_preview(ctx);
             return;
@@ -1672,27 +1671,39 @@ impl CodeView {
         self.set_active_tab_index(active_index, ctx);
     }
 
-    fn tab_menu_items(&self, index: usize) -> Vec<MenuItem<CodeViewAction>> {
+    /// The tab bar and its menu are drawn by the pane header, which only redraws when told; a
+    /// stale frame keeps the menu's click-blocking layer up after the menu has closed.
+    fn set_tab_menu_index(&mut self, index: Option<usize>, ctx: &mut ViewContext<Self>) {
+        self.tab_menu_index = index;
+        self.pane_configuration
+            .update(ctx, |config, ctx| config.notify_header_content_changed(ctx));
+        ctx.notify();
+    }
+
+    /// The menu is drawn inside the pane header, so its actions go through the header like the
+    /// tab bar's own; a bare `CodeViewAction` would find no handler in the header's chain.
+    fn tab_menu_items(
+        &self,
+        index: usize,
+    ) -> Vec<MenuItem<PaneHeaderAction<CodeViewAction, CodeViewAction>>> {
         let tab_count = self.tab_group.len();
+        let item = |label, action| {
+            MenuItemFields::new(label).with_on_select_action(PaneHeaderAction::CustomAction(action))
+        };
         vec![
-            MenuItemFields::new("Close")
-                .with_on_select_action(CodeViewAction::RemoveTabAtIndex { index })
-                .into_item(),
-            MenuItemFields::new("Close others")
-                .with_on_select_action(CodeViewAction::CloseOthers { index })
+            item("Close", CodeViewAction::RemoveTabAtIndex { index }).into_item(),
+            item("Close others", CodeViewAction::CloseOthers { index })
                 .with_disabled(tab_count < 2)
                 .into_item(),
-            MenuItemFields::new("Close to the right")
-                .with_on_select_action(CodeViewAction::CloseToRight { index })
+            item("Close to the left", CodeViewAction::CloseToLeft { index })
+                .with_disabled(index == 0)
+                .into_item(),
+            item("Close to the right", CodeViewAction::CloseToRight { index })
                 .with_disabled(index + 1 >= tab_count)
                 .into_item(),
             MenuItem::Separator,
-            MenuItemFields::new("Close saved")
-                .with_on_select_action(CodeViewAction::CloseSaved)
-                .into_item(),
-            MenuItemFields::new("Close all")
-                .with_on_select_action(CodeViewAction::CloseAll)
-                .into_item(),
+            item("Close saved", CodeViewAction::CloseSaved).into_item(),
+            item("Close all", CodeViewAction::CloseAll).into_item(),
         ]
     }
 
@@ -1701,6 +1712,7 @@ impl CodeView {
         if let Some(results) = &mut self.results {
             results.active = false;
         }
+        let index = index.min(self.tab_group.len().saturating_sub(1));
         self.active_tab_index = index;
         self.update_tab_bar_state(ctx);
 
@@ -2714,28 +2726,42 @@ impl TypedActionView for CodeView {
                 self.save_as(self.active_tab_index, None, ctx);
             }
             CodeViewAction::SetCurrentTabIndex { index } => {
-                self.set_active_tab_index(*index, ctx);
+                // A click on a tab whose index a close in the same event already removed.
+                if *index < self.tab_group.len() {
+                    self.set_active_tab_index(*index, ctx);
+                }
             }
 
             CodeViewAction::RemoveTabAtIndex { index } => {
+                self.set_tab_menu_index(None, ctx);
                 self.remove_tab_with_confirmation(*index, false, ctx);
             }
 
             CodeViewAction::CloseAll => {
+                self.set_tab_menu_index(None, ctx);
                 let unsaved_indices = self.unsaved_indices(ctx);
                 self.process_next_tab_for_clear(unsaved_indices, 0, ctx);
             }
 
             CodeViewAction::CloseSaved => {
+                self.set_tab_menu_index(None, ctx);
                 self.close_saved_tabs(ctx);
             }
 
             CodeViewAction::CloseOthers { index } => {
+                self.set_tab_menu_index(None, ctx);
                 let keep = *index;
                 self.close_saved_tabs_where(|tab_index| tab_index != keep, ctx);
             }
 
+            CodeViewAction::CloseToLeft { index } => {
+                self.set_tab_menu_index(None, ctx);
+                let first_kept = *index;
+                self.close_saved_tabs_where(|tab_index| tab_index < first_kept, ctx);
+            }
+
             CodeViewAction::CloseToRight { index } => {
+                self.set_tab_menu_index(None, ctx);
                 let last_kept = *index;
                 self.close_saved_tabs_where(|tab_index| tab_index > last_kept, ctx);
             }
@@ -2744,8 +2770,7 @@ impl TypedActionView for CodeView {
                 let items = self.tab_menu_items(*index);
                 self.tab_menu
                     .update(ctx, |menu, ctx| menu.set_items(items, ctx));
-                self.tab_menu_index = Some(*index);
-                ctx.notify();
+                self.set_tab_menu_index(Some(*index), ctx);
             }
 
             CodeViewAction::ToggleMaximized => {

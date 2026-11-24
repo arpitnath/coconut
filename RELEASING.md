@@ -52,7 +52,12 @@ profiling output directory.
      editor, settings and a review.
    - Menus, About, the dmg window and permission prompts say Coconut.
    - Terminal, editor, LSP, Changes, blame, Reviews and asks work.
-4. Tag the commit `vX.Y.Z-pre`, push the tag, and attach the dmg to a GitHub release.
+4. Check it as an update, on an account already running the previous release with language
+   servers enabled (TypeScript, YAML, JSON): install over it, open a project that had them
+   running, and confirm each one starts with no click and no "not installed" in
+   `~/Library/Logs/coconut.log`. A fresh install does not cover this path: v0.1.0-alpha.2 passed
+   a fresh check and broke every existing install's language servers.
+5. Tag the commit `vX.Y.Z-pre`, push the tag, and attach the dmg to a GitHub release.
 
 The tag is compiled into the binary as `GIT_RELEASE_TAG`; the plist gets its numeric part
 (`v0.1.0-alpha.1` → `CFBundleShortVersionString` `0.1.0`), since Apple's version keys take
