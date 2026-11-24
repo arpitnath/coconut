@@ -3,9 +3,10 @@ name = "Pyright"
 languages = ["python"]
 command = "pyright-langserver"
 args = ["--stdio"]
+version_arg = "none"
 root_markers = ["pyproject.toml", "setup.py", "requirements.txt", "Pipfile"]
 priority = 10
 
 [install]
 kind = "npm"
-packages = ["pyright"]
+packages = ["pyright@1.1.414"]

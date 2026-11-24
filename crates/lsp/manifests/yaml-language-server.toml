@@ -7,4 +7,4 @@ priority = 10
 
 [install]
 kind = "npm"
-packages = ["yaml-language-server"]
+packages = ["yaml-language-server@2.0.0"]

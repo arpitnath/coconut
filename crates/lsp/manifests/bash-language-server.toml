@@ -8,4 +8,4 @@ priority = 10
 
 [install]
 kind = "npm"
-packages = ["bash-language-server"]
+packages = ["bash-language-server@5.8.1"]
