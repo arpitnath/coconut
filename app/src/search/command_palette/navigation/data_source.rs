@@ -81,7 +81,7 @@ impl DataSource {
 
         let active_session_id = self.searcher.active_session_id(app);
 
-        Some(SearchItem::new(matched_session, active_session_id).into())
+        Some(SearchItem::new(matched_session, active_session_id, app).into())
     }
 }
 

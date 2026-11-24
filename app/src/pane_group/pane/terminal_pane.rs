@@ -136,7 +136,8 @@ impl TerminalPane {
         window_id: WindowId,
         app: &AppContext,
     ) -> SessionNavigationData {
-        let view = self.terminal_view(app).as_ref(app);
+        let handle = self.terminal_view(app);
+        let view = handle.as_ref(app);
         SessionNavigationData::new(
             view.full_prompt(app),
             view.prompt_elements(app),
@@ -148,6 +149,8 @@ impl TerminalPane {
             view.last_focus_ts(),
             view.is_read_only(),
             window_id,
+            view.pwd(),
+            handle.id(),
         )
     }
 
@@ -198,7 +201,6 @@ impl PaneContent for TerminalPane {
 
             group.send_sync_event_to_session(terminal_pane_id, &event, ctx);
         }
-
     }
 
     fn detach(
@@ -270,7 +272,6 @@ impl PaneContent for TerminalPane {
         self.view.as_ref(ctx).is_being_dragged()
     }
 }
-
 
 /// Attaches a terminal view to the pane group by subscribing to its events
 /// and setting the file tree code model.

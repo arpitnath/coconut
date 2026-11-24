@@ -45,7 +45,6 @@ impl SessionMatchResult {
             score: 0,
             highlight_indices: SessionHighlightIndices {
                 command_indices: None,
-                hint_text_indices: vec![],
             },
         }
     }
@@ -55,7 +54,6 @@ impl SessionMatchResult {
 #[derive(Debug)]
 pub struct SessionHighlightIndices {
     pub(super) command_indices: Option<Vec<usize>>,
-    pub(super) hint_text_indices: Vec<usize>,
 }
 
 impl SessionHighlightIndices {
@@ -74,17 +72,7 @@ impl SessionHighlightIndices {
                 .collect::<Vec<usize>>()
         });
 
-        #[allow(clippy::unnecessary_lazy_evaluations)]
-        let hint_text_indices = matched_indices
-            .iter()
-            .filter(|&idx| session_highlights.hint_text_range.contains(idx))
-            .map(|idx| *idx - session_highlights.hint_text_range.start)
-            .collect::<Vec<usize>>();
-
-        SessionHighlightIndices {
-            command_indices,
-            hint_text_indices,
-        }
+        SessionHighlightIndices { command_indices }
     }
 }
 
@@ -169,31 +157,15 @@ fn searchable_session_string_and_ranges(
     let command_info = CommandRenderInfo::from_context(session.command_context());
     searchable_string.push(' ');
     searchable_string.push_str(command_info.hint_text.as_str());
-    let hint_text_range = match &command_range {
-        Some(command_range) => {
-            let start = command_range.end + 1;
-            let end = start + command_info.hint_text.chars().count();
-            start..end
-        }
-        None => {
-            let start = prompt_end + 1;
-            let end = start + command_info.hint_text.chars().count();
-            start..end
-        }
-    };
 
     (
         searchable_string,
-        SearchableSessionStringRanges {
-            command_range,
-            hint_text_range,
-        },
+        SearchableSessionStringRanges { command_range },
     )
 }
 
 struct SearchableSessionStringRanges {
     command_range: Option<Range<usize>>,
-    hint_text_range: Range<usize>,
 }
 
 type SearcherAction = <DataSource as SyncDataSource>::Action;
@@ -228,7 +200,7 @@ impl SessionSearcher for FuzzySessionSearcher {
             SessionNavigationData::all_sessions(app).sorted_by_key(|x| x.last_focus_ts());
 
         Ok(filter_sessions(all_sessions.as_slice(), search_term)
-            .map(|matched_session| SearchItem::new(matched_session, active_session_id).into())
+            .map(|matched_session| SearchItem::new(matched_session, active_session_id, app).into())
             .collect())
     }
 
@@ -313,7 +285,7 @@ mod full_text_searcher {
                             session,
                             match_result: SessionMatchResult::no_match(),
                         };
-                        SearchItem::new(matched_session, active_session_id).into()
+                        SearchItem::new(matched_session, active_session_id, app).into()
                     })
                     .collect());
             }
@@ -338,7 +310,7 @@ mod full_text_searcher {
                         session,
                         match_result,
                     };
-                    Some(SearchItem::new(matched_session, active_session_id).into())
+                    Some(SearchItem::new(matched_session, active_session_id, app).into())
                 })
                 .collect())
         }

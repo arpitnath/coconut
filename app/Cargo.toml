@@ -590,6 +590,7 @@ default = [
     "open_code_notifications",
     "vertical_tabs",
     "vertical_tabs_summary_mode",
+    "context_line_review_comments",
     "tab_configs",
     "grouped_tabs",
     "pinned_tabs",

@@ -26,6 +26,10 @@ pub struct SessionNavigationData {
     last_focus_ts: Option<NaiveDateTime>,
     /// Whether or not the session is in a read-only state.
     is_read_only: bool,
+    /// The session's working directory, when known.
+    cwd: Option<String>,
+    /// The terminal view, which keys the CLI agent session running in it.
+    terminal_view_id: EntityId,
 }
 
 impl SessionNavigationData {
@@ -97,6 +101,8 @@ impl SessionNavigationData {
         last_focus_ts: Option<NaiveDateTime>,
         is_read_only: bool,
         window_id: WindowId,
+        cwd: Option<String>,
+        terminal_view_id: EntityId,
     ) -> Self {
         SessionNavigationData {
             prompt,
@@ -106,7 +112,17 @@ impl SessionNavigationData {
             last_focus_ts,
             is_read_only,
             window_id,
+            cwd,
+            terminal_view_id,
         }
+    }
+
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    pub fn terminal_view_id(&self) -> EntityId {
+        self.terminal_view_id
     }
 
     pub fn prompt(&self) -> &str {
